@@ -49,6 +49,7 @@ from app.services.m3u_service import M3uService
 from app.services.monitor_service import MonitorService
 from app.services.notification_service import NotificationService
 from app.services.provider_gate import ProviderGate
+from app.services.telegram_bot_service import TelegramBotService
 from app.services.webhook_service import WebhookService
 from app.services.xtream_service import XtreamService
 
@@ -191,6 +192,7 @@ async def lifespan(app: FastAPI):
     monitor = MonitorService(cfg, cache, xtream, notif, cart)
     m3u = M3uService(cfg, cache)
     gate = ProviderGate()
+    telegram_bot = TelegramBotService(cfg, cache, cart, monitor, cat)
 
     cache.log_service = log_svc
     cart.log_service = log_svc
@@ -220,6 +222,7 @@ async def lifespan(app: FastAPI):
     app.state.monitor_service = monitor
     app.state.m3u_service = m3u
     app.state.log_service = log_svc
+    app.state.telegram_bot_service = telegram_bot
 
     # --- load cache BEFORE yield so is_cache_valid() sees correct state ---
     # This uses aiosqlite which runs on thread pool, doesn't block event loop
@@ -239,6 +242,16 @@ async def lifespan(app: FastAPI):
     bg_task = asyncio.create_task(background_refresh_loop(cache, epg_svc, monitor, cat))
     schedule_task = asyncio.create_task(download_schedule_loop(cart))
     webhook_task = asyncio.create_task(webhook_service.run())
+
+    async def _start_telegram_bot() -> None:
+        try:
+            await telegram_bot.start()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.error(f"Interactive Telegram bot failed to start: {exc}")
+
+    bot_task = asyncio.create_task(_start_telegram_bot())
 
     # --- yield here so server can start accepting requests ASAP ---
     yield
@@ -260,6 +273,18 @@ async def lifespan(app: FastAPI):
     bg_task.cancel()
     schedule_task.cancel()
     webhook_task.cancel()
+    if not bot_task.done():
+        try:
+            await asyncio.wait_for(bot_task, timeout=20)
+        except (TimeoutError, asyncio.CancelledError):
+            bot_task.cancel()
+            try:
+                await bot_task
+            except asyncio.CancelledError:
+                pass
+        except Exception as exc:
+            logger.error(f"Interactive Telegram bot start task failed during shutdown: {exc}")
+    await telegram_bot.stop()
     try:
         await bg_task
     except asyncio.CancelledError:

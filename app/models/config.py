@@ -60,12 +60,15 @@ class XtreamLegacy(BaseModel):
 
 
 class TelegramConfig(BaseModel):
-    """Telegram notification settings."""
+    """Telegram notification + interactive bot settings."""
     model_config = ConfigDict(extra="allow")
 
     enabled: bool = False
     bot_token: str = ""
     chat_id: str = ""
+    interactive_enabled: bool = False
+    allowed_chat_ids: list[str] = Field(default_factory=list)
+    admin_chat_ids: list[str] = Field(default_factory=list)
 
 
 class JellyfinConfig(BaseModel):

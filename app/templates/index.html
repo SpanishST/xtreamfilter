@@ -1139,11 +1139,11 @@
                     <span style="color: #666; font-size: 0.8em;">(When enabled, all streams pass through this server)</span>
                 </div>
                 
-                <!-- Telegram Notifications -->
+                <!-- Telegram (notifications + interactive bot) -->
                 <div style="display: flex; align-items: center; gap: 15px; padding: 10px; background: rgba(255,255,255,0.03); border-radius: 8px;">
-                    <span style="color: #888;">📱 Telegram Notifications:</span>
+                    <span style="color: #888;">📱 Telegram:</span>
                     <button type="button" class="btn btn-secondary btn-sm" onclick="openTelegramModal()">⚙️ Configure</button>
-                    <span style="color: #666; font-size: 0.8em;">(Get notified when automatic categories find new items)</span>
+                    <span style="color: #666; font-size: 0.8em;">(Notifications and interactive bot — shared token)</span>
                 </div>
 
                 <!-- Jellyfin Refresh -->
@@ -1412,25 +1412,29 @@
     <div class="modal" id="telegram-modal">
         <div class="modal-content" style="max-width: 500px;">
             <div class="modal-header">
-                <h3>📱 Telegram Notifications</h3>
+                <h3>📱 Telegram</h3>
                 <button class="modal-close" onclick="closeTelegramModal()">✕</button>
             </div>
             <div class="modal-body" style="padding: 20px;">
                 <p style="color: #aaa; margin-bottom: 20px;">
-                    Get notified when automatic categories find new items during cache refresh.
+                    One bot token is shared by both features below: automatic notifications and
+                    the interactive bot (search, cart, downloads and monitors from Telegram).
                 </p>
-                
+
+                <div class="form-group">
+                    <label>Bot Token</label>
+                    <input type="password" id="telegram-bot-token" placeholder="123456789:ABCdefGHIjklMNOpqrsTUVwxyz">
+                    <small style="color: #888;">Create a bot via <a href="https://t.me/BotFather" target="_blank" style="color: #4a9eff;">@BotFather</a> to get a token. Used by notifications and the interactive bot.</small>
+                </div>
+
                 <div class="form-group">
                     <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
                         <input type="checkbox" id="telegram-enabled" style="width: auto;">
                         <span>Enable Telegram Notifications</span>
                     </label>
-                </div>
-                
-                <div class="form-group">
-                    <label>Bot Token</label>
-                    <input type="password" id="telegram-bot-token" placeholder="123456789:ABCdefGHIjklMNOpqrsTUVwxyz">
-                    <small style="color: #888;">Create a bot via <a href="https://t.me/BotFather" target="_blank" style="color: #4a9eff;">@BotFather</a> to get a token</small>
+                    <small style="color: #888; display: block; margin-top: 5px;">
+                        Get notified when automatic categories find new items during cache refresh.
+                    </small>
                 </div>
                 
                 <div class="form-group">
@@ -1438,7 +1442,34 @@
                     <input type="text" id="telegram-chat-id" placeholder="-1001234567890 or your user ID">
                     <small style="color: #888;">Use <a href="https://t.me/userinfobot" target="_blank" style="color: #4a9eff;">@userinfobot</a> to get your ID, or a group/channel ID</small>
                 </div>
-                
+
+                <hr style="border: none; border-top: 1px solid #333; margin: 20px 0;">
+
+                <div class="form-group">
+                    <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
+                        <input type="checkbox" id="telegram-interactive-enabled" style="width: auto;">
+                        <span>🤖 Enable Interactive Bot</span>
+                    </label>
+                    <small style="color: #888; display: block; margin-top: 5px;">
+                        Long-polling bot (no public URL needed): search the catalogue, add to cart,
+                        manage downloads and monitors from Telegram. Uses the Bot Token above.
+                    </small>
+                </div>
+
+                <div class="form-group">
+                    <label>Allowed Chat IDs</label>
+                    <textarea id="telegram-allowed-chat-ids" rows="2" placeholder="123456789, -1009876543210" style="width: 100%; font-family: monospace;"></textarea>
+                    <small style="color: #888;">Comma, space or newline separated. Only these chats can use the bot. Unauthorized users are shown their own chat ID.</small>
+                </div>
+
+                <div class="form-group">
+                    <label>Admin Chat IDs</label>
+                    <textarea id="telegram-admin-chat-ids" rows="2" placeholder="123456789" style="width: 100%; font-family: monospace;"></textarea>
+                    <small style="color: #888;">Admins are always allowed and can run <code>/refresh</code>. The notification Chat ID above is always an admin.</small>
+                </div>
+
+                <div id="telegram-bot-status" style="margin-bottom: 15px; display: none;"></div>
+
                 <div style="display: flex; gap: 10px; margin-top: 20px;">
                     <button class="btn btn-secondary" onclick="testTelegramNotification()">🔔 Test</button>
                     <button class="btn btn-primary" onclick="saveTelegramSettings()">💾 Save</button>
@@ -3460,11 +3491,13 @@
         function openTelegramModal() {
             document.getElementById('telegram-modal').classList.add('active');
             loadTelegramSettings();
+            loadTelegramBotStatus();
         }
         
         function closeTelegramModal() {
             document.getElementById('telegram-modal').classList.remove('active');
             document.getElementById('telegram-status').style.display = 'none';
+            document.getElementById('telegram-bot-status').style.display = 'none';
         }
         
         function loadTelegramSettings() {
@@ -3473,11 +3506,42 @@
                 .then(data => {
                     document.getElementById('telegram-enabled').checked = data.enabled || false;
                     document.getElementById('telegram-chat-id').value = data.chat_id || '';
+                    document.getElementById('telegram-interactive-enabled').checked = data.interactive_enabled || false;
+                    document.getElementById('telegram-allowed-chat-ids').value = (data.allowed_chat_ids || []).join('\n');
+                    document.getElementById('telegram-admin-chat-ids').value = (data.admin_chat_ids || []).join('\n');
                     // Don't populate token field for security, show placeholder if set
                     const tokenField = document.getElementById('telegram-bot-token');
                     if (data.bot_token_masked) {
                         tokenField.placeholder = `Current: ${data.bot_token_masked}`;
                     }
+                })
+                .catch(() => {});
+        }
+        
+        function loadTelegramBotStatus() {
+            fetch('/api/config/telegram/bot/status')
+                .then(r => r.json())
+                .then(data => {
+                    const el = document.getElementById('telegram-bot-status');
+                    el.style.display = 'block';
+                    el.style.padding = '10px';
+                    el.style.borderRadius = '4px';
+                    let icon, color, text;
+                    if (!data.interactive_enabled) {
+                        icon = '⚪'; color = '#888'; text = 'Interactive bot disabled';
+                    } else if (data.running) {
+                        icon = '🟢'; color = '#22c55e'; text = `Interactive bot running${data.bot_username ? ' as @' + data.bot_username : ''}`;
+                    } else if (data.error) {
+                        icon = '🔴'; color = '#ef4444'; text = 'Interactive bot error: ' + data.error;
+                    } else {
+                        icon = '🟡'; color = '#eab308'; text = 'Interactive bot starting…';
+                    }
+                    if (data.interactive_enabled) {
+                        text += ` — ${data.allowed_chat_count} allowed, ${data.admin_chat_count} admin chat(s)`;
+                    }
+                    el.style.background = 'rgba(255, 255, 255, 0.05)';
+                    el.style.border = `1px solid ${color}`;
+                    el.innerHTML = `<span style="color: ${color};">${icon} ${escapeHtml(text)}</span>`;
                 })
                 .catch(() => {});
         }
@@ -3497,6 +3561,11 @@
                 payload.bot_token = botToken;
             }
             
+            // Interactive bot fields (always sent so lists can be cleared)
+            payload.interactive_enabled = document.getElementById('telegram-interactive-enabled').checked;
+            payload.allowed_chat_ids = parseChatIdList(document.getElementById('telegram-allowed-chat-ids').value);
+            payload.admin_chat_ids = parseChatIdList(document.getElementById('telegram-admin-chat-ids').value);
+            
             fetch('/api/config/telegram', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
@@ -3508,10 +3577,15 @@
                 // Clear the token field and reload to show masked version
                 document.getElementById('telegram-bot-token').value = '';
                 loadTelegramSettings();
+                loadTelegramBotStatus();
             })
             .catch(() => {
                 showTelegramStatus('error', 'Failed to save settings');
             });
+        }
+        
+        function parseChatIdList(value) {
+            return (value || '').split(/[\s,]+/).map(s => s.trim()).filter(s => s.length > 0);
         }
         
         function testTelegramNotification() {

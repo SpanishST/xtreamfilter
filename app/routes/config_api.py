@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
@@ -171,8 +172,42 @@ async def update_telegram_config(request: Request, cfg: ConfigService = Depends(
         tg["bot_token"] = data["bot_token"]
     if "chat_id" in data:
         tg["chat_id"] = data["chat_id"]
+    if "interactive_enabled" in data:
+        tg["interactive_enabled"] = bool(data["interactive_enabled"])
+    if "allowed_chat_ids" in data:
+        tg["allowed_chat_ids"] = _parse_chat_id_list(data["allowed_chat_ids"])
+    if "admin_chat_ids" in data:
+        tg["admin_chat_ids"] = _parse_chat_id_list(data["admin_chat_ids"])
     cfg.save()
+    # Restart the interactive bot so config changes apply without a restart.
+    bot_service = getattr(request.app.state, "telegram_bot_service", None)
+    if bot_service is not None:
+        await bot_service.reload()
     return {"status": "ok", "message": "Telegram settings updated"}
+
+
+def _parse_chat_id_list(value) -> list[str]:
+    """Normalize a chat ID input (list or comma/newline/space separated string)."""
+    if isinstance(value, str):
+        items = re.split(r"[\s,]+", value)
+    elif isinstance(value, list):
+        items = [str(v) for v in value]
+    else:
+        items = []
+    seen: list[str] = []
+    for item in items:
+        cleaned = str(item).strip()
+        if cleaned and cleaned not in seen:
+            seen.append(cleaned)
+    return seen
+
+
+@router.get("/api/config/telegram/bot/status")
+async def telegram_bot_status(request: Request, cfg: ConfigService = Depends(get_config_service)):
+    bot_service = getattr(request.app.state, "telegram_bot_service", None)
+    if bot_service is None:
+        return {"interactive_enabled": False, "running": False, "error": "Bot service unavailable"}
+    return bot_service.get_status()
 
 
 @router.post("/api/config/telegram/test")

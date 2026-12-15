@@ -75,7 +75,14 @@ class ConfigService:
 
     @staticmethod
     def _default_telegram_config() -> dict:
-        return {"enabled": False, "bot_token": "", "chat_id": ""}
+        return {
+            "enabled": False,
+            "bot_token": "",
+            "chat_id": "",
+            "interactive_enabled": False,
+            "allowed_chat_ids": [],
+            "admin_chat_ids": [],
+        }
 
     @staticmethod
     def _default_jellyfin_config() -> dict:

@@ -18,7 +18,7 @@ RUN apt-get update \
 RUN groupadd -g 1000 appuser && useradd -u 1000 -g 1000 -m appuser
 
 # Install dependencies
-RUN pip install --no-cache-dir fastapi uvicorn[standard] httpx jinja2 python-multipart lxml rapidfuzz packaging aiosqlite
+RUN pip install --no-cache-dir fastapi uvicorn[standard] httpx jinja2 python-multipart lxml rapidfuzz packaging aiosqlite "python-telegram-bot>=21,<23"
 
 # Copy application as a proper Python package
 COPY app/ /src/app/

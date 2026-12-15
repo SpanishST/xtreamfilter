@@ -93,7 +93,8 @@
 | Endpoint | Method | Description |
 | --- | --- | --- |
 | `/api/config/telegram` | `GET` | Get Telegram settings with masked token |
-| `/api/config/telegram` | `POST` | Update Telegram settings |
+| `/api/config/telegram` | `POST` | Update Telegram settings (`enabled`, `bot_token`, `chat_id`, `interactive_enabled`, `allowed_chat_ids`, `admin_chat_ids`); restarts the interactive bot when changed |
+| `/api/config/telegram/bot/status` | `GET` | Interactive bot runtime status (running, username, allowlist sizes, last error) |
 | `/api/config/telegram/test` | `POST` | Send a basic test notification |
 | `/api/config/telegram/test-diff` | `POST` | Send a sample category-style notification |
 

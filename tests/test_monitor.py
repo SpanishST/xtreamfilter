@@ -1477,8 +1477,9 @@ class TestCartServiceCanonicalNameResolution:
         _run(CartService._enrich_item_name_from_metadata(cart, item))
         assert item["series_name"] == "Breaking Bad (2008)"
 
-    def test_falls_back_to_metadata_title_when_no_monitor_match(self):
-        """When no monitored entry matches, series_name comes from metadata title."""
+    def test_keeps_existing_series_name_when_no_monitor_match(self):
+        """No monitored entry matches: an existing series_name is kept instead of
+        being overwritten by the metadata title (user-defined name fix, 4884b0e)."""
         from app.services.cart_service import CartService
 
         class _Xtream:
@@ -1497,10 +1498,13 @@ class TestCartServiceCanonicalNameResolution:
             "series_name": "NF - BB",
         }
         _run(CartService._enrich_item_name_from_metadata(cart, item))
-        assert item["series_name"] == "Breaking Bad"
+        assert item["series_name"] == "NF - BB"
+        # Series info is still fetched and stored for NFO generation.
+        assert item.get("_series_info", {}).get("name") == "Breaking Bad"
 
-    def test_falls_back_to_metadata_title_when_monitor_service_none(self):
-        """When monitor_service is None, series_name comes from metadata title."""
+    def test_keeps_existing_series_name_when_monitor_service_none(self):
+        """monitor_service is None: an existing series_name is kept (user-defined
+        name fix, 4884b0e)."""
         from app.services.cart_service import CartService
 
         class _Xtream:
@@ -1518,7 +1522,28 @@ class TestCartServiceCanonicalNameResolution:
             "series_name": "FR - Severance",
         }
         _run(CartService._enrich_item_name_from_metadata(cart, item))
-        assert item["series_name"] == "Severance"
+        assert item["series_name"] == "FR - Severance"
+
+    def test_metadata_title_used_when_series_name_missing(self):
+        """Without an existing series_name, the metadata title (plus year) is used."""
+        from app.services.cart_service import CartService
+
+        class _Xtream:
+            async def fetch_series_info(self, source_id, series_id):
+                return {"name": "Severance", "tmdb_id": "114644", "imdb_id": None, "release_date": "2022-01-09"}
+
+        cart = self._make_cart(monitor_service=None)
+        cart.xtream_service = _Xtream()
+
+        item = {
+            "content_type": "series",
+            "source_id": "src1",
+            "stream_id": "5",
+            "series_id": "30",
+            "series_name": None,
+        }
+        _run(CartService._enrich_item_name_from_metadata(cart, item))
+        assert item["series_name"] == "Severance (2022)"
 
     def test_no_series_info_leaves_series_name_unchanged(self):
         """When xtream returns None for series info, series_name is untouched."""

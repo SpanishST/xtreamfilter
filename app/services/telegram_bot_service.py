@@ -53,8 +53,25 @@ _CUSTOM_CATEGORIES_LIMIT = 30
 _DOWNLOADS_LIST_LIMIT = 12
 _ALLOWED_UPDATES = ["message", "callback_query"]
 
-# Tokens accepted after /search to apply the configured source filter rules.
-_SEARCH_FILTER_FLAGS = {"--filtered", "--sf"}
+# Words accepted after /search (behind any dash) to apply the configured
+# source filter rules, e.g. "--filtered" or "--sf".
+_SEARCH_FILTER_FLAG_WORDS = {"filtered", "sf"}
+
+# Dash-like characters messaging clients may substitute for the ASCII hyphen,
+# so an autocorrected em dash ("—filtered") still works as a filter flag.
+_DASH_CHARS = "‐‑‒–—―−﹣－"
+
+
+def _is_search_filter_flag(token: str) -> bool:
+    """True for /search filter flags such as --filtered, —filtered or --sf.
+
+    Any dash-like character may stand in for the ASCII hyphen; a bare word
+    without a leading dash (e.g. "filtered") is not treated as a flag.
+    """
+    text = token.strip().lower().translate(str.maketrans(_DASH_CHARS, "-" * len(_DASH_CHARS)))
+    if not text.startswith("-"):
+        return False
+    return text.lstrip("-") in _SEARCH_FILTER_FLAG_WORDS
 
 # Bounded Python-scan fallback for source rules SQL cannot express
 # (mirrors the web browse route fallback semantics).
@@ -432,11 +449,14 @@ class TelegramBotService:
     async def _cmd_search(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if await self._guard(update) is None:
             return
+        raw_text = getattr(update.effective_message, "text", "") or ""
+        chat = update.effective_chat
+        logger.info(f"Telegram /search from chat {chat.id if chat else '?'}: {_trunc(raw_text, 120)!r}")
         args = list(context.args or [])
         use_source_filters = False
         kept_args: list[str] = []
         for arg in args:
-            if arg.lower() in _SEARCH_FILTER_FLAGS:
+            if _is_search_filter_flag(arg):
                 use_source_filters = True
             else:
                 kept_args.append(arg)
@@ -457,6 +477,8 @@ class TelegramBotService:
         message = update.effective_message
         if message is None or not message.text:
             return
+        chat = update.effective_chat
+        logger.info(f"Telegram free text from chat {chat.id if chat else '?'}: {_trunc(message.text, 120)!r}")
         await self._run_search(update, message.text.strip(), ["live", "vod", "series"])
 
     async def _run_search(

@@ -28,7 +28,7 @@ Commands:
 | Command | Description |
 | --- | --- |
 | `/start`, `/help` | Welcome message and command overview |
-| `/search <query> [all\|vod\|series\|live] [--filtered]` | Search the catalogue (default: all types). `--filtered` (or `--sf`) applies the configured source filter rules, like the "Apply source filter rules" checkbox in the web browse view. A plain text message also searches |
+| `/search <query> [all\|vod\|series\|live] [--filtered]` | Search the catalogue (default: all types). `--filtered` (or `--sf`) applies the configured source filter rules, like the "Apply source filter rules" checkbox in the web browse view. The flag accepts any dash style (e.g. an autocorrected em dash "—filtered"). A plain text message also searches |
 | `/categories` (alias `/cat`) | Browse the catalogue: provider groups per content type, or custom categories (which honor their own "Use source filters" setting). Groups and categories are browsable with paginated inline buttons, and every item gets ➕/📡 buttons |
 | `/downloads` (alias `/dl`) | Download queue status with start/pause/resume/cancel, per-item retry/remove buttons, pagination for large carts, and "Clear finished"/"Clear all" actions (with confirmation, same semantics as the web cart) |
 | `/monitors` | List series/movie monitors with remove buttons |

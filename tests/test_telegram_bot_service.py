@@ -10,7 +10,7 @@ import pytest
 
 from app.routes.config_api import _parse_chat_id_list
 from app.services.config_service import ConfigService
-from app.services.telegram_bot_service import TelegramBotService
+from app.services.telegram_bot_service import TelegramBotService, _is_search_filter_flag
 
 # ---------------------------------------------------------------------------
 # Fakes
@@ -717,6 +717,76 @@ async def test_search_filtered_python_fallback_for_regex_rules():
     text, _ = update.effective_message.replies[0]
     assert "Keep Show" in text
     assert "Drop Show" not in text
+
+
+def test_search_filter_flag_detection_is_dash_tolerant():
+    # ASCII hyphens and the short alias
+    assert _is_search_filter_flag("--filtered")
+    assert _is_search_filter_flag("--sf")
+    # Unicode dashes autocorrected by messaging clients (em, en, minus, ...)
+    assert _is_search_filter_flag("\u2014filtered")  # em dash
+    assert _is_search_filter_flag("\u2013filtered")  # en dash
+    assert _is_search_filter_flag("\u2212filtered")  # minus sign
+    assert _is_search_filter_flag("-filtered")  # single hyphen
+    assert _is_search_filter_flag("\u2014SF")  # em dash + upper case
+    # Bare words are never flags
+    assert not _is_search_filter_flag("filtered")
+    assert not _is_search_filter_flag("sf")
+    assert not _is_search_filter_flag("vod")
+    assert not _is_search_filter_flag("--")
+    assert not _is_search_filter_flag("")
+
+
+@pytest.mark.asyncio
+async def test_search_em_dash_flag_applies_source_filters():
+    """The exact user input '/search <query> —filtered' (em dash) must filter."""
+    items = [
+        {
+            "name": "Breaking Bad",
+            "id": "s1",
+            "source_id": "src1",
+            "source_name": "Main",
+            "content_type": "series",
+            "icon": "",
+            "group": "Drama",
+        }
+    ]
+    service, cache, _ = make_service(INTERACTIVE_TELEGRAM, cache=FakeCacheService(items), config=FILTERED_SOURCES_CONFIG)
+    update = FakeUpdate("222")
+    context = SimpleNamespace(args=["breaking", "\u2014filtered"])
+
+    await service._cmd_search(update, context)
+
+    rules_sql = cache.last_browse_kwargs.get("extra_where_sql")
+    assert rules_sql and "xf_filter_norm" in rules_sql
+    assert cache.last_browse_kwargs.get("search") == "breaking"
+    text, _ = update.effective_message.replies[0]
+    assert "source filters applied" in text
+
+
+@pytest.mark.asyncio
+async def test_search_bare_filtered_word_stays_in_query():
+    """A query containing the word 'filtered' (no dash) is not treated as a flag."""
+    items = [
+        {
+            "name": "The Filtered World",
+            "id": "v1",
+            "source_id": "src1",
+            "source_name": "Main",
+            "content_type": "vod",
+            "icon": "",
+            "group": "",
+        }
+    ]
+    service, cache, _ = make_service(INTERACTIVE_TELEGRAM, cache=FakeCacheService(items), config=FILTERED_SOURCES_CONFIG)
+    update = FakeUpdate("222")
+
+    await service._cmd_search(update, SimpleNamespace(args=["filtered", "world"]))
+
+    assert cache.last_browse_kwargs.get("extra_where_sql") is None
+    assert cache.last_browse_kwargs.get("search") == "filtered world"
+    text, _ = update.effective_message.replies[0]
+    assert "source filters applied" not in text
 
 
 # ---------------------------------------------------------------------------

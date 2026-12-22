@@ -42,7 +42,9 @@ _SPA_UNAVAILABLE = HTMLResponse(
 def _serve_spa() -> FileResponse | HTMLResponse:
     """Serve the SPA index, or a helpful 503 when no build exists."""
     if SPA_AVAILABLE:
-        return FileResponse(_SPA_INDEX, media_type="text/html")
+        # Always revalidate: the page references hashed assets that disappear
+        # with the next build.
+        return FileResponse(_SPA_INDEX, media_type="text/html", headers={"Cache-Control": "no-cache"})
     return _SPA_UNAVAILABLE
 
 
@@ -61,8 +63,9 @@ async def cart_page():
     return _serve_spa()
 
 
+@router.get("/downloads", response_class=HTMLResponse)
 @router.get("/history", response_class=HTMLResponse)
-async def history_page():
+async def downloads_page():
     return _serve_spa()
 
 
@@ -73,6 +76,23 @@ async def monitor_page():
 
 @router.get("/logs", response_class=HTMLResponse)
 async def logs_page():
+    return _serve_spa()
+
+
+@router.get("/filters", response_class=HTMLResponse)
+async def filters_page():
+    return _serve_spa()
+
+
+@router.get("/settings", response_class=HTMLResponse)
+@router.get("/settings/downloads", response_class=HTMLResponse)
+@router.get("/settings/integrations", response_class=HTMLResponse)
+async def settings_pages():
+    return _serve_spa()
+
+
+@router.get("/more", response_class=HTMLResponse)
+async def more_page():
     return _serve_spa()
 
 

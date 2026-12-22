@@ -393,13 +393,19 @@ async def get_series_episodes_api(
     source_id: str,
     series_id: str,
     xtream: XtreamService = Depends(get_xtream_service),
+    cart: CartService = Depends(get_cart_service),
 ):
     episodes = await xtream.fetch_series_episodes(source_id, series_id)
     if not episodes:
         return JSONResponse(status_code=400, content={"error": "Could not fetch episodes"})
+    history = await asyncio.to_thread(
+        cart.get_download_history_for_browse, [(source_id, "series", series_id)]
+    )
+    downloaded = {(str(row["season"]), str(row["episode_num"])) for row in history}
     seasons: dict[str, list] = {}
     for ep in episodes:
         s = ep["season"]
+        ep["downloaded"] = (str(s), str(ep.get("episode_num"))) in downloaded
         seasons.setdefault(s, []).append(ep)
     sorted_seasons = {}
     for s in sorted(seasons.keys(), key=lambda x: int(x) if x.isdigit() else 0):

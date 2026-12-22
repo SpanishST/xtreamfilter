@@ -768,8 +768,7 @@ class MonitorService:
                 sources_to_try = [{"source_id": m["source_id"], "series_id": m["series_id"]} for m in matches]
             else:
                 logger.warning(f"Series monitoring: '{series_name}' not found in any source")
-                entry["last_checked"] = datetime.now().isoformat()
-                entry["last_new_count"] = 0
+                self._record_check(entry, 0)
                 return []
 
         # If custom category channels are configured, restrict to only (source_id, series_id)
@@ -788,8 +787,7 @@ class MonitorService:
                 logger.info(
                     f"Series monitoring: '{series_name}' — no sources in selected custom categories yet"
                 )
-                entry["last_checked"] = datetime.now().isoformat()
-                entry["last_new_count"] = 0
+                self._record_check(entry, 0)
                 return []
 
         # When multiple sources are configured, check ALL of them so we don't
@@ -921,8 +919,7 @@ class MonitorService:
             await asyncio.sleep(0.5)
 
         if not any_source_had_episodes:
-            entry["last_checked"] = datetime.now().isoformat()
-            entry["last_new_count"] = 0
+            self._record_check(entry, 0)
             return []
 
         new_episodes = all_new_episodes
@@ -933,9 +930,21 @@ class MonitorService:
         elif new_episodes:
             logger.info(f"Series monitoring: '{series_name}' — {len(new_episodes)} new episodes detected (notify only)")
 
-        entry["last_checked"] = datetime.now().isoformat()
-        entry["last_new_count"] = len(new_episodes)
+        self._record_check(entry, len(new_episodes))
         return new_episodes
+
+    @staticmethod
+    def _record_check(entry: dict, found: int) -> None:
+        """Store the time of a check and how many episodes were found that day.
+
+        Checks run after every catalogue refresh, so replacing the count each
+        time would forget an episode found an hour earlier.
+        """
+        now = datetime.now()
+        same_day = str(entry.get("last_checked") or "")[:10] == now.date().isoformat()
+        earlier = int(entry.get("last_new_count") or 0) if same_day else 0
+        entry["last_checked"] = now.isoformat()
+        entry["last_new_count"] = earlier + found
 
     # ------------------------------------------------------------------
     # Backfill – immediate download of existing episodes on monitor add

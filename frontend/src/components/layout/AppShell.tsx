@@ -1,156 +1,123 @@
-import { useState } from "react";
+import { useEffect } from "react";
+import { Ellipsis } from "lucide-react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
-import {
-  ArrowUpRight,
-  History as HistoryIcon,
-  Menu,
-  Radar,
-  ScrollText,
-  Settings,
-  ShoppingCart,
-  Tv,
-} from "lucide-react";
 
-import { useCartStatus, useVersion } from "@/api/hooks/system";
-import { Button } from "@/components/ui/button";
-import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { useCartStatus } from "@/api/hooks/system";
 import { cn } from "@/lib/utils";
 
-const NAV_ITEMS = [
-  { to: "/", label: "Settings", icon: Settings, end: true },
-  { to: "/browse", label: "Browse", icon: Tv, end: false },
-  { to: "/cart", label: "Cart", icon: ShoppingCart, end: false, cartBadge: true },
-  { to: "/monitor", label: "Monitor", icon: Radar, end: false },
-  { to: "/history", label: "History", icon: HistoryIcon, end: false },
-  { to: "/logs", label: "Logs", icon: ScrollText, end: false },
-] as const;
+import { Logo } from "./Logo";
+import { MAIN_NAV, SETUP_NAV, type NavItem } from "./navigation";
+import { VersionNote } from "./VersionNote";
 
-function navLinkClasses(isActive: boolean) {
-  return cn(
-    "inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-sm font-medium transition-colors",
-    isActive
-      ? "bg-primary/10 text-primary"
-      : "text-muted-foreground hover:bg-muted hover:text-foreground",
-  );
+/** Files waiting or downloading. */
+function useCartCount(): number {
+  const { data } = useCartStatus();
+  return (data?.queued ?? 0) + (data?.downloading ?? 0);
 }
 
-function CartBadge() {
-  const { data } = useCartStatus(15_000);
-  const count = (data?.queued ?? 0) + (data?.downloading ?? 0);
-  if (count <= 0) return null;
+function SidebarLink({ item, badge = 0 }: { item: NavItem; badge?: number }) {
   return (
-    <span
-      className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-bold text-destructive-foreground"
-      aria-label={`${count} items in cart`}
+    <NavLink
+      to={item.to}
+      end={item.end}
+      className={({ isActive }) =>
+        cn(
+          "flex min-h-11 items-center gap-3 rounded-[9px] px-3 transition-colors",
+          isActive
+            ? "bg-secondary font-semibold text-foreground"
+            : "text-muted-foreground hover:bg-secondary/60 hover:text-foreground",
+        )
+      }
     >
-      {count}
-    </span>
+      <item.icon className="size-5 shrink-0" strokeWidth={1.8} aria-hidden />
+      {item.label}
+      {badge > 0 && (
+        <span
+          aria-label={`${badge} waiting`}
+          className="ml-auto h-6 min-w-6 rounded-xl bg-primary px-[7px] text-center text-[13px] leading-6 font-semibold text-primary-foreground tabular-nums"
+        >
+          {badge}
+        </span>
+      )}
+    </NavLink>
   );
 }
 
-function VersionBadge() {
-  const { data } = useVersion();
-  if (!data) return null;
-  if (data.update_available && data.release_url) {
-    return (
-      <a
-        href={data.release_url}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="inline-flex items-center gap-1 rounded-full bg-primary/15 px-2.5 py-0.5 text-xs font-medium text-primary transition-colors hover:bg-primary/25"
-        title={`Update available: v${data.latest}`}
-      >
-        v{data.current}
-        <ArrowUpRight className="size-3" aria-hidden />
-        <span className="sr-only">Update available</span>
-      </a>
-    );
-  }
+function PhoneTabs({ cartCount }: { cartCount: number }) {
+  const { pathname } = useLocation();
+  const tabs = [...MAIN_NAV.slice(0, 4), { to: "/more", label: "More", icon: Ellipsis }];
+  // Pages without their own tab live under "More".
+  const inMore = !MAIN_NAV.slice(0, 4).some((item) => (item.end ? pathname === item.to : pathname.startsWith(item.to)));
   return (
-    <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs text-muted-foreground">
-      v{data.current}
-    </span>
-  );
-}
-
-function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
-  return (
-    <>
-      {NAV_ITEMS.map((item) => {
-        const label = (
-          <>
-            <item.icon className="size-4" aria-hidden />
-            {item.label}
-            {"cartBadge" in item && item.cartBadge && <CartBadge />}
-          </>
-        );
+    <nav
+      aria-label="Main"
+      className="fixed inset-x-0 bottom-0 z-20 flex border-t bg-card px-1.5 pt-1.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] md:hidden"
+    >
+      {tabs.map((tab) => {
+        const active = tab.to === "/more" ? inMore : tab.to === "/" ? pathname === "/" : pathname.startsWith(tab.to);
         return (
           <NavLink
-            key={item.to}
-            to={item.to}
-            end={item.end}
-            onClick={onNavigate}
-            className={({ isActive: active }) => navLinkClasses(active)}
+            key={tab.to}
+            to={tab.to}
+            aria-current={active ? "page" : undefined}
+            className={cn(
+              "relative flex min-h-[52px] flex-1 flex-col items-center justify-center gap-1 text-[13px]",
+              active ? "font-semibold text-foreground" : "text-muted-foreground",
+            )}
           >
-            {label}
+            <tab.icon className="size-[22px]" strokeWidth={1.8} aria-hidden />
+            {tab.label}
+            {tab.to === "/cart" && cartCount > 0 && (
+              <span
+                aria-label={`${cartCount} waiting`}
+                className="absolute top-px left-[calc(50%+5px)] h-[18px] min-w-[18px] rounded-[9px] bg-primary px-1 text-center text-xs leading-[18px] font-semibold text-primary-foreground"
+              >
+                {cartCount}
+              </span>
+            )}
           </NavLink>
         );
       })}
-    </>
+    </nav>
   );
 }
 
 export function AppShell() {
-  const [mobileOpen, setMobileOpen] = useState(false);
-  const location = useLocation();
+  const { pathname } = useLocation();
+  const cartCount = useCartCount();
+
+  useEffect(() => {
+    // Keep the braces: recent browsers return a promise here, and React would
+    // call it as a cleanup function.
+    window.scrollTo(0, 0);
+  }, [pathname]);
 
   return (
-    <div className="flex min-h-screen flex-col bg-background">
-      <header className="sticky top-0 z-40 border-b bg-background/85 backdrop-blur supports-[backdrop-filter]:bg-background/70">
-        <div className="mx-auto flex h-14 max-w-7xl items-center gap-3 px-4">
-          <NavLink to="/" className="flex items-center gap-2 font-bold text-primary">
-            <Tv className="size-5" aria-hidden />
-            <span className="hidden sm:inline">XtreamFilter</span>
-          </NavLink>
-          <VersionBadge />
-
-          <nav className="ml-auto hidden items-center gap-1 md:flex" aria-label="Main">
-            <NavLinks />
-          </nav>
-
-          <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
-            <SheetTrigger asChild>
-              <Button variant="ghost" size="icon" className="ml-auto md:hidden" aria-label="Open menu">
-                <Menu className="size-5" />
-              </Button>
-            </SheetTrigger>
-            <SheetContent side="left" className="w-64 p-4">
-              <SheetTitle className="flex items-center gap-2 text-primary">
-                <Tv className="size-5" aria-hidden />
-                XtreamFilter
-              </SheetTitle>
-              <nav className="mt-6 flex flex-col gap-1" aria-label="Main">
-                <NavLinks onNavigate={() => setMobileOpen(false)} />
-              </nav>
-            </SheetContent>
-          </Sheet>
+    <div className="md:flex">
+      <aside className="sticky top-0 hidden h-dvh w-[212px] shrink-0 flex-col gap-5.5 overflow-y-auto border-r px-3.5 py-6 md:flex">
+        <NavLink to="/" className="px-3">
+          <Logo />
+        </NavLink>
+        <nav aria-label="Main" className="flex flex-col gap-[3px]">
+          {MAIN_NAV.map((item) => (
+            <SidebarLink key={item.to} item={item} badge={item.to === "/cart" ? cartCount : 0} />
+          ))}
+          <hr className="my-2.5" />
+          {SETUP_NAV.map((item) => (
+            <SidebarLink key={item.to} item={item} />
+          ))}
+        </nav>
+        <div className="px-3">
+          <VersionNote />
         </div>
-      </header>
-
-      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6" key={location.pathname}>
-        <Outlet />
+      </aside>
+      <main className="min-w-0 flex-1 px-5 pt-5 pb-28 md:px-[clamp(16px,3.2vw,44px)] md:pt-9 md:pb-12">
+        {/* Posters can fill any screen; text and rows stop somewhere. */}
+        <div className={cn("flex flex-col gap-6 md:gap-8", pathname !== "/browse" && "max-w-[2400px]")}>
+          <Outlet />
+        </div>
       </main>
-
-      <footer className="border-t py-5 text-center text-xs text-muted-foreground">
-        <a
-          href="https://github.com/SpanishST/xtreamfilter"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="opacity-60 transition-opacity hover:text-primary hover:opacity-100"
-        >
-          ★ XtreamFilter on GitHub
-        </a>
-      </footer>
+      <PhoneTabs cartCount={cartCount} />
     </div>
   );
 }

@@ -1,8 +1,7 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiGet, apiSend, buildQuery } from "../client";
 import type {
-  ActiveSourceDownloads,
   BatchCartResponse,
   BatchSelection,
   BrowseResponse,
@@ -98,16 +97,6 @@ export function useCategoriesSummary() {
     queryKey: ["categories", "summary"],
     queryFn: () => apiGet<CategoriesSummaryResponse>("/api/categories/summary"),
     staleTime: 30_000,
-    retry: 1,
-  });
-}
-
-export function useCategoryDetail(categoryId: string | null) {
-  return useQuery({
-    queryKey: ["categories", "detail", categoryId],
-    queryFn: () =>
-      apiGet<CategoryResponse>(`/api/categories/${encodeURIComponent(categoryId as string)}`),
-    enabled: categoryId !== null,
     retry: 1,
   });
 }
@@ -211,26 +200,20 @@ export function useBatchCart() {
   });
 }
 
-export function useSeriesEpisodesForCart(sourceId: string | null, seriesId: string | null) {
-  return useQuery({
-    queryKey: ["cart", "series-episodes", sourceId, seriesId],
+export function seriesEpisodesQuery(sourceId: string, seriesId: string) {
+  return queryOptions({
+    queryKey: ["series-episodes", sourceId, seriesId],
     queryFn: () =>
       apiGet<SeriesEpisodesResponse>(
-        `/api/cart/series-episodes/${encodeURIComponent(sourceId as string)}/${encodeURIComponent(seriesId as string)}`,
+        `/api/cart/series-episodes/${encodeURIComponent(sourceId)}/${encodeURIComponent(seriesId)}`,
       ),
-    enabled: sourceId !== null && seriesId !== null,
     staleTime: 60_000,
     retry: 1,
   });
 }
 
-export function useActiveSourceDownloads() {
-  return useQuery({
-    queryKey: ["cart", "active-source-downloads"],
-    queryFn: () => apiGet<ActiveSourceDownloads>("/api/cart/active-source-downloads"),
-    staleTime: 5_000,
-    retry: 0,
-  });
+export function useSeriesEpisodesForCart(sourceId: string, seriesId: string) {
+  return useQuery(seriesEpisodesQuery(sourceId, seriesId));
 }
 
 // ---- Download history popups -----------------------------------------------------
@@ -241,13 +224,14 @@ export interface DownloadHistoryKey {
   stream_id: string;
 }
 
-export function useItemDownloadHistory(keys: DownloadHistoryKey[]) {
+export function useItemDownloadHistory(keys: DownloadHistoryKey[], enabled = true) {
   return useQuery({
     queryKey: ["download-history", "item", JSON.stringify(keys)],
     queryFn: () =>
       apiGet<ItemDownloadHistoryResponse>(
         `/api/download-history/item${buildQuery({ keys: JSON.stringify(keys), limit: 3 })}`,
       ),
+    enabled: enabled && keys.length > 0,
     staleTime: 30_000,
     retry: 1,
   });

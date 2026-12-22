@@ -34,6 +34,8 @@ export function useDeleteSource() {
     mutationFn: (sourceId: string) => apiSend<{ status: string }>("DELETE", `/api/sources/${sourceId}`),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["sources"] });
+      void queryClient.invalidateQueries({ queryKey: ["cache-status"] });
+      void queryClient.invalidateQueries({ queryKey: ["browse"] });
     },
   });
 }

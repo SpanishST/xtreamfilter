@@ -943,6 +943,19 @@ class CartService:
         finally:
             conn.close()
 
+    def get_downloaded_series_episodes(self) -> list[dict]:
+        """Return every distinct downloaded episode, for per-series progress."""
+        conn = db_connect(self.db_path)
+        try:
+            rows = conn.execute(
+                """SELECT DISTINCT source_id, series_id, series_name, season, episode_num
+                   FROM download_history
+                   WHERE content_type = 'series'"""
+            ).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
     def get_download_history_for_keys(
         self, keys: list[tuple[str, str, str]], limit: int = 3
     ) -> list[dict]:

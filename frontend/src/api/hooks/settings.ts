@@ -2,17 +2,13 @@ import { useState } from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { apiGet, apiSend, buildQuery } from "../client";
+import { apiGet, apiSend } from "../client";
 import type {
   CacheStatusResponse,
-  ContentType,
-  GroupFilterRule,
   JellyfinConfig,
   MaintenanceStatus,
-  PreviewResponse,
   SetupPayload,
   SetupState,
-  SourceFilterCategory,
   SourceFilters,
   SourceInfoResponse,
   SourceServerInfo,
@@ -176,8 +172,8 @@ export function useSaveSetup() {
 export function useAddSource() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (name: string) =>
-      apiSend<{ status: string; source: { id: string } }>("POST", "/api/sources", { name }),
+    mutationFn: (payload: Record<string, unknown>) =>
+      apiSend<{ status: string; source: { id: string } }>("POST", "/api/sources", payload),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["sources"] });
     },
@@ -247,154 +243,17 @@ export function useSourceFilters(sourceId: string | null) {
   });
 }
 
-export interface AddSourceFilterPayload {
-  sourceId: string;
-  category: ContentType;
-  target: "groups" | "channels";
-  type: "include" | "exclude";
-  match: string;
-  value: string;
-  caseSensitive: boolean;
-}
-
-export function useAddSourceFilter() {
+/** Replace every rule of a source at once. */
+export function useSaveSourceFilters() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ sourceId, category, target, type, match, value, caseSensitive }: AddSourceFilterPayload) =>
-      apiSend<{ status: string; filters: SourceFilters }>("POST", `/api/sources/${sourceId}/filters/add`, {
-        category,
-        target,
-        type,
-        match,
-        value,
-        case_sensitive: caseSensitive,
-      }),
-    onSuccess: (_data, variables) => {
-      queryClient.setQueryData(["source-filters", variables.sourceId], (prev: SourceFilters | undefined) => ({
-        ...EMPTY_FILTERS,
-        ...(prev ?? {}),
-        [variables.category]: {
-          ...EMPTY_FILTERS[variables.category],
-          ...(prev?.[variables.category] ?? {}),
-          [variables.target]: _data.filters?.[variables.category]?.[variables.target] ?? [],
-        },
-      }));
+    mutationFn: ({ sourceId, filters }: { sourceId: string; filters: SourceFilters }) =>
+      apiSend<{ status: string; filters: SourceFilters }>("POST", `/api/sources/${sourceId}/filters`, filters),
+    onSuccess: (data, { sourceId }) => {
+      queryClient.setQueryData(["source-filters", sourceId], data.filters);
       void queryClient.invalidateQueries({ queryKey: ["sources"] });
+      void queryClient.invalidateQueries({ queryKey: ["browse"] });
     },
-  });
-}
-
-export interface DeleteSourceFilterPayload {
-  sourceId: string;
-  category: ContentType;
-  target: "groups" | "channels";
-  index: number;
-}
-
-export function useDeleteSourceFilter() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({ sourceId, category, target, index }: DeleteSourceFilterPayload) =>
-      apiSend<{ status: string; filters: SourceFilters }>("POST", `/api/sources/${sourceId}/filters/delete`, {
-        category,
-        target,
-        index,
-      }),
-    onSuccess: (_data, variables) => {
-      queryClient.setQueryData(["source-filters", variables.sourceId], (prev: SourceFilters | undefined) => ({
-        ...EMPTY_FILTERS,
-        ...(prev ?? {}),
-        [variables.category]: {
-          ...EMPTY_FILTERS[variables.category],
-          ...(prev?.[variables.category] ?? {}),
-          [variables.target]: _data.filters?.[variables.category]?.[variables.target] ?? [],
-        },
-      }));
-      void queryClient.invalidateQueries({ queryKey: ["sources"] });
-    },
-  });
-}
-
-// ---- Groups / channels quick-add browsers ------------------------------------
-
-export interface BrowserItem {
-  name: string;
-  group?: string;
-  icon?: string;
-}
-
-export function useGroupsForBrowser(type: ContentType, sourceId: string | null) {
-  return useQuery({
-    queryKey: ["filter-groups", type, sourceId],
-    queryFn: async () => {
-      const query = buildQuery({ type, source_id: sourceId ?? undefined });
-      const data = await apiGet<{ groups?: string[] }>(`/groups?${query}`);
-      return data.groups ?? [];
-    },
-    enabled: Boolean(sourceId),
-  });
-}
-
-export function useChannelQuickSearch(type: ContentType, search: string) {
-  return useQuery({
-    queryKey: ["channel-quick-search", type, search],
-    queryFn: async () => {
-      const query = buildQuery({ type, search, per_page: 50 });
-      const data = await apiGet<{ items?: BrowserItem[]; total?: number }>(`/channels?${query}`);
-      return { items: data.items ?? [], total: data.total ?? 0 };
-    },
-    enabled: search.trim().length >= 2,
-  });
-}
-
-export function useFilterBrowserGroups(type: ContentType) {
-  return useQuery({
-    queryKey: ["filter-browser-groups", type],
-    queryFn: async () => {
-      const data = await apiGet<{ groups?: { name: string; count?: number }[] }>(
-        `/api/browse?${buildQuery({ type, per_page: 1 })}`,
-      );
-      return data.groups ?? [];
-    },
-  });
-}
-
-export interface FilterBrowserParams {
-  type: ContentType;
-  page: number;
-  search: string;
-  group: string;
-}
-
-export function useFilterBrowserItems(params: FilterBrowserParams) {
-  return useQuery({
-    queryKey: ["filter-browser-items", params],
-    queryFn: async () => {
-      const query = buildQuery({
-        type: params.type,
-        page: params.page,
-        per_page: 50,
-        search: params.search || undefined,
-        group: params.group || undefined,
-      });
-      return apiGet<{
-        items?: BrowserItem[];
-        total?: number;
-        page?: number;
-        total_pages?: number;
-      }>(`/api/browse?${query}`);
-    },
-  });
-}
-
-// ---- Preview ------------------------------------------------------------------
-
-export function usePreview(enabled: boolean) {
-  return useQuery({
-    queryKey: ["preview"],
-    queryFn: () => apiGet<PreviewResponse>("/preview"),
-    enabled,
-    retry: false,
   });
 }
 
@@ -432,6 +291,7 @@ export function useSetRefreshInterval() {
       apiSend<{ status: string }>("POST", "/api/options/refresh_interval", { refresh_interval: seconds }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["options-refresh-interval"] });
+      void queryClient.invalidateQueries({ queryKey: ["cache-status"] });
     },
   });
 }
@@ -561,7 +421,3 @@ export function useWebhookDeliveries() {
       apiGet<{ deliveries?: WebhookDelivery[] }>("/api/config/webhooks/deliveries?limit=20"),
   });
 }
-
-// ---- Misc -------------------------------------------------------------------------
-
-export type { GroupFilterRule, SourceFilterCategory };

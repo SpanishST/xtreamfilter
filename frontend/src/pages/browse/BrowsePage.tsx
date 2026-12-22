@@ -1,1138 +1,461 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
-import { CheckSquare, Loader2, RefreshCw, Search, SearchX, SquareCheck, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Search, Settings2 } from "lucide-react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
-import type { ActiveSourceDownloads, BrowseCategory, BrowseItem, ContentType } from "@/api/types";
-import {
-  useAddItemToCategory,
-  useAddToCart,
-  useBatchCart,
-  useBrowse,
-  useBrowseGroups,
-  useCategoriesSummary,
-  useRefreshCategories,
-  useRemoveItemFromCategory,
-  type BrowseParams,
-} from "@/api/hooks/browse";
+import { useBrowse, useBrowseGroups, useCategoriesSummary } from "@/api/hooks/browse";
+import { useCacheStatusPanel } from "@/api/hooks/settings";
 import { useSources } from "@/api/hooks/sources";
-import { apiGet } from "@/api/client";
+import type { ContentType } from "@/api/types";
+import { PageHeader } from "@/components/common/PageHeader";
+import { Pager } from "@/components/common/Pager";
+import { Segmented } from "@/components/common/Segmented";
+import { Empty, Loading, Problem } from "@/components/common/states";
+import { BulkPanel } from "@/components/panels/BulkPanel";
+import { CategoriesPanel } from "@/components/panels/CategoriesPanel";
+import { MoviePanel } from "@/components/panels/MoviePanel";
+import { SeriesPanels } from "@/components/panels/SeriesPanels";
+import { WaitForMoviePanel } from "@/components/panels/WaitForMoviePanel";
+import { Player } from "@/components/player/Player";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { NativeSelect } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { CONTENT_TYPES } from "@/lib/contentTypes";
+import { formatCount, plural } from "@/lib/format";
+import { playTarget, toTitle, type PlayTarget, type Title } from "@/lib/titles";
+import { useDebounced } from "@/lib/useDebounced";
+import { useIsPhone } from "@/lib/useIsPhone";
 import { cn } from "@/lib/utils";
 
-import { BrowseCard } from "@/components/browse/BrowseCard";
-import { BulkReviewDialog } from "@/components/browse/BulkReviewDialog";
-import { CategoryDialog } from "@/components/browse/CategoryDialog";
-import { DownloadConflictDialog } from "@/components/browse/DownloadConflictDialog";
-import { EpisodeDialog } from "@/components/browse/EpisodeDialog";
-import { ManageCategoriesDialog } from "@/components/browse/ManageCategoriesDialog";
-import { MonitorSeriesDialog } from "@/components/browse/MonitorSeriesDialog";
-import { VodAddDialog } from "@/components/browse/VodAddDialog";
+import {
+  activeCount,
+  ADDED,
+  DEFAULTS,
+  loadFilters,
+  PER_PAGE,
+  RATINGS,
+  saveFilters,
+  SORTS,
+  STATUSES,
+  toParams,
+  type Filters,
+} from "./browseState";
+import { ChannelRow, TitleCard } from "./Results";
 
-// hls.js + mpegts.js are heavy — keep them out of the main browse chunk.
-const PlayerOverlay = lazy(() =>
-  import("@/components/browse/PlayerOverlay").then((m) => ({ default: m.PlayerOverlay })),
-);
-import type {
-  BrowseCandidate,
-  CartTarget,
-  MonitorTarget,
-  PlayTarget,
-} from "@/components/browse/types";
-import { candidateForGroup, candidateForItem } from "@/components/browse/selection";
-import { categoryIconGlyph } from "@/components/browse/types";
+const TYPES: ContentType[] = ["vod", "series", "live"];
 
-const FILTERS_KEY = "browseFilters";
-const PER_PAGE_OPTIONS = [25, 50, 100, 200, 0];
-
-interface Controls {
-  contentType: ContentType;
-  sourceId: string;
-  group: string;
-  useSourceFilters: boolean;
-  sortBy: string;
-  sortOrder: "asc" | "desc";
-  minRating: string;
-  maxAddedDays: string;
-  downloadStatus: string;
-  perPage: number;
-  categoryId: string | null;
-}
-
-const DEFAULT_CONTROLS: Controls = {
-  contentType: "live",
-  sourceId: "",
-  group: "",
-  useSourceFilters: false,
-  sortBy: "",
-  sortOrder: "desc",
-  minRating: "0",
-  maxAddedDays: "0",
-  downloadStatus: "all",
-  perPage: 50,
-  categoryId: null,
-};
-
-/** Persisted filter shape (legacy also stores the raw search input). */
-interface SavedControls extends Controls {
-  search?: string;
-}
-
-function loadSavedControls(): SavedControls {
-  try {
-    const raw = localStorage.getItem(FILTERS_KEY);
-    const parsed = raw ? JSON.parse(raw) : {};
-    const merged = { ...DEFAULT_CONTROLS, ...parsed };
-    if (!PER_PAGE_OPTIONS.includes(Number(merged.perPage))) merged.perPage = 50;
-    return merged as SavedControls;
-  } catch {
-    return { ...DEFAULT_CONTROLS };
-  }
-}
-
-function buildParams(controls: Controls, search: string, page: number): BrowseParams {
-  return {
-    type: controls.contentType,
-    search: search || undefined,
-    source: controls.sourceId || undefined,
-    group: controls.group || undefined,
-    useSourceFilters: controls.useSourceFilters,
-    sortBy: controls.sortBy || undefined,
-    sortOrder: controls.sortOrder,
-    minRating: controls.minRating,
-    maxAddedDays: controls.maxAddedDays,
-    downloadStatus: controls.downloadStatus,
-    categoryId: controls.categoryId ?? undefined,
-    page,
-    perPage: controls.perPage,
-  };
-}
-
-/** Merge a candidate into the registry, deduping variants by source|stream. */
-function mergeCandidate(registry: Map<string, BrowseCandidate>, candidate: BrowseCandidate): void {
-  const existing = registry.get(candidate.selectionKey);
-  if (!existing) {
-    registry.set(candidate.selectionKey, candidate);
-    return;
-  }
-  const variants = new Map(
-    existing.variants.map((variant) => [`${variant.source_id}|${variant.stream_id}`, variant]),
-  );
-  for (const variant of candidate.variants) {
-    variants.set(`${variant.source_id}|${variant.stream_id}`, variant);
-  }
-  existing.variants = Array.from(variants.values());
-  existing.name = candidate.name || existing.name;
-  existing.icon = candidate.icon || existing.icon;
-  existing.group = candidate.group || existing.group;
-}
-
-/** Build the selectable candidates for the currently rendered results. */
-function buildDisplayedCandidates(
-  items: BrowseItem[],
-  grouped: boolean,
-  fallbackType: ContentType,
-): Map<string, BrowseCandidate> {
-  const map = new Map<string, BrowseCandidate>();
-  for (const item of items) {
-    if (grouped && Number(item.count ?? 1) > 1) {
-      mergeCandidate(map, candidateForGroup(item, fallbackType));
-      continue;
-    }
-    const single = grouped && item.items?.length ? item.items[0] : item;
-    const type = single.content_type ?? fallbackType;
-    if (type === "vod" || type === "series") {
-      mergeCandidate(map, candidateForItem(single, fallbackType));
-    }
-  }
-  return map;
-}
-
-interface ConflictState {
-  target: PlayTarget;
-  sourceName: string;
-  maxConnections: number;
-  activeDownloads: number;
-}
+type OpenPanel = { kind: "title"; title: Title } | { kind: "bulk" } | { kind: "categories" } | { kind: "wait" } | null;
 
 export default function BrowsePage() {
-  const urlParams = useMemo(() => new URLSearchParams(window.location.search), []);
-
-  const [controls, setControls] = useState<Controls>(() => {
-    const saved = loadSavedControls();
-    const preType = urlParams.get("type");
-    if (preType && ["live", "vod", "series"].includes(preType)) {
-      saved.contentType = preType as ContentType;
-    }
-    return saved;
-  });
-  const [searchInput, setSearchInput] = useState<string>(
-    () => urlParams.get("search") ?? loadSavedControls().search ?? "",
-  );
+  const [url] = useSearchParams();
+  const navigate = useNavigate();
+  const [initial] = useState(() => loadFilters(url));
+  const [filters, setFilters] = useState<Filters>(initial.filters);
+  const [search, setSearch] = useState(initial.search);
   const [page, setPage] = useState(1);
-  const [applied, setApplied] = useState<BrowseParams | null>(() => {
-    // URL ?search= wins: run the search immediately on load (legacy defers
-    // ~400ms for the dropdowns; the query itself does not need them).
-    const preSearch = urlParams.get("search");
-    if (preSearch) return buildParams(controls, preSearch, 1);
-    return null;
-  });
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const [selection, setSelection] = useState<Map<string, Title>>(new Map());
+  const [panel, setPanel] = useState<OpenPanel>(null);
+  const [playing, setPlaying] = useState<PlayTarget | null>(null);
+  const isPhone = useIsPhone();
 
-  // Latest-values ref so callbacks can build params without stale closures.
-  // Updated in an effect (after commit) — event handlers always run later.
-  const latestRef = useRef({ controls, searchInput, page });
+  // The link has done its job; a reload must not bring its search back.
+  const fromLink = url.size > 0;
   useEffect(() => {
-    latestRef.current = { controls, searchInput, page };
-  }, [controls, searchInput, page]);
+    if (fromLink) navigate("/browse", { replace: true });
+  }, [fromLink, navigate]);
+  useEffect(() => {
+    saveFilters(filters, search);
+  }, [filters, search]);
 
+  const settledSearch = useDebounced(search);
   const sources = useSources();
-  const categories = useCategoriesSummary();
-  const groups = useBrowseGroups(controls.contentType, controls.sourceId);
-  const browse = useBrowse(applied);
-  const refreshCategories = useRefreshCategories();
-  const addToCart = useBatchCart();
-  const addSingleToCart = useAddToCart();
-  const addItemToCategory = useAddItemToCategory();
-  const removeItemFromCategory = useRemoveItemFromCategory();
+  const status = useCacheStatusPanel();
+  const summary = useCategoriesSummary();
+  const categories = summary.data?.categories ?? [];
+  const category = categories.find((item) => item.id === filters.category);
 
-  const categoryList = useMemo<BrowseCategory[]>(() => categories.data?.categories ?? [], [categories.data]);
+  // A deleted category must not leave an empty list behind.
+  const categoryLost = Boolean(filters.category && summary.data && !category);
+  const shownFilters = categoryLost ? { ...filters, category: "" } : filters;
+  const types = category?.content_types ?? [filters.type];
+  const oneType = types.length === 1 ? types[0] : null;
+  const live = oneType === "live";
 
-  // --- Persist filters (like the legacy saveBrowseFilters) -------------------
-  useEffect(() => {
-    try {
-      localStorage.setItem(
-        FILTERS_KEY,
-        JSON.stringify({
-          search: searchInput,
-          contentType: controls.contentType,
-          sourceId: controls.sourceId,
-          groupName: controls.group,
-          useSourceFilters: controls.useSourceFilters,
-          sortBy: controls.sortBy,
-          sortOrder: controls.sortOrder,
-          minRating: controls.minRating,
-          maxAddedDays: controls.maxAddedDays,
-          downloadStatus: controls.downloadStatus,
-          perPage: String(controls.perPage),
-          categoryId: controls.categoryId,
-        }),
-      );
-    } catch {
-      // Storage unavailable — ignore.
-    }
-  }, [controls, searchInput]);
-
-  // --- Commit helpers --------------------------------------------------------
-  const commit = useCallback((patch: Partial<Controls>, resetPage = true) => {
-    const current = latestRef.current;
-    const next = { ...current.controls, ...patch };
-    const nextPage = resetPage ? 1 : current.page;
-    setControls(next);
-    setPage(nextPage);
-    setApplied(buildParams(next, current.searchInput, nextPage));
-  }, []);
-
-  const goToPage = useCallback((nextPage: number) => {
-    const current = latestRef.current;
-    setPage(nextPage);
-    setApplied(buildParams(current.controls, current.searchInput, nextPage));
-  }, []);
-
-  // --- Debounced search (300ms), with the tmdb: auto-switch ------------------
-  const firstSearchRender = useRef(true);
-  const suppressSearchDebounce = useRef(false);
-  useEffect(() => {
-    if (firstSearchRender.current) {
-      firstSearchRender.current = false;
-      return;
-    }
-    if (suppressSearchDebounce.current) {
-      suppressSearchDebounce.current = false;
-      return;
-    }
-    const value = searchInput.trim().toLowerCase();
-    if (value.startsWith("tmdb:") && latestRef.current.controls.contentType === "live") {
-      // Auto-switch to Films tab when a tmdb: search is typed.
-      setControls((prev) => ({ ...prev, contentType: "vod" }));
-    }
-    const timer = setTimeout(() => {
-      const current = latestRef.current;
-      setPage(1);
-      setApplied(buildParams(current.controls, current.searchInput, 1));
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [searchInput]);
-
-  // --- Restore the saved category scope once categories load -----------------
-  const pendingCategory = useRef<string | null>(loadSavedControls().categoryId);
-  useEffect(() => {
-    const pending = pendingCategory.current;
-    if (!pending || categoryList.length === 0) return;
-    pendingCategory.current = null;
-    if (categoryList.some((cat) => cat.id === pending)) {
-      commit({ categoryId: pending });
-    }
-  }, [categoryList, commit]);
-
-  // --- Selection state -------------------------------------------------------
-  const [selectionMode, setSelectionMode] = useState(false);
-  const [selections, setSelections] = useState<Map<string, BrowseCandidate>>(new Map());
-  const registryRef = useRef<Map<string, BrowseCandidate>>(new Map());
-
-  const displayed = useMemo(
-    () =>
-      buildDisplayedCandidates(
-        browse.data?.items ?? [],
-        browse.data?.grouped ?? false,
-        (applied?.type as ContentType) ?? "live",
-      ),
-    [browse.data, applied],
+  const browse = useBrowse(toParams(shownFilters, settledSearch, page));
+  const groups = useBrowseGroups(oneType ?? filters.type, filters.source);
+  const titles = useMemo(
+    () => (browse.data?.items ?? []).map((item) => toTitle(item, oneType ?? filters.type)),
+    [browse.data, oneType, filters.type],
   );
+  const posters = titles.filter((title) => title.type !== "live");
+  const channels = titles.filter((title) => title.type === "live");
 
-  // Keep a persistent candidate registry across pages (like the legacy Map).
-  useEffect(() => {
-    for (const candidate of displayed.values()) mergeCandidate(registryRef.current, candidate);
-  }, [displayed]);
-
-  const displayedKeys = useMemo(() => Array.from(displayed.keys()), [displayed]);
-  const allDisplayedSelected =
-    displayedKeys.length > 0 && displayedKeys.every((key) => selections.has(key));
-
-  const toggleSelect = useCallback((candidate: BrowseCandidate) => {
-    mergeCandidate(registryRef.current, candidate);
-    setSelections((prev) => {
-      const next = new Map(prev);
-      if (next.has(candidate.selectionKey)) next.delete(candidate.selectionKey);
-      else next.set(candidate.selectionKey, candidate);
+  const change = (patch: Partial<Filters>) => {
+    setFilters((previous) => ({ ...previous, ...patch }));
+    setPage(1);
+  };
+  const changeSearch = (text: string) => {
+    setSearch(text);
+    setPage(1);
+    // TMDB numbers only exist on movies and series.
+    if (/^tmdb:/i.test(text.trim()) && filters.type === "live") change({ type: "vod", group: "", category: "" });
+  };
+  const goTo = (next: number) => {
+    setPage(next);
+    window.scrollTo({ top: 0 });
+  };
+  const clearFilters = () => {
+    setSearch("");
+    change({ ...DEFAULTS, type: filters.type, sort: filters.sort, follow: filters.follow, perPage: filters.perPage });
+  };
+  const toggle = (title: Title) =>
+    setSelection((previous) => {
+      const next = new Map(previous);
+      if (!next.delete(title.key)) next.set(title.key, title);
       return next;
     });
-  }, []);
+  const stopSelecting = () => {
+    setSelecting(false);
+    setSelection(new Map());
+  };
 
-  const toggleSelectAllDisplayed = useCallback(() => {
-    setSelections((prev) => {
-      const next = new Map(prev);
-      const select = !displayedKeys.every((key) => prev.has(key));
-      for (const key of displayedKeys) {
-        if (select) {
-          const candidate = registryRef.current.get(key);
-          if (candidate) next.set(key, candidate);
-        } else {
-          next.delete(key);
-        }
-      }
-      return next;
-    });
-  }, [displayedKeys]);
+  const enabled = (sources.data?.sources ?? []).filter((source) => source.enabled);
+  const counts = status.query.data?.counts;
+  const total = counts ? counts.live_streams + counts.vod_streams + counts.series : 0;
+  const active = activeCount(shownFilters);
+  const dirty = active > 0 || search !== "";
+  const unit = oneType ? CONTENT_TYPES[oneType] : { one: "title", many: "titles" };
+  const isId = /^tmdb:/i.test(settledSearch.trim());
+  const found = browse.data?.total ?? 0;
+  const sortText = live ? "" : (SORTS.find((sort) => sort.value === filters.sort)?.text ?? "");
+  const filtersShown = !isPhone || filtersOpen;
 
-  const clearSelection = useCallback(() => setSelections(new Map()), []);
-
-  const toggleSelectionMode = useCallback(() => {
-    setSelectionMode((prev) => {
-      if (prev) setSelections(new Map());
-      return !prev;
-    });
-  }, []);
-
-  // --- Bulk add ---------------------------------------------------------------
-  const [bulkOpen, setBulkOpen] = useState(false);
-
-  const submitDirectBatch = useCallback(
-    async (candidates: BrowseCandidate[]) => {
-      const selectionsList = candidates.map((candidate) => {
-        const variant = candidate.variants[0];
-        return {
-          content_type: candidate.content_type,
-          source_id: variant.source_id,
-          stream_id: variant.stream_id,
-          name: candidate.name,
-          icon: candidate.icon || variant.icon || "",
-          group: candidate.group || variant.group || "",
-          container_extension: variant.container_extension || "mp4",
-        };
-      });
-      try {
-        const data = await addToCart.mutateAsync(selectionsList);
-        const skipped = (data.skipped ?? []).reduce((sum, item) => sum + (item.count ?? 0), 0);
-        let message = `Added ${data.added} file${data.added === 1 ? "" : "s"}`;
-        if (skipped) message += `, skipped ${skipped}`;
-        toast.success(message);
-        clearSelection();
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : "Error adding selection to cart");
-      }
-    },
-    [addToCart, clearSelection],
+  const select = (key: "rating" | "added" | "status", label: string, options: [string, string][]) => (
+    <NativeSelect
+      aria-label={label}
+      className="flex-[1_1_130px] wide:w-[168px] wide:flex-none"
+      value={filters[key]}
+      onChange={(event) => change({ [key]: event.target.value })}
+    >
+      {options.map(([value, text]) => (
+        <option key={value} value={value}>
+          {text}
+        </option>
+      ))}
+    </NativeSelect>
   );
 
-  // Stable identity for the selected-candidates list (BulkReviewDialog's
-  // useSyncedForm resets on identity change — a fresh array each render
-  // would loop).
-  const selectionList = useMemo(() => Array.from(selections.values()), [selections]);
-
-  const openBulkReview = useCallback(() => {
-    if (selectionList.length === 0) return;
-    // A batch of single-source movies has nothing to configure — add directly.
-    const directMovieBatch = selectionList.every(
-      (candidate) => candidate.content_type === "vod" && candidate.variants.length === 1,
+  if (sources.data && sources.data.sources.length === 0) {
+    return (
+      <>
+        <PageHeader title="Browse" />
+        <Empty title="No source yet" sub="Add your provider first. Its movies, series and channels then show up here.">
+          <Button asChild>
+            <Link to="/">Add a source</Link>
+          </Button>
+        </Empty>
+      </>
     );
-    if (directMovieBatch) {
-      void submitDirectBatch(selectionList);
-      return;
-    }
-    setBulkOpen(true);
-  }, [selectionList, submitDirectBatch]);
-
-  // --- Playback (with download-conflict check) --------------------------------
-  const [playerTarget, setPlayerTarget] = useState<PlayTarget | null>(null);
-  const [conflict, setConflict] = useState<ConflictState | null>(null);
-
-  const handlePlay = useCallback(async (target: PlayTarget) => {
-    try {
-      const downloads = await apiGet<ActiveSourceDownloads>("/api/cart/active-source-downloads");
-      const active = downloads[target.sourceId] ?? 0;
-      if (active > 0) {
-        const source = sources.data?.sources.find((entry) => entry.id === target.sourceId);
-        const maxConn = source?.max_connections ?? 1;
-        if (active >= maxConn) {
-          setConflict({
-            target,
-            sourceName: source?.name ?? target.sourceId ?? "this source",
-            maxConnections: maxConn,
-            activeDownloads: active,
-          });
-          return;
-        }
-      }
-    } catch {
-      // Non-blocking — proceed on error.
-    }
-    setPlayerTarget(target);
-  }, [sources.data]);
-
-  const playerSourceIndex = useMemo(() => {
-    if (!playerTarget) return 0;
-    const index = sources.data?.sources.findIndex((entry) => entry.id === playerTarget.sourceId) ?? -1;
-    return index < 0 ? 0 : index;
-  }, [playerTarget, sources.data]);
-
-  // --- Cart dialogs -------------------------------------------------------------
-  const [vodTarget, setVodTarget] = useState<CartTarget | null>(null);
-  const [episodeTarget, setEpisodeTarget] = useState<CartTarget | null>(null);
-  const [monitorTarget, setMonitorTarget] = useState<MonitorTarget | null>(null);
-
-  const handleAddToCart = useCallback((target: CartTarget) => {
-    if (target.contentType === "series") {
-      setEpisodeTarget(target);
-    } else {
-      setVodTarget(target);
-    }
-  }, []);
-
-  const handleVodAdd = useCallback(
-    async (picked: { sourceId: string; itemId: string; name: string; icon: string; group: string; ext: string }) => {
-      try {
-        await addSingleToCart.mutateAsync({
-          source_id: picked.sourceId,
-          stream_id: picked.itemId,
-          content_type: "vod",
-          name: picked.name,
-          icon: picked.icon,
-          group: picked.group,
-          container_extension: picked.ext || "mp4",
-        });
-        toast.success(`Added to cart: ${picked.name}`);
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : "Error adding to cart");
-      }
-    },
-    [addSingleToCart],
-  );
-
-  const sourceNames = useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const source of sources.data?.sources ?? []) map[source.id] = source.name;
-    return map;
-  }, [sources.data]);
-
-  // --- Category membership toggle ------------------------------------------------
-  const handleToggleCategory = useCallback(
-    (category: BrowseCategory, item: BrowseItem, contentType: ContentType) => {
-      const isMember = (category.items ?? []).some(
-        (entry) =>
-          entry.source_id === item.source_id &&
-          String(entry.id) === String(item.id) &&
-          entry.content_type === contentType,
-      );
-      if (isMember) {
-        removeItemFromCategory.mutate(
-          {
-            categoryId: category.id,
-            contentType,
-            sourceId: item.source_id,
-            itemId: String(item.id),
-          },
-          {
-            onSuccess: () => toast.info(`Removed from ${category.name}`),
-            onError: (error) =>
-              toast.error(error instanceof Error ? error.message : "Failed to update category"),
-          },
-        );
-      } else {
-        addItemToCategory.mutate(
-          {
-            categoryId: category.id,
-            sourceId: item.source_id,
-            itemId: String(item.id),
-            contentType,
-          },
-          {
-            onSuccess: () => toast.success(`Added to ${category.name}`),
-            onError: (error) =>
-              toast.error(error instanceof Error ? error.message : "Failed to update category"),
-          },
-        );
-      }
-    },
-    [addItemToCategory, removeItemFromCategory],
-  );
-
-  // --- Category dialogs ------------------------------------------------------------
-  const [categoryDialog, setCategoryDialog] = useState<{ open: boolean; categoryId: string | null }>({
-    open: false,
-    categoryId: null,
-  });
-  const [manageOpen, setManageOpen] = useState(false);
-
-  const handleReset = useCallback(() => {
-    try {
-      localStorage.removeItem(FILTERS_KEY);
-    } catch {
-      // ignore
-    }
-    // The searchInput reset below must not re-trigger the debounced search.
-    suppressSearchDebounce.current = true;
-    setControls({ ...DEFAULT_CONTROLS });
-    setSearchInput("");
-    setPage(1);
-    setApplied(null);
-    clearSelection();
-    setSelectionMode(false);
-    toast.info("Filters reset");
-  }, [clearSelection]);
-
-  const selectScope = useCallback(
-    (categoryId: string | null) => {
-      const current = latestRef.current.controls;
-      const nextId = categoryId !== null && categoryId === current.categoryId ? null : categoryId;
-      commit({ categoryId: nextId });
-      // Leaving a category scope on the live tab disables bulk selection.
-      if (nextId === null && current.contentType === "live") {
-        setSelectionMode(false);
-        setSelections(new Map());
-      }
-    },
-    [commit],
-  );
-
-  const setContentType = useCallback((type: ContentType) => {
-    // Legacy behaviour: switching tabs does not auto-search.
-    setControls((prev) => ({ ...prev, contentType: type, group: "" }));
-    setPage(1);
-    // Legacy updateSelectionAvailability: bulk selection needs films/series
-    // or a category scope — leaving it exits selection mode (and clears).
-    if (type === "live" && latestRef.current.controls.categoryId === null) {
-      setSelectionMode(false);
-      setSelections(new Map());
-    }
-  }, []);
-
-  const inCategoryView = controls.categoryId !== null;
-  const showSortRow = inCategoryView || ["vod", "series"].includes(controls.contentType);
-  const downloadStatusDisabled = !inCategoryView && controls.contentType === "live";
-  const items = browse.data?.items ?? [];
-  const grouped = browse.data?.grouped ?? false;
-  const showingCount = items.length;
-  const totalCount = browse.data?.total ?? 0;
-  const totalPages = browse.data?.total_pages ?? 1;
-
-  const groupOptions = useMemo(() => {
-    if (browse.data?.groups && browse.data.groups.length > 0) return browse.data.groups;
-    return groups.data?.groups ?? [];
-  }, [browse.data, groups.data]);
+  }
 
   return (
-    <div className="space-y-4">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Browse</h1>
-        <p className="text-sm text-muted-foreground">
-          Search films, series and live channels across all sources.
-        </p>
-      </div>
-
-      {/* Category scope pills */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        <button
-          type="button"
-          onClick={() => selectScope(null)}
-          className={cn(
-            "flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm",
-            controls.categoryId === null
-              ? "border-primary bg-primary/15 text-primary"
-              : "border-muted/60 text-muted-foreground hover:border-primary/50",
-          )}
-        >
-          <span aria-hidden>📋</span> All Content
-        </button>
-        {categoryList.length > 0 && <div className="mx-1 h-5 w-px bg-muted/60" aria-hidden />}
-        {categoryList.map((cat) => {
-          // The summary endpoint provides pre-aggregated item_count.
-          const count = cat.item_count ?? 0;
-          const active = controls.categoryId === cat.id;
-          return (
-            <button
-              key={cat.id}
-              type="button"
-              onClick={() => selectScope(cat.id)}
-              className={cn(
-                "flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm",
-                active
-                  ? "border-primary bg-primary/15 text-primary"
-                  : "border-muted/60 text-muted-foreground hover:border-primary/50",
-              )}
-            >
-              <span aria-hidden>{categoryIconGlyph(cat.icon)}</span>
-              <span className="max-w-40 truncate">
-                {cat.name}
-                {cat.mode === "automatic" ? " 🤖" : ""}
+    <>
+      <PageHeader
+        title="Browse"
+        sub={
+          total > 0 && !isPhone
+            ? `${formatCount(total)} titles from ${plural(enabled.length, "source")}. Pick one to play it, download it or monitor it.`
+            : undefined
+        }
+      >
+        {isPhone && (
+          <Button
+            variant="outline"
+            size="icon"
+            aria-expanded={filtersOpen}
+            aria-label={active > 0 ? `Filters, ${active} active` : "Filters"}
+            onClick={() => setFiltersOpen(!filtersOpen)}
+            className="relative"
+          >
+            <Settings2 aria-hidden />
+            {active > 0 && (
+              <span
+                aria-hidden
+                className="absolute -top-2 -right-2 h-[18px] min-w-[18px] rounded-[9px] bg-primary px-1 text-center text-xs leading-[18px] text-primary-foreground"
+              >
+                {active}
               </span>
-              <span className="rounded-full bg-muted px-1.5 text-xs">{count}</span>
-            </button>
-          );
-        })}
-        <div className="ml-1 flex items-center gap-1.5">
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            title="Refresh automatic categories"
-            aria-label="Refresh automatic categories"
-            disabled={refreshCategories.isPending}
-            onClick={() => refreshCategories.mutate()}
-          >
-            <RefreshCw className={cn("size-3.5", refreshCategories.isPending && "animate-spin")} aria-hidden />
+            )}
           </Button>
-          <Button
-            type="button"
-            size="sm"
-            onClick={() => setCategoryDialog({ open: true, categoryId: null })}
-          >
-            + New
-          </Button>
-          <Button type="button" variant="secondary" size="sm" onClick={() => setManageOpen(true)}>
-            Manage
-          </Button>
+        )}
+      </PageHeader>
+
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-3.5">
+          <label className="relative block min-w-0 flex-[1_1_300px]">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-4 size-[18px] -translate-y-1/2 text-muted-foreground"
+              aria-hidden
+            />
+            <input
+              type="search"
+              aria-label="Search the catalogue"
+              placeholder="Title, channel or tmdb:12345"
+              value={search}
+              onChange={(event) => changeSearch(event.target.value)}
+              className="min-h-12 w-full rounded-[10px] border border-input bg-background pr-3 pl-12 text-base placeholder:text-muted-foreground md:min-h-[52px] md:text-[17px]"
+            />
+          </label>
+          <Segmented<ContentType | "">
+            label="Content type"
+            className="max-md:w-full"
+            value={category ? (oneType ?? "") : filters.type}
+            onChange={(type) => {
+              if (type) change({ type, group: "", category: "" });
+              if (type === "live") stopSelecting();
+            }}
+            options={TYPES.map((type) => ({ value: type, label: CONTENT_TYPES[type].label, dot: CONTENT_TYPES[type].dot }))}
+          />
         </div>
-      </div>
 
-      {/* Controls */}
-      <div className="rounded-lg border bg-card p-4">
-        {!inCategoryView && (
-          <div className="flex flex-wrap items-end gap-3">
-            <div className="min-w-56 flex-1 space-y-1.5">
-              <Label htmlFor="browse-search">Search</Label>
-              <div className="flex gap-2">
-                <Input
-                  id="browse-search"
-                  placeholder="Search films, series, channels... or tmdb:12345"
-                  value={searchInput}
-                  onChange={(event) => setSearchInput(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      const current = latestRef.current;
-                      setPage(1);
-                      setApplied(buildParams(current.controls, current.searchInput, 1));
-                    }
-                  }}
-                />
-                <Button
-                  type="button"
-                  onClick={() => {
-                    const current = latestRef.current;
-                    setPage(1);
-                    setApplied(buildParams(current.controls, current.searchInput, 1));
-                  }}
-                  className="shrink-0"
-                >
-                  <Search className="size-4" aria-hidden /> Search
-                </Button>
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label>Content Type</Label>
-              <div className="flex gap-1">
-                {(
-                  [
-                    { value: "vod", label: "Films" },
-                    { value: "series", label: "Series" },
-                    { value: "live", label: "Live" },
-                  ] as const
-                ).map((option) => (
+        {filtersShown && (
+          <div className="flex flex-col gap-4 wide:flex-row wide:flex-wrap wide:items-start wide:justify-between wide:gap-x-10">
+            <div role="group" aria-label="Your categories" className="flex flex-wrap items-center gap-1.5">
+              {[{ id: "", name: "Everything", count: null }, ...categories.map((item) => ({ id: item.id, name: item.name, count: item.item_count ?? item.items?.length ?? 0 }))].map(
+                (chip) => (
                   <button
-                    key={option.value}
+                    key={chip.id}
                     type="button"
-                    onClick={() => setContentType(option.value)}
+                    aria-pressed={shownFilters.category === chip.id}
+                    onClick={() => change({ category: chip.id, group: "" })}
                     className={cn(
-                      "rounded-md border px-3 py-1.5 text-sm",
-                      controls.contentType === option.value
-                        ? "border-primary bg-primary/15 text-primary"
-                        : "border-muted/60 text-muted-foreground hover:border-primary/50",
+                      "min-h-11 max-w-full truncate rounded-lg border px-3",
+                      shownFilters.category === chip.id ? "border-primary bg-secondary" : "border-input hover:bg-accent",
                     )}
                   >
-                    {option.label}
+                    {chip.name}
+                    {chip.count !== null && <span className="text-muted-foreground"> {formatCount(chip.count)}</span>}
                   </button>
+                ),
+              )}
+              <Button variant="link" size="inline" className="ml-1" onClick={() => setPanel({ kind: "categories" })}>
+                Edit categories
+              </Button>
+            </div>
+
+            <div className="flex flex-wrap gap-2.5 wide:shrink-0 wide:flex-nowrap">
+              <NativeSelect
+                aria-label="Source"
+                className="flex-[1_1_130px] wide:w-[168px] wide:flex-none"
+                value={filters.source}
+                onChange={(event) => change({ source: event.target.value, group: "" })}
+              >
+                <option value="">Every source</option>
+                {enabled.map((source) => (
+                  <option key={source.id} value={source.id}>
+                    {source.name}
+                  </option>
                 ))}
-              </div>
-            </div>
-
-            <div className="w-44 space-y-1.5">
-              <Label>Source</Label>
-              <Select
-                value={controls.sourceId || "__all__"}
-                onValueChange={(value) =>
-                  setControls((prev) => ({ ...prev, sourceId: value === "__all__" ? "" : value, group: "" }))
-                }
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__all__">All Sources</SelectItem>
-                  {(sources.data?.sources ?? []).map((source) => (
-                    <SelectItem key={source.id} value={source.id}>
-                      {source.name}
-                    </SelectItem>
+              </NativeSelect>
+              {oneType && (
+                <NativeSelect
+                  aria-label="Group"
+                  className="flex-[1_1_130px] wide:w-[168px] wide:flex-none"
+                  value={filters.group}
+                  onChange={(event) => change({ group: event.target.value })}
+                >
+                  <option value="">Every group</option>
+                  {filters.group && !groups.data?.groups.some((group) => group.name === filters.group) && (
+                    <option value={filters.group}>{filters.group}</option>
+                  )}
+                  {groups.data?.groups.map((group) => (
+                    <option key={group.name} value={group.name}>
+                      {group.name} ({formatCount(group.count)})
+                    </option>
                   ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="w-48 space-y-1.5">
-              <Label>Group</Label>
-              <Select
-                value={controls.group || "__all__"}
-                onValueChange={(value) =>
-                  setControls((prev) => ({ ...prev, group: value === "__all__" ? "" : value }))
-                }
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__all__">All Groups</SelectItem>
-                  {groupOptions.map((group) => (
-                    <SelectItem key={group.name} value={group.name}>
-                      {group.name} ({group.count})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="flex items-center gap-2 self-center pt-5">
-              <Switch
-                id="use-source-filters-browse"
-                checked={controls.useSourceFilters}
-                onCheckedChange={(checked) => setControls((prev) => ({ ...prev, useSourceFilters: checked }))}
-              />
-              <Label htmlFor="use-source-filters-browse" className="whitespace-nowrap">
-                Apply source filter rules
-              </Label>
-            </div>
-
-            <Button type="button" variant="secondary" onClick={handleReset} title="Clear all filters and search">
-              ↺ Reset
-            </Button>
-          </div>
-        )}
-
-        {showSortRow && (
-          <div className="mt-3 flex flex-wrap items-end gap-3 border-t pt-3 first:border-0 first:pt-0">
-            <div className="w-44 space-y-1.5">
-              <Label>Download Status</Label>
-              <Select
-                value={controls.downloadStatus}
-                onValueChange={(value) => commit({ downloadStatus: value })}
-                disabled={downloadStatusDisabled}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All</SelectItem>
-                  <SelectItem value="downloaded">Already downloaded</SelectItem>
-                  <SelectItem value="not_downloaded">Not downloaded yet</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="w-36 space-y-1.5">
-              <Label>Sort By</Label>
-              <Select value={controls.sortBy || "__default__"} onValueChange={(value) => commit({ sortBy: value === "__default__" ? "" : value })}>
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__default__">Default</SelectItem>
-                  <SelectItem value="name">Name</SelectItem>
-                  <SelectItem value="added">Added Date</SelectItem>
-                  <SelectItem value="rating">Rating</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="w-32 space-y-1.5">
-              <Label>Order</Label>
-              <Select value={controls.sortOrder} onValueChange={(value) => commit({ sortOrder: value as "asc" | "desc" })}>
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="desc">Descending</SelectItem>
-                  <SelectItem value="asc">Ascending</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="w-28 space-y-1.5">
-              <Label>Min Rating</Label>
-              <Select value={controls.minRating} onValueChange={(value) => commit({ minRating: value })}>
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {Array.from({ length: 10 }, (_, rating) => (
-                    <SelectItem key={rating} value={String(rating)}>
-                      {rating === 0 ? "Any" : `${rating}+`}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="w-36 space-y-1.5">
-              <Label>Added Within</Label>
-              <Select value={controls.maxAddedDays} onValueChange={(value) => commit({ maxAddedDays: value })}>
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="0">Any time</SelectItem>
-                  <SelectItem value="1">Last 24h</SelectItem>
-                  <SelectItem value="7">Last 7 days</SelectItem>
-                  <SelectItem value="14">Last 14 days</SelectItem>
-                  <SelectItem value="30">Last 30 days</SelectItem>
-                  <SelectItem value="90">Last 3 months</SelectItem>
-                  <SelectItem value="180">Last 6 months</SelectItem>
-                  <SelectItem value="365">Last year</SelectItem>
-                </SelectContent>
-              </Select>
+                </NativeSelect>
+              )}
+              {!live && (
+                <>
+                  {select("rating", "Rating", RATINGS)}
+                  {select("added", "Added", ADDED)}
+                  {select("status", "Download status", STATUSES)}
+                  <NativeSelect
+                    aria-label="Order"
+                    className="flex-[1_1_130px] wide:w-[168px] wide:flex-none"
+                    value={filters.sort}
+                    onChange={(event) => change({ sort: event.target.value })}
+                  >
+                    {SORTS.map((sort) => (
+                      <option key={sort.value} value={sort.value}>
+                        {sort.label}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </>
+              )}
             </div>
           </div>
         )}
       </div>
 
-      {/* Stats bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-muted-foreground">
-          Showing <strong className="text-foreground">{showingCount}</strong> of{" "}
-          <strong className="text-foreground">{totalCount}</strong> items
-        </p>
-        <div className="flex items-center gap-2">
-          <label className="flex items-center gap-1.5 text-sm text-muted-foreground">
-            Results
-            <Select
-              value={String(controls.perPage)}
-              onValueChange={(value) => commit({ perPage: Number(value) })}
-            >
-              <SelectTrigger size="sm" className="w-28">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {PER_PAGE_OPTIONS.map((option) => (
-                  <SelectItem key={option} value={String(option)}>
-                    {option === 0 ? "All" : `${option} / page`}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </label>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            disabled={!selectionMode || displayedKeys.length === 0}
-            onClick={toggleSelectAllDisplayed}
-          >
-            {allDisplayedSelected ? (
+      <section aria-label="Results" aria-busy={browse.isFetching} className="flex flex-col gap-4">
+        <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-5 gap-y-2">
+          <p aria-live="polite">
+            {browse.data && (
               <>
-                <X className="size-3.5" aria-hidden /> Clear shown
-              </>
-            ) : (
-              <>
-                <SquareCheck className="size-3.5" aria-hidden /> Select all shown
+                <strong className="font-semibold">
+                  {isId ? plural(found, "title") : plural(found, unit.one, unit.many)}
+                </strong>{" "}
+                <span className="text-muted-foreground">{sortText}</span>
               </>
             )}
-          </Button>
-          <Button
-            type="button"
-            variant={selectionMode ? "default" : "secondary"}
-            size="sm"
-            disabled={downloadStatusDisabled}
-            title={
-              downloadStatusDisabled
-                ? "Bulk download is available for films and series"
-                : "Select titles for bulk download"
+          </p>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {dirty && (
+              <Button variant="link" size="inline" onClick={clearFilters}>
+                Clear filters
+              </Button>
+            )}
+            {filtersShown && (
+              <label className="flex min-h-11 cursor-pointer items-center gap-3">
+                Follow my filters
+                <Switch checked={filters.follow} onCheckedChange={(follow) => change({ follow })} />
+              </label>
+            )}
+            {!live && (
+              <Button
+                variant={isPhone ? "link" : "outline"}
+                size={isPhone ? "inline" : "default"}
+                onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
+              >
+                {selecting ? "Stop selecting" : isPhone ? "Select" : "Select several"}
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {browse.isError && <Problem error={browse.error} onRetry={() => void browse.refetch()} />}
+        {browse.isLoading && <Loading label="Loading the catalogue" />}
+
+        {browse.data && titles.length === 0 && !browse.isPlaceholderData && (
+          <Empty
+            title={dirty ? "Nothing matches" : "Nothing here yet"}
+            sub={
+              dirty
+                ? "Try fewer words, or clear the filters."
+                : filters.follow && total > 0
+                  ? "Your filters may hide everything of this kind."
+                  : "Titles show up after the first catalogue refresh."
             }
-            onClick={toggleSelectionMode}
           >
-            {selectionMode ? (
-              <>
-                <X className="size-3.5" aria-hidden /> Done selecting
-              </>
-            ) : (
-              <>
-                <CheckSquare className="size-3.5" aria-hidden /> Select
-              </>
+            {dirty && (
+              <Button variant="outline" onClick={clearFilters}>
+                Clear filters
+              </Button>
             )}
-          </Button>
-        </div>
-      </div>
+            {search.trim().length >= 2 && !live && (
+              <Button variant="outline" onClick={() => setPanel({ kind: "wait" })}>
+                Monitor it instead
+              </Button>
+            )}
+          </Empty>
+        )}
 
-      {/* Selection bar */}
-      {selectionMode && selections.size > 0 && (
-        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-primary/30 bg-primary/10 px-4 py-2.5">
-          <p className="text-sm">
-            <strong className="text-primary">{selections.size}</strong> titles selected
-          </p>
-          <Button type="button" variant="secondary" size="sm" onClick={clearSelection}>
-            Clear
-          </Button>
-          <Button type="button" size="sm" onClick={openBulkReview}>
-            Configure and add
-          </Button>
-        </div>
-      )}
-
-      {/* Results */}
-      {applied === null ? (
-        <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed bg-card/40 px-6 py-16 text-center">
-          <SearchX className="size-10 text-muted-foreground/50" aria-hidden />
-          <h3 className="font-semibold text-muted-foreground">No content found</h3>
-          <p className="text-sm text-muted-foreground/80">
-            Use the filters above and click <strong>Search</strong> to find content.
-          </p>
-        </div>
-      ) : browse.isFetching && items.length === 0 ? (
-        <div className="flex items-center justify-center gap-2 py-16 text-muted-foreground">
-          <Loader2 className="size-5 animate-spin" aria-hidden /> Loading content...
-        </div>
-      ) : items.length === 0 ? (
-        <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed bg-card/40 px-6 py-16 text-center">
-          <SearchX className="size-10 text-muted-foreground/50" aria-hidden />
-          <h3 className="font-semibold text-muted-foreground">No content found</h3>
-          <p className="text-sm text-muted-foreground/80">Try adjusting your filters or search terms</p>
-        </div>
-      ) : (
-        <>
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-            {items.map((item) => {
-              // Legacy renderContent: grouped cards stay as-is; single cards
-              // within a grouped response render the first sub-item.
-              const isGroup = grouped && Number(item.count ?? 1) > 1;
-              const cardItem = isGroup
-                ? item
-                : grouped && item.items?.length
-                  ? item.items[0]
-                  : item;
-              const key = selectionKeyFor(cardItem, isGroup);
-              return (
-                <BrowseCard
-                  key={`${cardItem.source_id}-${cardItem.id}-${cardItem.name}`}
-                  item={cardItem}
-                  grouped={isGroup}
-                  fallbackType={(applied?.type as ContentType) ?? "live"}
-                  inCategoryView={inCategoryView}
-                  categories={categoryList}
-                  selectionMode={selectionMode}
-                  selected={key !== null && selections.has(key)}
-                  onToggleSelect={toggleSelect}
-                  onPlay={(target) => void handlePlay(target)}
-                  onAddToCart={handleAddToCart}
-                  onMonitor={setMonitorTarget}
-                  onToggleCategory={handleToggleCategory}
-                />
-              );
-            })}
+        {posters.length > 0 && (
+          <div
+            className={cn(
+              "grid grid-cols-3 gap-x-3 gap-y-4.5 transition-opacity md:grid-cols-[repeat(auto-fill,minmax(172px,1fr))] md:gap-x-5 md:gap-y-6.5 wide:grid-cols-[repeat(auto-fill,minmax(196px,1fr))]",
+              browse.isPlaceholderData && "opacity-50",
+            )}
+          >
+            {posters.map((title) => (
+              <TitleCard
+                key={title.key}
+                title={title}
+                selecting={selecting}
+                selected={selection.has(title.key)}
+                onOpen={() => (selecting ? toggle(title) : setPanel({ kind: "title", title }))}
+              />
+            ))}
           </div>
+        )}
+        {channels.length > 0 && (
+          <ul className={cn("border-b transition-opacity wide:grid wide:grid-cols-2 wide:gap-x-12 min-[143.75rem]:grid-cols-3", browse.isPlaceholderData && "opacity-50")}>
+            {channels.map((title) => (
+              <ChannelRow
+                key={title.key}
+                title={title}
+                onPlay={() => setPlaying(playTarget(title, title.variants[0]))}
+              />
+            ))}
+          </ul>
+        )}
 
-          {totalPages > 1 && (
-            <div className="flex items-center justify-center gap-2 pt-2">
-              <Button type="button" variant="secondary" size="sm" disabled={page <= 1} onClick={() => goToPage(1)}>
-                First
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={page <= 1}
-                onClick={() => goToPage(page - 1)}
-              >
-                Previous
-              </Button>
-              <span className="px-2 text-sm text-muted-foreground">
-                Page <strong className="text-foreground">{page}</strong> of{" "}
-                <strong className="text-foreground">{totalPages}</strong>
-              </span>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={page >= totalPages}
-                onClick={() => goToPage(page + 1)}
-              >
-                Next
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={page >= totalPages}
-                onClick={() => goToPage(totalPages)}
-              >
-                Last
-              </Button>
-            </div>
-          )}
-        </>
+        {found > PER_PAGE[0] && (
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <label className="flex items-center gap-2.5 text-muted-foreground">
+              Per page
+              <NativeSelect value={filters.perPage} onChange={(event) => change({ perPage: Number(event.target.value) })}>
+                {PER_PAGE.map((count) => (
+                  <option key={count}>{count}</option>
+                ))}
+              </NativeSelect>
+            </label>
+            <Pager page={page} pages={Math.max(1, browse.data?.total_pages ?? 1)} onPage={goTo} />
+          </div>
+        )}
+      </section>
+
+      {selection.size > 0 && (
+        <div className="sticky bottom-20 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-primary py-3 pr-3.5 pl-5 text-primary-foreground md:bottom-4">
+          <span role="status" className="font-semibold">
+            {plural(selection.size, "title")} selected
+          </span>
+          <span className="flex gap-2.5">
+            <Button
+              variant="outline"
+              className="border-control text-primary-foreground hover:bg-black/5"
+              onClick={() => setSelection(new Map())}
+            >
+              Clear
+            </Button>
+            <Button
+              className="bg-primary-foreground text-primary hover:bg-secondary"
+              onClick={() => setPanel({ kind: "bulk" })}
+            >
+              Review and add
+            </Button>
+          </span>
+        </div>
       )}
 
-      {/* Dialogs */}
-      {categoryDialog.open && (
-        <CategoryDialog
-          open={categoryDialog.open}
-          onOpenChange={(open) => setCategoryDialog((prev) => ({ ...prev, open }))}
-          categoryId={categoryDialog.categoryId}
-          onSaved={(categoryId) => commit({ categoryId })}
-        />
+      {panel?.kind === "title" && panel.title.type === "vod" && (
+        <MoviePanel title={panel.title} onPlay={setPlaying} onClose={() => setPanel(null)} />
       )}
-
-      <ManageCategoriesDialog
-        open={manageOpen}
-        onOpenChange={setManageOpen}
-        categories={categoryList}
-        onEdit={(categoryId) => setCategoryDialog({ open: true, categoryId })}
-        onCreate={() => setCategoryDialog({ open: true, categoryId: null })}
-      />
-
-      {vodTarget && (
-        <VodAddDialog
-          open
-          onOpenChange={(open) => !open && setVodTarget(null)}
-          target={vodTarget}
-          sourceNames={sourceNames}
-          onAdd={handleVodAdd}
-        />
+      {panel?.kind === "title" && panel.title.type === "series" && (
+        <SeriesPanels title={panel.title} onPlay={setPlaying} onClose={() => setPanel(null)} />
       )}
-
-      {episodeTarget && (
-        <EpisodeDialog
-          open
-          onOpenChange={(open) => !open && setEpisodeTarget(null)}
-          target={{
-            sourceId: episodeTarget.sourceId,
-            seriesId: episodeTarget.itemId,
-            seriesName: episodeTarget.name,
-            icon: episodeTarget.icon,
-            group: episodeTarget.group,
-            allSources: episodeTarget.allSources,
+      {panel?.kind === "categories" && <CategoriesPanel onClose={() => setPanel(null)} />}
+      {panel?.kind === "wait" && <WaitForMoviePanel initialQuery={search.trim()} onClose={() => setPanel(null)} />}
+      {panel?.kind === "bulk" && (
+        <BulkPanel
+          titles={[...selection.values()]}
+          onRemove={(key) => {
+            const next = new Map(selection);
+            next.delete(key);
+            setSelection(next);
+            if (next.size === 0) setPanel(null);
           }}
-          sourceNames={sourceNames}
-          onPlayEpisode={(target) => void handlePlay(target)}
-        />
-      )}
-
-      {monitorTarget && (
-        <MonitorSeriesDialog
-          open
-          onOpenChange={(open) => !open && setMonitorTarget(null)}
-          target={monitorTarget}
-        />
-      )}
-
-      {bulkOpen && (
-        <BulkReviewDialog
-          open
-          onOpenChange={setBulkOpen}
-          candidates={selectionList}
-          sourceNames={sourceNames}
-          onAdded={() => {
-            setBulkOpen(false);
-            clearSelection();
+          onDone={() => {
+            setPanel(null);
+            stopSelecting();
           }}
+          onClose={() => setPanel(null)}
         />
       )}
-
-      {conflict && (
-        <DownloadConflictDialog
-          open
-          sourceName={conflict.sourceName}
-          maxConnections={conflict.maxConnections}
-          activeDownloads={conflict.activeDownloads}
-          onDecision={(proceed) => {
-            const target = conflict.target;
-            setConflict(null);
-            if (proceed) setPlayerTarget(target);
-          }}
-        />
-      )}
-
-      {playerTarget && (
-        <Suspense
-          fallback={
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85">
-              <Loader2 className="size-6 animate-spin text-primary" aria-hidden />
-            </div>
-          }
-        >
-          <PlayerOverlay
-            target={playerTarget}
-            sourceIndex={playerSourceIndex}
-            sourceName={sourceNames[playerTarget.sourceId]}
-            onClose={() => setPlayerTarget(null)}
-          />
-        </Suspense>
-      )}
-    </div>
+      {playing && <Player target={playing} onClose={() => setPlaying(null)} />}
+    </>
   );
-}
-
-/** Selection key a card would register for (mirrors BrowseCard's candidate). */
-function selectionKeyFor(item: BrowseItem, isGroup: boolean): string | null {
-  const type = (isGroup ? item.items?.[0]?.content_type : item.content_type) ?? "live";
-  if (type !== "vod" && type !== "series") return null;
-  if (isGroup) {
-    const tmdb = item.tmdb_id ? String(item.tmdb_id) : "";
-    return `group|${type}|${tmdb || String(item.name ?? "").toLowerCase().trim()}`;
-  }
-  return `${type}|${item.source_id ?? ""}|${item.id ?? ""}`;
 }

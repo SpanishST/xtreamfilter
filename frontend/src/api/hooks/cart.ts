@@ -70,18 +70,10 @@ export function useReorderCart() {
   });
 }
 
-export function useRetryAllFailed() {
-  const invalidate = useCartInvalidation();
-  return useMutation({
-    mutationFn: () => apiSend<{ status: string; retried: number }>("POST", "/api/cart/retry-all"),
-    onSuccess: invalidate,
-  });
-}
-
 export function useClearCart() {
   const invalidate = useCartInvalidation();
   return useMutation({
-    mutationFn: (mode: "finished" | "all") =>
+    mutationFn: (mode: "completed" | "all") =>
       apiSend<{ status: string; remaining: number }>("POST", "/api/cart/clear", { mode }),
     onSuccess: invalidate,
   });

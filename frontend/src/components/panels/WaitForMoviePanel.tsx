@@ -1,0 +1,328 @@
+import { useState } from "react";
+import { toast } from "sonner";
+
+import {
+  useAddMovie,
+  useDeleteMovie,
+  useMovieLookup,
+  useUpdateMovie,
+  useVodCategories,
+} from "@/api/hooks/monitor";
+import type { MonitorAction, MonitoredMovie, MovieLookupResult, VodCategory } from "@/api/types";
+import { ConfirmInline } from "@/components/common/ConfirmInline";
+import { CheckRow, ChoiceGroup, Field, RadioList } from "@/components/common/fields";
+import { Panel } from "@/components/common/Panel";
+import { Poster } from "@/components/common/Poster";
+import { SwitchRow } from "@/components/common/Section";
+import { Problem } from "@/components/common/states";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { isKept } from "@/lib/filterRules";
+import { errorText, plural } from "@/lib/format";
+import { movieName } from "@/lib/titles";
+import { useDebounced } from "@/lib/useDebounced";
+
+import { CategoryLimit } from "./CategoryLimit";
+import { ACTION_OPTIONS } from "./monitorOptions";
+
+const TMDB_ID = /^(tmdb:)?\d{4,}$/i;
+
+/** Pick groups of one source; shown on request because lists are long. */
+function GroupPicker({
+  name,
+  groups,
+  value,
+  onChange,
+}: {
+  name: string;
+  groups: VodCategory[];
+  value: string[];
+  onChange: (value: string[]) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const query = search.trim().toLowerCase();
+  const shown = groups.filter((group) => group.category_name.toLowerCase().includes(query));
+  return (
+    <div className="mb-3 ml-9 rounded-xl bg-background p-3.5">
+      <Input
+        type="search"
+        placeholder="Find a group"
+        aria-label={`Find a group of ${name}`}
+        value={search}
+        onChange={(event) => setSearch(event.target.value)}
+      />
+      <div className="mt-2 max-h-64 overflow-y-auto">
+        {shown.map((group) => {
+          const id = String(group.category_id);
+          return (
+            <CheckRow
+              key={id}
+              title={group.category_name}
+              checked={value.includes(id)}
+              onChange={(on) => onChange(on ? [...value, id] : value.filter((item) => item !== id))}
+            />
+          );
+        })}
+        {shown.length === 0 && <p className="py-3 text-muted-foreground">No group with this name.</p>}
+      </div>
+    </div>
+  );
+}
+
+/** Watch for a movie no source has yet, or change such a request. */
+export function WaitForMoviePanel({
+  movie,
+  initialQuery = "",
+  onClose,
+}: {
+  movie?: MonitoredMovie;
+  initialQuery?: string;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState(initialQuery);
+  const [picked, setPicked] = useState<MovieLookupResult | null>(null);
+  const [action, setAction] = useState<MonitorAction>((movie?.action as MonitorAction) ?? "both");
+  const [sources, setSources] = useState<Set<string>>(
+    () => new Set((movie?.monitor_sources ?? []).map((source) => source.source_id)),
+  );
+  const [groups, setGroups] = useState<Record<string, string[]>>(() =>
+    Object.fromEntries(
+      (movie?.monitor_sources ?? []).map((source) => [source.source_id, (source.category_filter ?? []).map(String)]),
+    ),
+  );
+  const [choosing, setChoosing] = useState<string | null>(null);
+  const [follow, setFollow] = useState(!movie);
+  const [fileName, setFileName] = useState(movie?.canonical_name ?? "");
+  const [categories, setCategories] = useState<string[]>(movie?.custom_category_ids ?? []);
+
+  const settled = useDebounced(query, 300);
+  const lookup = useMovieLookup(movie || picked ? "" : settled);
+  const catalogue = useVodCategories();
+  const add = useAddMovie();
+  const update = useUpdateMovie();
+  const remove = useDeleteMovie();
+  const busy = add.isPending || update.isPending || remove.isPending;
+
+  const all = catalogue.data?.sources ?? [];
+  const text = query.trim();
+  const results = text.length >= 2 ? (lookup.data?.results ?? []) : [];
+
+  const keptGroups = (id: string) => {
+    const rules = all.find((source) => source.id === id)?.vod_group_filters;
+    return (catalogue.data?.by_source[id] ?? []).filter((group) => !follow || isKept(group.category_name, rules));
+  };
+
+  /** Sources to search, or null when every source is, or an error text. */
+  const scopeToSave = () => {
+    const ticked = all.filter((source) => sources.has(source.id));
+    const searched = ticked.length > 0 ? ticked : all;
+    const list = searched.flatMap((source) => {
+      const kept = keptGroups(source.id).map((group) => String(group.category_id));
+      const chosen = groups[source.id] ?? [];
+      if (!follow) return [{ source_id: source.id, source_name: source.name, category_filter: chosen }];
+      const total = catalogue.data?.by_source[source.id]?.length ?? 0;
+      // No filter at all reads better, and lets groups added later through.
+      if (chosen.length === 0 && kept.length === total) {
+        return [{ source_id: source.id, source_name: source.name, category_filter: [] }];
+      }
+      const ids = chosen.length > 0 ? kept.filter((id) => chosen.includes(id)) : kept;
+      return ids.length > 0 ? [{ source_id: source.id, source_name: source.name, category_filter: ids }] : [];
+    });
+    if (searched.length > 0 && list.length === 0) return "Your filters hide every movie group on these sources.";
+    const unrestricted = list.length === all.length && list.every((source) => source.category_filter.length === 0);
+    return ticked.length === 0 && unrestricted ? [] : list;
+  };
+
+  const save = () => {
+    const scope = scopeToSave();
+    if (typeof scope === "string") {
+      toast.error(scope);
+      return;
+    }
+    const common = {
+      action,
+      canonical_name: fileName.trim() || null,
+      monitor_sources: scope,
+      custom_category_ids: categories,
+    };
+    const handlers = {
+      onSuccess: () => {
+        toast.success(movie ? "Changes saved" : `Waiting for ${picked?.name ?? text}`);
+        onClose();
+      },
+      onError: (error: unknown) => toast.error(errorText(error, "The movie could not be saved.")),
+    };
+    if (movie) {
+      update.mutate({ id: movie.id, payload: common }, handlers);
+      return;
+    }
+    const isId = !picked && TMDB_ID.test(text);
+    const id = isId ? text.replace(/^tmdb:/i, "") : (picked?.tmdb_id ?? null);
+    add.mutate(
+      { ...common, movie_name: isId ? `TMDB:${id}` : (picked?.name ?? text), tmdb_id: id, cover: picked?.cover ?? "" },
+      handlers,
+    );
+  };
+
+  return (
+    <Panel
+      onClose={onClose}
+      title={movie ? `Edit ${movieName(movie)}` : "Wait for a movie"}
+      sub="For a film none of your sources has yet."
+      footer={
+        <>
+          {movie && (
+            <ConfirmInline
+              className="mr-auto"
+              label="Stop monitoring"
+              question="Stop waiting for this movie?"
+              busy={busy}
+              onConfirm={() =>
+                remove.mutate(movie.id, {
+                  onSuccess: onClose,
+                  onError: (error) => toast.error(errorText(error, "The monitoring could not be stopped.")),
+                })
+              }
+            />
+          )}
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button disabled={busy || !catalogue.data || (!movie && text.length < 2)} onClick={save}>
+            {movie ? "Save changes" : "Start monitoring"}
+          </Button>
+        </>
+      }
+    >
+      {!movie && (
+        <div>
+          <Field label="Title or TMDB ID">
+            {(id) => (
+              <Input
+                id={id}
+                value={query}
+                autoComplete="off"
+                placeholder="The Glass Harbour, or tmdb:12345"
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setPicked(null);
+                }}
+              />
+            )}
+          </Field>
+          <div aria-live="polite" className="mt-2 text-muted-foreground">
+            {picked
+              ? `Uses the exact title from your catalogue${picked.tmdb_id ? `, TMDB ${picked.tmdb_id}` : ""}.`
+              : lookup.isFetching
+                ? "Looking in your catalogue"
+                : text.length >= 2 && lookup.data
+                  ? results.length > 0
+                    ? "Already in your catalogue. Pick it to use its exact title."
+                    : "Not in your catalogue yet, so it can be monitored."
+                  : null}
+          </div>
+          {!picked && results.length > 0 && (
+            <ul className="mt-2 max-h-72 overflow-y-auto border-b">
+              {results.map((result) => (
+                <li key={`${result.source_id}|${result.stream_id}`} className="border-t">
+                  <button
+                    type="button"
+                    className="flex min-h-14 w-full items-center gap-3.5 py-2 text-left hover:bg-accent"
+                    onClick={() => {
+                      setPicked(result);
+                      setQuery(result.name);
+                    }}
+                  >
+                    <Poster src={result.cover} type="vod" className="h-12 w-8 rounded-[5px]" />
+                    <span className="min-w-0 flex-1 break-words">{result.name}</span>
+                    {result.tmdb_id && (
+                      <span className="shrink-0 pr-2 text-sm text-muted-foreground">TMDB {result.tmdb_id}</span>
+                    )}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      <RadioList<MonitorAction> label="When it appears" options={ACTION_OPTIONS} value={action} onChange={setAction} />
+
+      {catalogue.isError ? (
+        <Problem error={catalogue.error} onRetry={() => void catalogue.refetch()} />
+      ) : (
+        <ChoiceGroup
+          label="Where to look"
+          note={sources.size === 0 ? "Nothing ticked: every source is searched." : "Only ticked sources are searched."}
+        >
+          {all.map((source) => {
+            const ticked = sources.has(source.id);
+            const chosen = groups[source.id] ?? [];
+            const hasGroups = (catalogue.data?.by_source[source.id]?.length ?? 0) > 0;
+            return (
+              <div key={source.id} className="border-t">
+                <div className="flex items-center gap-3">
+                  <div className="min-w-0 flex-1">
+                    <CheckRow
+                      bordered={false}
+                      title={source.name}
+                      sub={chosen.length > 0 ? plural(chosen.length, "movie group") : "All movie groups"}
+                      checked={ticked}
+                      onChange={(on) => {
+                        const next = new Set(sources);
+                        if (on) next.add(source.id);
+                        else next.delete(source.id);
+                        setSources(next);
+                        if (!on) setGroups({ ...groups, [source.id]: [] });
+                      }}
+                    />
+                  </div>
+                  {ticked && hasGroups && (
+                    <Button
+                      variant="link"
+                      size="inline"
+                      aria-expanded={choosing === source.id}
+                      aria-label={`Choose groups of ${source.name}`}
+                      onClick={() => setChoosing(choosing === source.id ? null : source.id)}
+                    >
+                      {choosing === source.id ? "Done" : "Choose groups"}
+                    </Button>
+                  )}
+                </div>
+                {ticked && choosing === source.id && (
+                  <GroupPicker
+                    name={source.name}
+                    groups={keptGroups(source.id)}
+                    value={chosen}
+                    onChange={(next) => setGroups({ ...groups, [source.id]: next })}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </ChoiceGroup>
+      )}
+
+      <SwitchRow
+        className="border-y"
+        title="Follow each source’s filters"
+        sub="Skips groups you have hidden"
+        checked={follow}
+        onChange={setFollow}
+      />
+
+      <Field label="File name (optional)">
+        {(id) => (
+          <Input
+            id={id}
+            value={fileName}
+            placeholder="Uses the title found by default"
+            onChange={(event) => setFileName(event.target.value)}
+          />
+        )}
+      </Field>
+
+      <CategoryLimit type="vod" value={categories} onChange={setCategories} />
+    </Panel>
+  );
+}

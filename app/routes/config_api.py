@@ -91,6 +91,10 @@ def _public_options(options: dict) -> dict:
     for endpoint in public.get("webhooks", []) or []:
         if isinstance(endpoint, dict):
             endpoint.pop("secret", None)
+    if isinstance(public.get("telegram"), dict):
+        public["telegram"].pop("bot_token", None)
+    if isinstance(public.get("jellyfin"), dict):
+        public["jellyfin"].pop("api_key", None)
     return public
 
 
@@ -182,6 +186,9 @@ async def set_refresh_interval_api(request: Request, cfg: ConfigService = Depend
         cfg.config["options"] = {}
     interval = max(int(data.get("refresh_interval", 3600)), 300)
     cfg.config["options"]["refresh_interval"] = interval
+    # The cache must expire on the same schedule, otherwise intervals shorter
+    # than cache_ttl never trigger and longer ones look overdue.
+    cfg.config["options"]["cache_ttl"] = interval
     cfg.save()
     return {"status": "ok", "refresh_interval": interval}
 
@@ -194,8 +201,9 @@ async def get_telegram_config(cfg: ConfigService = Depends(get_config_service)):
         "enabled": False, "bot_token": "", "chat_id": ""
     })
     masked = telegram_config.copy()
-    if masked.get("bot_token"):
-        token = masked["bot_token"]
+    # The token is a credential: only a masked hint ever leaves the server.
+    token = masked.pop("bot_token", "")
+    if token:
         masked["bot_token_masked"] = f"***{token[-4:]}" if len(token) > 4 else "***"
     return masked
 

@@ -5,13 +5,10 @@ import type {
   CreateSeriesMonitorPayload,
   CreateSeriesMonitorResponse,
   CustomCategoriesResponse,
-  EpisodesPreviewResponse,
   MovieLookupResult,
   MovieMonitorPayload,
   MovieMonitorResponse,
   MonitoredMovie,
-  RedownloadEpisode,
-  RedownloadResponse,
   SeriesLookupResult,
   SeriesMonitorResponse,
   UpdateSeriesPayload,
@@ -45,16 +42,21 @@ export function useCreateSeriesMonitor() {
       apiSend<CreateSeriesMonitorResponse>("POST", "/api/monitor", payload),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["monitor", "series"] });
+      void queryClient.invalidateQueries({ queryKey: ["cart"] });
+      void queryClient.invalidateQueries({ queryKey: ["cart-status"] });
     },
   });
 }
 
 export function useUpdateSeries() {
   const queryClient = useQueryClient();
-  return useMutation({    mutationFn: ({ id, payload }: { id: string; payload: UpdateSeriesPayload }) =>
-      apiSend<{ status: string }>("PUT", `/api/monitor/${id}`, payload),
+  return useMutation({
+    mutationFn: ({ id, payload }: { id: string; payload: UpdateSeriesPayload }) =>
+      apiSend<{ status: string; backfill_queued?: number }>("PUT", `/api/monitor/${id}`, payload),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["monitor", "series"] });
+      void queryClient.invalidateQueries({ queryKey: ["cart"] });
+      void queryClient.invalidateQueries({ queryKey: ["cart-status"] });
     },
   });
 }
@@ -72,38 +74,6 @@ export function useDeleteSeries() {
 export function useTriggerCheck() {
   return useMutation({
     mutationFn: () => apiSend<{ status: string; message?: string }>("POST", "/api/monitor/check"),
-  });
-}
-
-export function useSeriesEpisodes(monitorId: string | null) {
-  return useQuery({
-    queryKey: ["monitor", "episodes", monitorId],
-    queryFn: () => apiGet<EpisodesPreviewResponse>(`/api/monitor/${monitorId}/episodes`),
-    enabled: monitorId !== null,
-    retry: 1,
-  });
-}
-
-export function useRedownload() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({
-      id,
-      sourceId,
-      episodes,
-    }: {
-      id: string;
-      sourceId: string;
-      episodes: RedownloadEpisode[];
-    }) =>
-      apiSend<RedownloadResponse>("POST", `/api/monitor/${id}/redownload`, {
-        source_id: sourceId,
-        episodes,
-      }),
-    onSuccess: () => {
-      // Newly queued episodes show up on the cart page / nav badge.
-      void queryClient.invalidateQueries({ queryKey: ["cart-status"] });
-    },
   });
 }
 

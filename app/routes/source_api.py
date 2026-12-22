@@ -1,6 +1,7 @@
 """Source management API routes."""
 from __future__ import annotations
 
+import copy
 import uuid
 
 import httpx
@@ -37,8 +38,9 @@ async def add_source(request: Request, cfg: ConfigService = Depends(get_config_s
         "password": data.get("password", ""),
         "enabled": data.get("enabled", True),
         "prefix": data.get("prefix", ""),
+        "route": str(data.get("route") or "").strip(),
         "max_connections": int(data.get("max_connections", 1)),
-        "filters": data.get("filters", dict(_DEFAULT_FILTERS)),
+        "filters": data.get("filters", copy.deepcopy(_DEFAULT_FILTERS)),
     }
     config.setdefault("sources", []).append(new_source)
     cfg.save()
@@ -320,7 +322,7 @@ async def add_source_filter(source_id: str, request: Request, cfg: ConfigService
     }
     for i, source in enumerate(config.get("sources", [])):
         if source.get("id") == source_id:
-            source.setdefault("filters", dict(_DEFAULT_FILTERS))
+            source.setdefault("filters", copy.deepcopy(_DEFAULT_FILTERS))
             source["filters"].setdefault(category, {"groups": [], "channels": []})
             source["filters"][category].setdefault(target, [])
             source["filters"][category][target].append(rule)

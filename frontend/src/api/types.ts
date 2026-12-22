@@ -15,10 +15,6 @@ export interface AppVersion {
   release_url: string;
 }
 
-export interface HealthResponse {
-  status: string;
-}
-
 // ---- Logs ------------------------------------------------------------------
 
 export type LogCategory = "cache" | "cart" | "monitor";
@@ -247,12 +243,6 @@ export interface DownloadHistoryResponse {
 /** `/api/options` returns the whole options dict (webhook secrets stripped). */
 export type AppOptions = Record<string, unknown>;
 
-// ---- Cache -----------------------------------------------------------------
-
-export interface CacheStatus {
-  [key: string]: unknown;
-}
-
 // ---- Monitor: series --------------------------------------------------------
 
 export type MonitorScope = "new_only" | "all" | "season";
@@ -299,6 +289,9 @@ export interface MonitoredSeries {
   downloaded_episodes?: EpisodeKey[];
   last_checked?: string | null;
   last_new_count?: number;
+  /** Episodes seen so far, and how many of them were downloaded. */
+  episode_total?: number;
+  downloaded_total?: number;
 }
 
 export interface SeriesMonitorResponse {
@@ -314,30 +307,14 @@ export interface UpdateSeriesPayload {
   monitor_sources?: MonitorSourceRef[];
   canonical_name?: string | null;
   custom_category_ids?: string[];
-  /** "all" re-queues every known episode, "none" (default) does nothing. */
-  backfill?: "none" | "all";
+  /** Clears the legacy single source when null. */
+  source_id?: string | null;
+  /** Queue what is already out: every episode, or `season_filter` only. */
+  backfill?: "none" | "all" | "season";
+  backfill_season?: string | number | null;
 }
 
-// ---- Monitor: episode preview & re-download ---------------------------------
-
-export type EpisodeStatus = "new" | "known" | "downloaded";
-
-export interface PreviewEpisode {
-  season?: string | number | null;
-  episode_num?: string | number | null;
-  title?: string;
-  status?: EpisodeStatus | string;
-  stream_id?: string;
-  container_extension?: string;
-}
-
-export interface EpisodesPreviewResponse {
-  entry?: MonitoredSeries;
-  episodes: PreviewEpisode[];
-  known_count: number;
-  downloaded_count: number;
-  new_count: number;
-}
+// ---- Monitor: series lookup ---------------------------------
 
 export interface SeriesLookupResult {
   source_id: string;
@@ -349,18 +326,6 @@ export interface SeriesLookupResult {
   imdb_id?: string | null;
   score: number;
   matched_by: string;
-}
-
-export interface RedownloadEpisode {
-  season: string;
-  episode_num: number;
-}
-
-export interface RedownloadResponse {
-  status: string;
-  queued: number;
-  skipped_in_cart: number;
-  source: string;
 }
 
 // ---- Monitor: movies ---------------------------------------------------------
@@ -563,6 +528,7 @@ export interface SeriesEpisode {
   title?: string;
   container_extension?: string;
   series_name?: string;
+  downloaded?: boolean;
 }
 
 export interface SeriesEpisodesResponse {
@@ -582,6 +548,8 @@ export interface BatchSelection {
   icon?: string;
   group?: string;
   container_extension?: string;
+  /** Title of the monitor this series belongs to; it names the folder. */
+  monitor_canonical?: string | null;
   scope?:
     | { mode: "all" }
     | { mode: "seasons"; seasons: string[] }
@@ -595,6 +563,9 @@ export interface BatchCartResponse {
   errors?: unknown[];
   item_ids?: string[];
 }
+
+/** Active downloads per source id, from GET /api/cart/active-source-downloads. */
+export type ActiveSourceDownloads = Record<string, number>;
 
 /** Single POST /api/cart response (vod / series add modes). */
 export interface CartAddResponse {
@@ -621,9 +592,6 @@ export interface DownloadHistoryEvent {
 export interface ItemDownloadHistoryResponse {
   items: DownloadHistoryEvent[];
 }
-
-/** Map of source_id -> active (downloading) item count. */
-export type ActiveSourceDownloads = Record<string, number>;
 
 export interface AudioTrackInfo {
   index: number;
@@ -665,6 +633,8 @@ export interface CreateSeriesMonitorPayload {
   monitor_sources: MonitorSourceRef[];
   custom_category_ids?: string[];
   cover?: string;
+  tmdb_id?: string | null;
+  imdb_id?: string | null;
   scope: MonitorScope | string;
   season_filter?: string | number | null;
   action: MonitorAction | string;
@@ -839,17 +809,14 @@ export interface WebhookEndpoint {
 }
 
 export interface WebhookDelivery {
+  id?: number | string;
   event_name?: string;
   status?: string;
   attempts?: number;
   created_at?: string;
-}
-
-/** GET /preview. */
-export interface PreviewResponse {
-  stats?: string;
-  sample_channels?: string[];
-  error?: string;
+  delivered_at?: string | null;
+  last_status_code?: number | null;
+  last_error?: string | null;
 }
 
 export interface SourceUserInfo {

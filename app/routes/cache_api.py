@@ -37,7 +37,9 @@ async def cache_status(cache: CacheService = Depends(get_cache_service)):
     if last_refresh:
         try:
             last_time = datetime.fromisoformat(last_refresh)
-            next_refresh = (last_time + timedelta(seconds=ttl)).isoformat()
+            # The background loop waits for both the interval and the cache TTL.
+            wait = max(ttl, cache.config_service.refresh_interval)
+            next_refresh = (last_time + timedelta(seconds=wait)).isoformat()
         except (ValueError, TypeError):
             pass
 

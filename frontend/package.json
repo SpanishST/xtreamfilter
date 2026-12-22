@@ -12,11 +12,9 @@
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",
-    "@hookform/resolvers": "^7.0.25",
+    "@fontsource-variable/geist-mono": "^5.3.1",
     "@tanstack/react-query": "^5.108.9",
     "class-variance-authority": "^0.7.1",
-    "clsx": "^2.1.1",
-    "cmdk": "^1.1.1",
     "cn": "^0.5.2",
     "hls.js": "^1.7.5",
     "lucide-react": "^1.95.0",
@@ -25,13 +23,10 @@
     "radix-ui": "^1.9.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "react-hook-form": "^7.94.0",
     "react-router-dom": "^7.18.8",
     "shadcn": "^4.24.1",
     "sonner": "^2.0.8",
-    "tailwind-merge": "^3.7.3",
-    "tw-animate-css": "^1.5.0",
-    "zod": "^4.6.7"
+    "tw-animate-css": "^1.5.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",

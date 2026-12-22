@@ -37,9 +37,55 @@ def _normalize_tmdb_id(value) -> str | None:
     return None
 
 
+def _episode_key(season, episode_num) -> tuple:
+    return (str(season if season is not None else ""), _safe_episode_num(episode_num))
+
+
+def _with_progress(entries: list[dict], history: list[dict]) -> list[dict]:
+    """Add ``episode_total`` and ``downloaded_total`` to each monitored series.
+
+    ``downloaded_episodes`` also holds episodes that were only queued or only
+    notified, so what is really on disk comes from the download history.
+    """
+    by_ref: dict[tuple[str, str], set[tuple]] = {}
+    by_name: dict[str, set[tuple]] = {}
+    for row in history:
+        key = _episode_key(row.get("season"), row.get("episode_num"))
+        by_ref.setdefault((str(row.get("source_id")), str(row.get("series_id") or "")), set()).add(key)
+        by_name.setdefault(normalize_name(row.get("series_name") or ""), set()).add(key)
+
+    result = []
+    for entry in entries:
+        seen = {
+            _episode_key(ep.get("season"), ep.get("episode_num"))
+            for field in ("known_episodes", "downloaded_episodes")
+            for ep in entry.get(field) or []
+        }
+        downloaded: set[tuple] = set()
+        for ref in entry.get("monitor_sources") or []:
+            downloaded |= by_ref.get((str(ref.get("source_id")), str(ref.get("series_ref") or "")), set())
+        if entry.get("source_id"):
+            downloaded |= by_ref.get((str(entry["source_id"]), str(entry.get("series_id") or "")), set())
+        for name in {entry.get("canonical_name"), entry.get("series_name")}:
+            if name and normalize_name(name):
+                downloaded |= by_name.get(normalize_name(name), set())
+        if entry.get("scope") == "season" and entry.get("season_filter"):
+            downloaded = {key for key in downloaded if key[0] == str(entry["season_filter"])}
+        result.append({
+            **entry,
+            "episode_total": len(seen | downloaded),
+            "downloaded_total": len(downloaded),
+        })
+    return result
+
+
 @router.get("/api/monitor")
-async def get_monitored(monitor: MonitorService = Depends(get_monitor_service)):
-    return {"series": monitor._monitored_series}
+async def get_monitored(
+    monitor: MonitorService = Depends(get_monitor_service),
+    cart=Depends(get_cart_service),
+):
+    history = await asyncio.to_thread(cart.get_downloaded_series_episodes) if monitor._monitored_series else []
+    return {"series": _with_progress(monitor._monitored_series, history)}
 
 
 @router.post("/api/monitor")

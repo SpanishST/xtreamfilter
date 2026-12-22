@@ -121,29 +121,15 @@ async def background_refresh_loop(
 
 
 async def download_schedule_loop(cart: CartService) -> None:
-    """Periodically check if we're inside a download window and auto-start the worker."""
-    print("Download schedule loop started", flush=True)
+    """Start the queue when its hours open, and after a restart."""
     logger.info("Download schedule loop started")
     await asyncio.sleep(30)  # Initial delay to let other services start
 
     while True:
         try:
-            schedule = cart.config_service.get_download_schedule()
-            logger.info(
-                f"Schedule check: enabled={schedule.get('enabled', False)}, in_window={cart.is_in_download_window()}, cart_size={len(cart.cart)}, queued={[i.get('name') for i in cart.cart if i.get('status') == 'queued']}"
-            )
-            if schedule.get("enabled", False):
-                has_queued = any(i.get("status") == "queued" for i in cart.cart)
-                logger.info(f"has_queued={has_queued}")
-                if has_queued and cart.is_in_download_window():
-                    cart._force_started = False
-                    started = cart._try_start_worker()
-                    logger.info(
-                        f"Download schedule: has_queued={has_queued}, in_window={cart.is_in_download_window()}, started={started}"
-                    )
-                    if started:
-                        queued_count = len([i for i in cart.cart if i.get("status") == "queued"])
-                        logger.info(f"Download schedule: auto-started worker for {queued_count} queued items")
+            if cart.start_if_allowed():
+                queued_count = len([i for i in cart.cart if i.get("status") == "queued"])
+                logger.info(f"Download queue started automatically: {queued_count} item(s)")
             await asyncio.sleep(60)
         except asyncio.CancelledError:
             logger.info("Download schedule loop cancelled")
@@ -233,6 +219,7 @@ async def lifespan(app: FastAPI):
     monitor.load_monitored()
     monitor.load_monitored_movies()
     cart.load_cart()
+    cart.requeue_interrupted()
     cache.cart_service = cart  # bind so refresh can defer to active downloads
     cart.monitor_service = monitor  # bind for canonical name lookup during downloads
 
@@ -257,22 +244,11 @@ async def lifespan(app: FastAPI):
     # --- yield here so server can start accepting requests ASAP ---
     yield
 
-    # Recover stuck downloads
-    recovered = 0
-    for item in cart._download_cart:
-        if item.get("status") == "downloading":
-            item["status"] = "queued"
-            item["progress"] = 0
-            item["error"] = None
-            recovered += 1
-    if recovered:
-        cart.save_cart()
-        logger.info(f"Recovered {recovered} stuck download(s) back to queued")
-
     # --- shutdown ---
     await cache.cancel_refresh("Application shutdown")
     bg_task.cancel()
     schedule_task.cancel()
+    await cart.shutdown()
     webhook_task.cancel()
     if not bot_task.done():
         try:

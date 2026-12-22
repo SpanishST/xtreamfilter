@@ -52,7 +52,7 @@ function headline(
     };
   }
   if (waiting > 0) {
-    let sub = "Start when you are ready.";
+    let sub = "Downloads start in a moment. You can also start them now.";
     if (opening) sub = `Downloads start ${opening}. You can also start them now.`;
     else if (status.schedule_enabled && !status.in_download_window) sub = "The schedule has no open day. Start by hand.";
     return { title: `${plural(waiting, "file")} waiting`, sub };

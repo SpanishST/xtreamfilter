@@ -161,6 +161,8 @@ def _empty_cart(request, provider):
     yield
     import httpx
 
+    # Cancelling moves on to the next file: empty the queue first.
+    httpx.post(f"{base}/api/cart/clear", json={"mode": "all"}, timeout=10)
     httpx.post(f"{base}/api/cart/cancel", timeout=10)
     _wait(lambda: not httpx.get(f"{base}/api/cart/status", timeout=10).json()["is_running"])
     httpx.post(f"{base}/api/cart/clear", json={"mode": "all"}, timeout=10)
@@ -345,7 +347,6 @@ def test_download_a_movie(page: Page):
     panel.get_by_role("button", name="Add to cart").click()
     expect(panel.get_by_role("button", name="In the cart")).to_be_disabled()
     panel.get_by_role("link", name="Open the cart").click()
-    page.get_by_role("button", name="Start downloads").click()
     expect(page.get_by_role("heading", name="Finished")).to_be_visible(timeout=20_000)
     page.goto("/downloads")
     expect(page.get_by_text("Orchard Line (2026)")).to_be_visible()
@@ -357,11 +358,9 @@ def test_a_refused_file_can_be_tried_again(page: Page, provider: FakeXtream):
     panel = _open_title(page, "Movies", "The Salt Road")
     panel.get_by_role("button", name="Add to cart").click()
     page.goto("/cart")
-    page.get_by_role("button", name="Start downloads").click()
     expect(page.get_by_text("The source refused this file (error 403).")).to_be_visible(timeout=20_000)
     provider.failing.clear()
     page.get_by_role("button", name="Retry").click()
-    page.get_by_role("button", name="Start downloads").click()
     expect(page.get_by_role("heading", name="Finished")).to_be_visible(timeout=20_000)
 
 

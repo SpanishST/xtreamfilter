@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 
 from app.dependencies import (
+    get_cart_service,
     get_config_service,
     get_http_client,
     get_jellyfin_service,
@@ -17,6 +18,7 @@ from app.dependencies import (
 )
 from app.models.config import SetupPayload
 from app.models.xtream import PLAYER_PROFILES
+from app.services.cart_service import CartService
 from app.services.config_service import ConfigService, resolve_download_destination
 from app.services.http_client import HttpClientService
 from app.services.jellyfin_service import JellyfinService
@@ -642,7 +644,11 @@ async def get_download_schedule_api(cfg: ConfigService = Depends(get_config_serv
 
 
 @router.post("/api/options/download_schedule")
-async def set_download_schedule_api(request: Request, cfg: ConfigService = Depends(get_config_service)):
+async def set_download_schedule_api(
+    request: Request,
+    cfg: ConfigService = Depends(get_config_service),
+    cart: CartService = Depends(get_cart_service),
+):
     data = await request.json()
     if "options" not in cfg.config:
         cfg.config["options"] = {}
@@ -662,4 +668,5 @@ async def set_download_schedule_api(request: Request, cfg: ConfigService = Depen
                 schedule[day]["end"] = str(day_data["end"]).strip()[:5]
     cfg.config["options"]["download_schedule"] = schedule
     cfg.save()
+    cart.start_if_allowed()
     return {"status": "ok", "schedule": schedule}

@@ -820,6 +820,8 @@ def test_cart_status(client):
 
 
 def test_cart_pause_and_resume(client):
+    # Outside the download hours the movie waits instead of starting at once.
+    client.post("/api/options/download_schedule", json={"enabled": True})
     r = client.post("/api/cart/pause")
     assert r.status_code == 400
 
@@ -923,6 +925,7 @@ def test_cart_batch_adds_movies_from_multiple_sources_and_reports_duplicates(cli
 
 
 def test_cart_batch_resolves_series_scope_server_side(client, monkeypatch):
+    client.post("/api/options/download_schedule", json={"enabled": True})  # closed hours: nothing starts
     async def fetch_series_episodes(source_id, series_id):
         assert source_id == "source-1"
         assert series_id == "series-1"

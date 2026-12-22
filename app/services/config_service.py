@@ -6,6 +6,8 @@ import json
 import logging
 import os
 import re
+import shutil
+import threading
 import uuid
 
 logger = logging.getLogger(__name__)
@@ -60,6 +62,7 @@ class ConfigService:
         self.data_dir = data_dir
         self.config_file = os.path.join(data_dir, "config.json")
         self._config: dict = self._default_config()
+        self._save_lock = threading.Lock()
 
     # ------------------------------------------------------------------
     # Defaults
@@ -186,6 +189,7 @@ class ConfigService:
 
             except (OSError, json.JSONDecodeError, KeyError) as e:
                 logger.error(f"Error loading config: {e}")
+                self._keep_unreadable_config()
 
         self._config = default
         return self._config
@@ -194,13 +198,40 @@ class ConfigService:
         """Alias for ``load()``."""
         return self.load()
 
+    def _keep_unreadable_config(self) -> None:
+        """Copy a config that cannot be read, before the next save replaces it."""
+        try:
+            shutil.copy2(self.config_file, f"{self.config_file}.unreadable")
+        except OSError as exc:
+            logger.warning(f"Could not keep a copy of the unreadable config: {exc}")
+
     def save(self, config: dict | None = None) -> None:
-        """Persist the config to disk."""
+        """Persist the config to disk.
+
+        The file is written beside the current one and then takes its place, so
+        a crash or a full disk never leaves half a config behind.
+        """
         if config is not None:
             self._config = config
-        os.makedirs(os.path.dirname(self.config_file), exist_ok=True)
-        with open(self.config_file, "w") as f:
-            json.dump(self._config, f, indent=2)
+        text = json.dumps(self._config, indent=2)
+        target = os.path.realpath(self.config_file)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        temp_file = f"{target}.tmp"
+        with self._save_lock:
+            try:
+                with open(temp_file, "w") as f:
+                    f.write(text)
+                    f.flush()
+                    os.fsync(f.fileno())
+                if os.path.exists(target):
+                    shutil.copymode(target, temp_file)
+                os.replace(temp_file, target)
+            except OSError:
+                try:
+                    os.remove(temp_file)
+                except OSError:
+                    pass
+                raise
 
     @property
     def config(self) -> dict:

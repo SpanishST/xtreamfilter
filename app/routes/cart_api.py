@@ -178,17 +178,12 @@ async def remove_from_cart(
     cart: CartService = Depends(get_cart_service),
     log_service: LogService = Depends(get_log_service),
 ):
-    removed_name = "Unknown"
-    original_len = len(cart._download_cart)
-    for i in cart._download_cart:
-        if i.get("id") == item_id:
-            removed_name = i.get("name", "Unknown")
-            break
-    cart._download_cart[:] = [i for i in cart._download_cart if i.get("id") != item_id]
-    if len(cart._download_cart) == original_len:
+    removed = cart.remove_item(item_id)
+    if removed is None:
         return JSONResponse(status_code=404, content={"error": "Item not found"})
-    cart.save_cart()
-    await log_service.log("cart", "info", f"Removed from cart: {removed_name}", {"item_id": item_id})
+    await log_service.log(
+        "cart", "info", f"Removed from cart: {removed.get('name', 'Unknown')}", {"item_id": item_id}
+    )
     return {"status": "ok"}
 
 
@@ -202,14 +197,9 @@ async def retry_cart_item(
         if item.get("id") == item_id:
             if item.get("status") not in ("failed", "cancelled", "move_failed"):
                 return JSONResponse(status_code=400, content={"error": "Item is not in a retryable state"})
-            item["status"] = "queued"
-            item["progress"] = 0
-            item["error"] = None
-            item["file_path"] = None
-            item["file_size"] = None
-            item["retried_once"] = False
-            item.pop("temp_path", None)
+            cart.requeue_item(item)
             cart.save_cart()
+            cart.start_if_allowed()
             await log_service.log("cart", "info", f"Manual retry: {item.get('name', '')}", {"item_id": item_id})
             return {"status": "ok", "message": f"Re-queued: {item.get('name', '')}"}
     return JSONResponse(status_code=404, content={"error": "Item not found"})
@@ -228,7 +218,7 @@ async def move_cart_item(
             temp_path = item.get("temp_path")
             if not temp_path or not os.path.exists(temp_path):
                 return JSONResponse(status_code=400, content={"error": f"Temp file not found: {temp_path}"})
-            file_path = cart.build_download_filepath(item)
+            file_path = cart.resolve_download_filepath(item)
             item["status"] = "downloading"
             move_ok = await cart._move_temp_to_destination(item, temp_path, file_path)
             if move_ok:
@@ -250,15 +240,10 @@ async def retry_all_failed(
     count = 0
     for item in cart._download_cart:
         if item.get("status") in ("failed", "cancelled", "move_failed"):
-            item["status"] = "queued"
-            item["progress"] = 0
-            item["error"] = None
-            item["file_path"] = None
-            item["file_size"] = None
-            item["retried_once"] = False
-            item.pop("temp_path", None)
+            cart.requeue_item(item)
             count += 1
     cart.save_cart()
+    cart.start_if_allowed()
     await log_service.log("cart", "info", f"Retry all: {count} item(s) re-queued", {"count": count})
     return {"status": "ok", "retried": count}
 

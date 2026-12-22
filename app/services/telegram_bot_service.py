@@ -1262,18 +1262,12 @@ class TelegramBotService:
             if item.get("status") not in ("failed", "cancelled", "move_failed"):
                 await self._edit(query, "❌ Item is not in a retryable state.")
                 return
-            item["status"] = "queued"
-            item["progress"] = 0
-            item["error"] = None
-            item["file_path"] = None
-            item["file_size"] = None
-            item["retried_once"] = False
-            item.pop("temp_path", None)
+            cart.requeue_item(item)
             cart.save_cart()
+            cart.start_if_allowed()
             note = f"🔄 Re-queued: <b>{_esc(_trunc(_item_display_name(item), 70))}</b>"
         elif action == "remove":
-            cart._download_cart[:] = [i for i in cart._download_cart if i.get("id") != item_id]
-            cart.save_cart()
+            cart.remove_item(item_id)
             note = f"🗑 Removed from cart: <b>{_esc(_trunc(_item_display_name(item), 70))}</b>"
         else:
             await self._edit(query, "❓ Unknown download action.")

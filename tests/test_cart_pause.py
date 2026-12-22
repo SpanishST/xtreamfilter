@@ -12,6 +12,10 @@ from app.services.cart_service import CartService
 class _Config:
     def __init__(self, data_dir):
         self.data_dir = str(data_dir)
+        self.config = {}
+
+    def save(self):
+        pass
 
     def get_download_temp_path(self):
         return self.data_dir

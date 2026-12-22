@@ -592,6 +592,7 @@ async def redownload_episodes(
 
     if queued_count:
         cart.save_cart()
+        cart.start_if_allowed()
 
     src = config_svc.get_source_by_id(source_id)
     src_name = src.get("name", source_id) if src else source_id

@@ -1,26 +1,23 @@
 import { Copy } from "lucide-react";
 
-import type { DaySchedule, DownloadSchedule } from "@/api/types";
+import type { DownloadSchedule } from "@/api/types";
 import { SettingsSection, SwitchRow } from "@/components/common/Section";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { plural } from "@/lib/format";
-import { activeDays, dayOf, DAYS, toMinutes } from "@/lib/schedule";
+import { activeDays, dayOf, DAYS, isOvernight, openSpans } from "@/lib/schedule";
 import { cn } from "@/lib/utils";
 
 const DAY_MINUTES = 24 * 60;
 
 /** The day from 00:00 to 24:00, with the open hours filled in. */
-function DayBand({ day }: { day: DaySchedule }) {
-  const start = toMinutes(day.start);
-  const end = toMinutes(day.end);
-  const spans = !day.enabled || start === end ? [] : start < end ? [[start, end]] : [[0, end], [start, DAY_MINUTES]];
+function DayBand({ spans }: { spans: [number, number][] }) {
   return (
     <span aria-hidden className="relative hidden h-4 flex-1 overflow-hidden rounded-[5px] bg-secondary sm:block">
       {spans.map(([from, to]) => (
         <span
-          key={from}
+          key={`${from}-${to}`}
           className="absolute inset-y-0 bg-vod"
           style={{ left: `${(from / DAY_MINUTES) * 100}%`, width: `${((to - from) / DAY_MINUTES) * 100}%` }}
         />
@@ -59,6 +56,11 @@ export function ScheduleSection({
             <Copy aria-hidden />
             Copy Monday to every day
           </Button>
+          {DAYS.some((name) => isOvernight(dayOf(schedule, name))) && (
+            <p className="text-sm text-muted-foreground">
+              Hours that end before they start run into the next morning.
+            </p>
+          )}
           {DAYS.map((name) => {
             const day = dayOf(schedule, name);
             const label = name.charAt(0).toUpperCase() + name.slice(1);
@@ -72,7 +74,7 @@ export function ScheduleSection({
                   />
                   <span className={cn(!day.enabled && "text-muted-foreground")}>{label}</span>
                 </label>
-                <DayBand day={day} />
+                <DayBand spans={openSpans(schedule, name)} />
                 <span className="flex items-center gap-2 text-muted-foreground">
                   {(["start", "end"] as const).map((edge, index) => (
                     <span key={edge} className="flex items-center gap-2">

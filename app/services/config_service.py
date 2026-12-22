@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import threading
+import time
 import uuid
 
 logger = logging.getLogger(__name__)
@@ -205,6 +206,17 @@ class ConfigService:
         except OSError as exc:
             logger.warning(f"Could not keep a copy of the unreadable config: {exc}")
 
+    @staticmethod
+    def _replace_file(source: str, target: str) -> None:
+        """``os.replace``, with new tries while Windows says the file is in use."""
+        for delay in (0.01, 0.02, 0.05, 0.1, 0.2):
+            try:
+                os.replace(source, target)
+                return
+            except PermissionError:
+                time.sleep(delay)
+        os.replace(source, target)
+
     def save(self, config: dict | None = None) -> None:
         """Persist the config to disk.
 
@@ -225,7 +237,7 @@ class ConfigService:
                     os.fsync(f.fileno())
                 if os.path.exists(target):
                     shutil.copymode(target, temp_file)
-                os.replace(temp_file, target)
+                self._replace_file(temp_file, target)
             except OSError:
                 try:
                     os.remove(temp_file)

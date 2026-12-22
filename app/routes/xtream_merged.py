@@ -1,7 +1,6 @@
 """Xtream Codes merged API — combines all sources with virtual IDs."""
 from __future__ import annotations
 
-import asyncio
 import logging
 
 import httpx
@@ -14,6 +13,7 @@ from app.dependencies import (
     get_config_service,
     get_http_client,
 )
+from app.responses import json_list_response
 from app.services.cache_service import CacheService
 from app.services.category_service import CategoryService
 from app.services.config_service import ConfigService
@@ -91,10 +91,10 @@ async def player_api_merged(
             return Response(content=response.content, status_code=response.status_code)
 
         elif action in ("get_live_categories", "get_vod_categories", "get_series_categories"):
-            return await asyncio.to_thread(_handle_get_categories, action, enabled_sources, cache, cat_svc)
+            return await json_list_response(_handle_get_categories, action, enabled_sources, cache, cat_svc)
 
         elif action in ("get_live_streams", "get_vod_streams", "get_series"):
-            return await asyncio.to_thread(_handle_get_streams, action, request, enabled_sources, cache, cat_svc)
+            return await json_list_response(_handle_get_streams, action, request, enabled_sources, cache, cat_svc)
 
         elif action == "get_series_info":
             return await _handle_get_series_info(request, client, cfg)

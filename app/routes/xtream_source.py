@@ -3,21 +3,22 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from pathlib import Path
 
 import httpx
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
-from lxml import etree
 
 from app.dependencies import (
     get_cache_service,
     get_config_service,
+    get_epg_service,
     get_http_client,
     get_m3u_service,
 )
+from app.responses import json_list_response
 from app.services.cache_service import CacheService
 from app.services.config_service import ConfigService
+from app.services.epg_service import EpgService
 from app.services.filter_service import (
     build_category_map,
     safe_copy_category,
@@ -179,13 +180,13 @@ async def player_api_source(
             return Response(content=response.content, status_code=response.status_code)
 
         elif action in ("get_live_categories", "get_vod_categories", "get_series_categories"):
-            return await asyncio.to_thread(_get_filtered_source_categories, action, source, cache)
+            return await json_list_response(_get_filtered_source_categories, action, source, cache)
 
         elif action in ("get_live_streams", "get_vod_streams"):
-            return await asyncio.to_thread(_get_filtered_source_streams, action, source, cache)
+            return await json_list_response(_get_filtered_source_streams, action, source, cache)
 
         elif action == "get_series":
-            return await asyncio.to_thread(_get_filtered_source_streams, "get_series", source, cache)
+            return await json_list_response(_get_filtered_source_streams, "get_series", source, cache)
 
         elif action in ("get_series_info", "get_vod_info"):
             param_key = "series_id" if action == "get_series_info" else "vod_id"
@@ -249,10 +250,10 @@ async def player_api_source_full(
             return Response(content=response.content, status_code=response.status_code)
 
         elif action in ("get_live_categories", "get_vod_categories", "get_series_categories"):
-            return await asyncio.to_thread(_get_full_source_categories, action, source, cache)
+            return await json_list_response(_get_full_source_categories, action, source, cache)
 
         elif action in ("get_live_streams", "get_vod_streams", "get_series"):
-            return await asyncio.to_thread(_get_full_source_streams, action, source, cache)
+            return await json_list_response(_get_full_source_streams, action, source, cache)
 
         elif action in ("get_series_info", "get_vod_info"):
             param_key = "series_id" if action == "get_series_info" else "vod_id"
@@ -311,10 +312,11 @@ async def playlist_source(
 async def xmltv_source(
     source_route: str,
     cfg: ConfigService = Depends(get_config_service),
+    epg: EpgService = Depends(get_epg_service),
 ):
     if source_route == "merged":
         from app.routes.epg import get_merged_xmltv
-        return await get_merged_xmltv()
+        return await get_merged_xmltv(epg)
 
     if source_route in _RESERVED:
         return Response(content="Not found", status_code=404)
@@ -322,37 +324,15 @@ async def xmltv_source(
     if not source:
         return JSONResponse({"error": f"Source route '{source_route}' not found"}, status_code=404)
 
-    source_id = source.get("id")
-    source_prefix = f"{source_id}_"
-    cache_path = Path("/data/epg_cache.xml")
-
-    if not cache_path.exists():
-        return Response(
-            content='<?xml version="1.0" encoding="UTF-8"?><tv generator-info-name="XtreamFilter"><!-- No EPG cache --></tv>',
-            media_type="application/xml",
-        )
     try:
-        parser = etree.XMLParser(recover=True)
-        tree = etree.parse(str(cache_path), parser)
-        root = tree.getroot()
-        new_root = etree.Element("tv", attrib={"generator-info-name": f"XtreamFilter - {source.get('name', source_id)}"})
-        for channel in root.findall("channel"):
-            if channel.get("id", "").startswith(source_prefix):
-                new_channel = etree.Element("channel", id=channel.get("id", ""))
-                for child in channel:
-                    new_channel.append(child)
-                new_root.append(new_channel)
-        for programme in root.findall("programme"):
-            if programme.get("channel", "").startswith(source_prefix):
-                new_root.append(programme)
-        result = etree.tostring(new_root, encoding="UTF-8", xml_declaration=True, pretty_print=False)
-        return Response(content=result, media_type="application/xml", headers={"Content-Type": "application/xml; charset=utf-8"})
+        content = await asyncio.to_thread(epg.get_source_epg_data, source)
+        note = "No EPG cache"
     except Exception as e:
         logger.error(f"Error processing EPG for source '{source_route}': {e}")
-        return Response(
-            content='<?xml version="1.0" encoding="UTF-8"?><tv generator-info-name="XtreamFilter"><!-- EPG error --></tv>',
-            media_type="application/xml",
-        )
+        content, note = None, "EPG error"
+    if content is None:
+        content = f'<?xml version="1.0" encoding="UTF-8"?><tv generator-info-name="XtreamFilter"><!-- {note} --></tv>'
+    return Response(content=content, headers={"Content-Type": "application/xml; charset=utf-8"})
 
 
 # ------------------------------------------------------------------

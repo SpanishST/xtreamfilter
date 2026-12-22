@@ -649,22 +649,17 @@ class CategoryService:
 
         where_sql = " AND ".join(conditions)
 
-        # Snapshot for new-item detection (only if notifications enabled)
         notify = bool(cat_row["notify_telegram"])
-        old_keys: set = set()
-        if notify:
-            old_rows = conn.execute(
-                "SELECT stream_id, source_id, content_type FROM category_cached_items "
-                "WHERE category_id=?",
+        old_keys = {
+            tuple(row)
+            for row in conn.execute(
+                "SELECT stream_id, source_id, content_type FROM category_cached_items WHERE category_id=?",
                 (cat_id,),
-            ).fetchall()
-            old_keys = {(r["stream_id"], r["source_id"], r["content_type"]) for r in old_rows}
+            )
+        }
 
-        # Clear current cached items
-        conn.execute(
-            "DELETE FROM category_cached_items WHERE category_id=?", (cat_id,)
-        )
-
+        # Searching the catalogue is the slow part: it is done before writing,
+        # so that the database is only locked for the differences.
         if use_source_filters:
             # Hybrid: SQL for pattern match → Python for per-source group+channel filters
             candidates = conn.execute(
@@ -674,7 +669,7 @@ class CategoryService:
             ).fetchall()
 
             cat_name_cache: dict[tuple, dict] = {}
-            new_rows: list[tuple] = []
+            new_keys: set[tuple] = set()
             for row in candidates:
                 src_id = row["source_id"]
                 ct = row["content_type"]
@@ -697,46 +692,43 @@ class CategoryService:
                     continue
                 if channel_filters and not should_include(row["name"] or "", channel_filters):
                     continue
-                new_rows.append((cat_id, row["stream_id"], src_id, ct))
-
-            if new_rows:
-                conn.executemany(
-                    "INSERT OR IGNORE INTO category_cached_items "
-                    "(category_id, stream_id, source_id, content_type) VALUES (?,?,?,?)",
-                    new_rows,
-                )
-            matched_count = len(new_rows)
+                new_keys.add((row["stream_id"], src_id, ct))
         else:
-            conn.execute(
-                f"INSERT OR IGNORE INTO category_cached_items "
-                f"(category_id, stream_id, source_id, content_type) "
-                f"SELECT ?, stream_id, source_id, content_type "
-                f"FROM streams WHERE {where_sql}",
-                [cat_id] + params,
-            )
-            matched_count = conn.execute(
-                "SELECT COUNT(*) FROM category_cached_items WHERE category_id=?",
-                (cat_id,),
-            ).fetchone()[0]
+            new_keys = {
+                tuple(row)
+                for row in conn.execute(
+                    f"SELECT stream_id, source_id, content_type FROM streams WHERE {where_sql}", params
+                )
+            }
+        matched_count = len(new_keys)
+        added_keys = new_keys - old_keys
+
+        conn.executemany(
+            "DELETE FROM category_cached_items "
+            "WHERE category_id=? AND stream_id=? AND source_id=? AND content_type=?",
+            [(cat_id, *key) for key in old_keys - new_keys],
+        )
+        conn.executemany(
+            "INSERT OR IGNORE INTO category_cached_items "
+            "(category_id, stream_id, source_id, content_type) VALUES (?,?,?,?)",
+            [(cat_id, *key) for key in added_keys],
+        )
+        conn.execute(
+            "UPDATE custom_categories SET last_refresh=? WHERE id=?",
+            (datetime.now().isoformat(), cat_id),
+        )
+        conn.commit()
 
         # Telegram notifications
         notifications: list[tuple[str, list]] = []
         if notify:
-            new_cached = conn.execute(
-                "SELECT stream_id, source_id, content_type FROM category_cached_items "
-                "WHERE category_id=?",
-                (cat_id,),
-            ).fetchall()
-            truly_new = [
-                r for r in new_cached
-                if (r["stream_id"], r["source_id"], r["content_type"]) not in old_keys
-            ]
+            truly_new = sorted(added_keys)
             if truly_new:
                 new_items_for_notif = []
-                for nr in truly_new[:50]:
+                for stream_id, source_id, _content_type in truly_new[:50]:
                     sr = conn.execute(
                         "SELECT name, data FROM streams WHERE source_id=? AND stream_id=?",
-                        (nr["source_id"], nr["stream_id"]),
+                        (source_id, stream_id),
                     ).fetchone()
                     if sr:
                         try:
@@ -746,7 +738,7 @@ class CategoryService:
                         new_items_for_notif.append({
                             "name": sr["name"] or "",
                             "cover": d.get("stream_icon", "") or d.get("cover", ""),
-                            "source_id": nr["source_id"],
+                            "source_id": source_id,
                             "tmdb_id": d.get("tmdb_id") or d.get("tmdb"),
                             "imdb_id": d.get("imdb_id") or d.get("imdb"),
                         })
@@ -759,10 +751,6 @@ class CategoryService:
                         new_items_for_notif,
                     ))
 
-        conn.execute(
-            "UPDATE custom_categories SET last_refresh=? WHERE id=?",
-            (datetime.now().isoformat(), cat_id),
-        )
         logger.info(
             f"Category '{cat_row['name']}' refreshed via SQL: {matched_count} items"
         )
@@ -785,10 +773,14 @@ class CategoryService:
             ).fetchall()
 
             for cat_row in auto_cats:
-                notifs, _ = self._refresh_single_pattern_category(conn, cat_row, sources_config, current_time)
+                try:
+                    notifs, _ = self._refresh_single_pattern_category(conn, cat_row, sources_config, current_time)
+                except Exception as e:
+                    # One category deleted meanwhile must not stop the others.
+                    conn.rollback()
+                    logger.error(f"Error refreshing category {cat_row['id']}: {e}")
+                    continue
                 notifications_to_send.extend(notifs)
-
-            conn.commit()
         except Exception as e:
             logger.error(f"Error in pattern category refresh: {e}", exc_info=True)
         finally:

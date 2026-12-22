@@ -800,9 +800,9 @@ def test_browse_groups_are_cached_until_invalidated(client, data_dir):
     try:
         conn.execute(
             "INSERT INTO streams "
-            "(source_id, content_type, stream_id, name, category_id, added, data) "
-            "VALUES (?,?,?,?,?,?,?)",
-            ("src1", "live", "3", "Extra", "10", 0, json.dumps({"stream_id": "3", "name": "Extra"})),
+            "(source_id, content_type, stream_id, name, category_id, added, group_name, data) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("src1", "live", "3", "Extra", "10", 0, "News", json.dumps({"stream_id": "3", "name": "Extra"})),
         )
         conn.commit()
     finally:
@@ -836,9 +836,9 @@ def test_browse_streams_db_uses_cache_only_for_baseline_scope(client, data_dir):
     try:
         conn.execute(
             "INSERT INTO streams "
-            "(source_id, content_type, stream_id, name, category_id, added, data) "
-            "VALUES (?,?,?,?,?,?,?)",
-            ("src1", "live", "3", "Extra", "10", now, json.dumps({"stream_id": "3", "name": "Extra"})),
+            "(source_id, content_type, stream_id, name, category_id, added, group_name, data) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("src1", "live", "3", "Extra", "10", now, "News", json.dumps({"stream_id": "3", "name": "Extra"})),
         )
         conn.commit()
     finally:
@@ -1371,4 +1371,4 @@ def test_browse_responses_are_gzipped():
         getattr(mw, "cls", mw).__name__ if not isinstance(mw, type) else mw.__name__
         for mw in prod_app.user_middleware
     ]
-    assert "GZipMiddleware" in middleware_names
+    assert "TextGZipMiddleware" in middleware_names

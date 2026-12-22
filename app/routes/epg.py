@@ -15,7 +15,7 @@ router = APIRouter(tags=["epg"])
 @router.get("/xmltv.php")
 @router.get("/merged/xmltv.php")
 async def get_merged_xmltv(epg: EpgService = Depends(get_epg_service)):
-    data = epg.get_epg_data()
+    data = await asyncio.to_thread(epg.get_epg_data)
     if data:
         return Response(content=data, media_type="application/xml", headers={"Content-Type": "application/xml; charset=utf-8"})
 
@@ -26,7 +26,7 @@ async def get_merged_xmltv(epg: EpgService = Depends(get_epg_service)):
         )
 
     await epg.refresh_epg_cache()
-    data = epg.get_epg_data()
+    data = await asyncio.to_thread(epg.get_epg_data)
     if data:
         return Response(content=data, media_type="application/xml", headers={"Content-Type": "application/xml; charset=utf-8"})
 

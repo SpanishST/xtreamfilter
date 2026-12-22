@@ -174,20 +174,28 @@ CREATE TABLE IF NOT EXISTS streams (
     PRIMARY KEY (source_id, content_type, stream_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_streams_source_ct
-    ON streams (source_id, content_type);
-CREATE INDEX IF NOT EXISTS idx_streams_source_ct_cat
-    ON streams (source_id, content_type, category_id);
-CREATE INDEX IF NOT EXISTS idx_streams_name_lower
-    ON streams (lower(name));
-CREATE INDEX IF NOT EXISTS idx_streams_ct
-    ON streams (content_type);
+-- Dropped: the primary key and the (content_type, ...) indexes below already
+-- cover what these did, and each one slowed every catalogue save.
+DROP INDEX IF EXISTS idx_streams_source_ct;
+DROP INDEX IF EXISTS idx_streams_source_ct_cat;
+DROP INDEX IF EXISTS idx_streams_name_lower;
+DROP INDEX IF EXISTS idx_streams_ct;
 CREATE INDEX IF NOT EXISTS idx_streams_ct_added
     ON streams (content_type, added);
 CREATE INDEX IF NOT EXISTS idx_streams_ct_name
     ON streams (content_type, lower(name));
 -- Created after column upgrades in init_db() because older databases gain
 -- group_name/rating through _apply_column_upgrades(), which runs post-schema.
+
+-- The provider's own order of a catalogue, and its "num" fields. Both move for
+-- thousands of titles whenever one is added, so they are kept out of streams:
+-- {"ids": [...], "nums": [...]}.
+CREATE TABLE IF NOT EXISTS stream_order (
+    source_id    TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    data         TEXT NOT NULL,
+    PRIMARY KEY (source_id, content_type)
+);
 
 CREATE TABLE IF NOT EXISTS source_categories (
     source_id     TEXT NOT NULL,
@@ -215,7 +223,8 @@ END;
 CREATE TRIGGER IF NOT EXISTS streams_ad AFTER DELETE ON streams BEGIN
     INSERT INTO streams_fts(streams_fts, rowid, name) VALUES('delete', old.rowid, old.name);
 END;
-CREATE TRIGGER IF NOT EXISTS streams_au AFTER UPDATE ON streams BEGIN
+DROP TRIGGER IF EXISTS streams_au;
+CREATE TRIGGER streams_au AFTER UPDATE OF name ON streams WHEN old.name IS NOT new.name BEGIN
     INSERT INTO streams_fts(streams_fts, rowid, name) VALUES('delete', old.rowid, old.name);
     INSERT INTO streams_fts(rowid, name) VALUES (new.rowid, new.name);
 END;
@@ -561,6 +570,11 @@ _BROWSE_DENORMALIZED_INDEXES: list[tuple[str, str]] = [
         "idx_streams_ct_rating",
         "CREATE INDEX IF NOT EXISTS idx_streams_ct_rating "
         "ON streams (content_type, rating, source_id, stream_id)",
+    ),
+    (
+        "idx_streams_tmdb",
+        "CREATE INDEX IF NOT EXISTS idx_streams_tmdb "
+        "ON streams (tmdb_id, content_type) WHERE tmdb_id IS NOT NULL",
     ),
 ]
 

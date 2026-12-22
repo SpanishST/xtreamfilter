@@ -170,6 +170,58 @@ class EpgService:
         return valid_epg_ids
 
     # ------------------------------------------------------------------
+    # Merge (runs in a thread: parsing takes seconds on a large guide)
+    # ------------------------------------------------------------------
+
+    def _merge_and_save(
+        self, sources: list[dict], results: list[bytes | None], last_refresh: str
+    ) -> tuple[dict[str, int], int]:
+        """Merge the guides of *sources* into the cache file. Returns totals and its size."""
+        merged_root = etree.Element("tv", attrib={"generator-info-name": "XtreamFilter Merged EPG"})
+        totals = dict.fromkeys(
+            ("channels_included", "channels_excluded", "programmes_included", "programmes_excluded"), 0
+        )
+        for source, epg_data in zip(sources, results, strict=True):
+            if epg_data is None:
+                continue
+            source_id = source.get("id", "unknown")
+            valid_epg_ids = self._get_filtered_epg_ids_for_source(source)
+            try:
+                root = etree.parse(io.BytesIO(epg_data), etree.XMLParser(recover=True)).getroot()
+                for tag, id_field, label in (("channel", "id", "channels"), ("programme", "channel", "programmes")):
+                    for element in root.findall(tag):
+                        original_id = element.get(id_field, "")
+                        if original_id:
+                            new_id = f"{source_id}_{original_id}".lower()
+                            if valid_epg_ids is not None and new_id not in valid_epg_ids:
+                                totals[f"{label}_excluded"] += 1
+                                continue
+                            element.set(id_field, new_id)
+                        merged_root.append(element)
+                        totals[f"{label}_included"] += 1
+            except Exception as e:
+                logger.error(f"Error parsing EPG from source '{source.get('name', source_id)}': {e}")
+        merged_data = etree.tostring(merged_root, encoding="UTF-8", xml_declaration=True, pretty_print=False)
+
+        # Written beside the current file, so that a reader never gets half a guide.
+        try:
+            os.makedirs(os.path.dirname(self.epg_cache_file), exist_ok=True)
+            temp_file = f"{self.epg_cache_file}.tmp"
+            with open(temp_file, "wb") as f:
+                f.write(merged_data)
+            os.replace(temp_file, self.epg_cache_file)
+        except OSError as write_err:
+            logger.error(f"Failed to write EPG cache to disk: {write_err}")
+
+        conn = db_connect(self.db_path)
+        try:
+            conn.execute("INSERT OR REPLACE INTO epg_meta (id, last_refresh) VALUES (1, ?)", (last_refresh,))
+            conn.commit()
+        finally:
+            conn.close()
+        return totals, len(merged_data)
+
+    # ------------------------------------------------------------------
     # Refresh
     # ------------------------------------------------------------------
 
@@ -189,90 +241,17 @@ class EpgService:
 
             logger.info(f"Starting EPG refresh from {len(enabled_sources)} source(s)")
 
-            source_epg_filters: dict[str, set | None] = {}
-            for source in enabled_sources:
-                sid = source.get("id", "unknown")
-                valid_ids = self._get_filtered_epg_ids_for_source(source)
-                source_epg_filters[sid] = valid_ids
-
-            tasks = [self._fetch_epg_from_source(s) for s in enabled_sources]
-            results = await asyncio.gather(*tasks)
-
-            merged_root = etree.Element("tv", attrib={"generator-info-name": "XtreamFilter Merged EPG"})
-            total_stats = {
-                "channels_included": 0,
-                "channels_excluded": 0,
-                "programmes_included": 0,
-                "programmes_excluded": 0,
-            }
-
-            for source, epg_data in zip(enabled_sources, results):
-                if epg_data is None:
-                    continue
-                source_id = source.get("id", "unknown")
-                valid_epg_ids = source_epg_filters.get(source_id)
-                try:
-                    parser = etree.XMLParser(recover=True)
-                    tree = etree.parse(io.BytesIO(epg_data), parser)
-                    root = tree.getroot()
-                    src_stats = {"channels": 0, "channels_excluded": 0, "programmes": 0, "programmes_excluded": 0}
-
-                    for channel in root.findall("channel"):
-                        original_id = channel.get("id", "")
-                        if original_id:
-                            new_id = f"{source_id}_{original_id}".lower()
-                            if valid_epg_ids is not None and new_id not in valid_epg_ids:
-                                src_stats["channels_excluded"] += 1
-                                continue
-                            channel.set("id", new_id)
-                        merged_root.append(channel)
-                        src_stats["channels"] += 1
-
-                    for programme in root.findall("programme"):
-                        original_channel = programme.get("channel", "")
-                        if original_channel:
-                            new_channel = f"{source_id}_{original_channel}".lower()
-                            if valid_epg_ids is not None and new_channel not in valid_epg_ids:
-                                src_stats["programmes_excluded"] += 1
-                                continue
-                            programme.set("channel", new_channel)
-                        merged_root.append(programme)
-                        src_stats["programmes"] += 1
-
-                    total_stats["channels_included"] += src_stats["channels"]
-                    total_stats["channels_excluded"] += src_stats["channels_excluded"]
-                    total_stats["programmes_included"] += src_stats["programmes"]
-                    total_stats["programmes_excluded"] += src_stats["programmes_excluded"]
-                except Exception as e:
-                    logger.error(f"Error parsing EPG from source '{source.get('name', source_id)}': {e}")
-            merged_data = etree.tostring(merged_root, encoding="UTF-8", xml_declaration=True, pretty_print=False)
-
-            # Save to disk — bytes are not kept in memory
-            try:
-                os.makedirs(os.path.dirname(self.epg_cache_file), exist_ok=True)
-                with open(self.epg_cache_file, "wb") as f:
-                    f.write(merged_data)
-            except Exception as write_err:
-                logger.error(f"Failed to write EPG cache to disk: {write_err}")
+            results = await asyncio.gather(*(self._fetch_epg_from_source(s) for s in enabled_sources))
+            last_refresh = datetime.now().isoformat()
+            total_stats, size = await asyncio.to_thread(self._merge_and_save, enabled_sources, results, last_refresh)
 
             async with self._epg_cache_lock:
                 self._epg_cache["data"] = True  # sentinel — bytes live on disk only
-                self._epg_cache["last_refresh"] = datetime.now().isoformat()
-
-            # Persist timestamp to SQLite
-            conn = db_connect(self.db_path)
-            try:
-                conn.execute(
-                    "INSERT OR REPLACE INTO epg_meta (id, last_refresh) VALUES (1, ?)",
-                    (self._epg_cache["last_refresh"],),
-                )
-                conn.commit()
-            finally:
-                conn.close()
+                self._epg_cache["last_refresh"] = last_refresh
 
             logger.info(
                 f"EPG refresh complete. Total: {total_stats['channels_included']} channels, "
-                f"{total_stats['programmes_included']} programmes. Size: {len(merged_data)} bytes"
+                f"{total_stats['programmes_included']} programmes. Size: {size} bytes"
             )
         except Exception as e:
             logger.error(f"EPG refresh failed: {e}")
@@ -293,6 +272,20 @@ class EpgService:
                 return f.read()
         except Exception:
             return None
+
+    def get_source_epg_data(self, source: dict) -> bytes | None:
+        """The part of the merged guide that belongs to one source. Slow: call it in a thread."""
+        if not os.path.exists(self.epg_cache_file):
+            return None
+        source_id = source.get("id")
+        prefix = f"{source_id}_".lower()
+        root = etree.parse(self.epg_cache_file, etree.XMLParser(recover=True)).getroot()
+        result = etree.Element("tv", attrib={"generator-info-name": f"XtreamFilter - {source.get('name', source_id)}"})
+        for tag, id_field in (("channel", "id"), ("programme", "channel")):
+            for element in root.findall(tag):
+                if element.get(id_field, "").startswith(prefix):
+                    result.append(element)
+        return etree.tostring(result, encoding="UTF-8", xml_declaration=True, pretty_print=False)
 
     def get_epg_status(self) -> dict:
         cache_size = 0

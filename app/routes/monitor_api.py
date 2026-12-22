@@ -196,15 +196,14 @@ async def add_monitored(
         "enabled": True,
         "known_episodes": [],
         "downloaded_episodes": [],
+        "baseline_pending": [],
         "created_at": datetime.now().isoformat(),
         "last_checked": None,
         "last_new_count": 0,
     }
 
-    # Build the 'already known' snapshot using the shared helper so add/edit
-    # behave identically. Empty when scope='all' (everything is new) or when
-    # upstream is unreachable at creation time — the next successful check
-    # will then treat those episodes as new (acceptable trade-off).
+    # What is out already is not new. A source that does not answer now is
+    # settled by the next check.
     if scope in ("new_only", "season"):
         try:
             entry["known_episodes"] = await monitor.build_known_episodes_snapshot(
@@ -237,13 +236,8 @@ async def update_monitored(monitor_id: str, request: Request, monitor: MonitorSe
     data = await request.json()
     for entry in monitor._monitored_series:
         if entry.get("id") == monitor_id:
-            # Snapshot the pre-edit values that affect the known-episodes set
-            # so we can detect whether a refresh is needed after applying changes.
-            prev_scope = entry.get("scope")
-            prev_season_filter = entry.get("season_filter")
-            prev_monitor_sources = json.dumps(entry.get("monitor_sources") or [], sort_keys=True)
-            prev_source_id = entry.get("source_id")
-            prev_custom_category_ids = json.dumps(entry.get("custom_category_ids") or [], sort_keys=True)
+            # What defines the known episodes, to see whether the edit changes it.
+            before = await monitor.rule_before_edit(entry)
 
             if "enabled" in data:
                 entry["enabled"] = bool(data["enabled"])
@@ -285,54 +279,7 @@ async def update_monitored(monitor_id: str, request: Request, monitor: MonitorSe
                 raw = data["custom_category_ids"]
                 entry["custom_category_ids"] = [str(c) for c in raw if c] if isinstance(raw, list) else []
 
-            # If anything that defines the 'already known' episode set changed,
-            # rebuild the snapshot via the shared helper so add/edit behave
-            # identically. Without this, adding a new source to monitor_sources
-            # (or switching scope/season_filter) leaves the old snapshot in place
-            # and the next check notifies about every episode on the new source.
-            new_scope = entry.get("scope")
-            new_season_filter = entry.get("season_filter")
-            new_monitor_sources = json.dumps(entry.get("monitor_sources") or [], sort_keys=True)
-            new_source_id = entry.get("source_id")
-            new_custom_category_ids = json.dumps(entry.get("custom_category_ids") or [], sort_keys=True)
-
-            snapshot_changed = (
-                prev_scope != new_scope
-                or prev_season_filter != new_season_filter
-                or prev_monitor_sources != new_monitor_sources
-                or prev_source_id != new_source_id
-                or prev_custom_category_ids != new_custom_category_ids
-            )
-
-            if snapshot_changed:
-                try:
-                    entry["known_episodes"] = await monitor.build_known_episodes_snapshot(
-                        entry, new_scope, new_season_filter,
-                    )
-                except Exception as e:
-                    logger.warning(
-                        f"Failed to rebuild known-episodes snapshot on edit for "
-                        f"'{entry.get('series_name', '?')}': {e}"
-                    )
-
-                # Prune downloaded_episodes entries whose (season, episode_num)
-                # no longer appears in the refreshed known-episodes set. This
-                # prevents stale keys from blocking re-detection of episodes
-                # that were renumbered upstream or moved between sources.
-                known_keys = {
-                    (str(k.get("season", "")), _safe_episode_num(k.get("episode_num")))
-                    for k in entry.get("known_episodes", [])
-                }
-                if known_keys:
-                    entry["downloaded_episodes"] = [
-                        d for d in entry.get("downloaded_episodes", [])
-                        if (str(d.get("season", "")), _safe_episode_num(d.get("episode_num"))) in known_keys
-                    ]
-                else:
-                    # scope='all' → known set is intentionally empty; never prune
-                    # download history in that case as we have no new reference.
-                    pass
-
+            await monitor.refresh_known_after_edit(entry, before)
             monitor.save_monitored()
 
             # Trigger backfill if requested (only makes sense when action involves download)
@@ -344,6 +291,8 @@ async def update_monitored(monitor_id: str, request: Request, monitor: MonitorSe
                     backfill=backfill,
                     backfill_season=str(data.get("backfill_season")) if data.get("backfill_season") else None,
                 )
+                if backfill_queued:
+                    monitor.save_monitored()
 
             return {"status": "ok", "entry": entry, "backfill_queued": backfill_queued}
     return JSONResponse(status_code=404, content={"error": "Monitored entry not found"})
@@ -352,6 +301,9 @@ async def update_monitored(monitor_id: str, request: Request, monitor: MonitorSe
 @router.delete("/api/monitor/{monitor_id}")
 async def delete_monitored(monitor_id: str, monitor: MonitorService = Depends(get_monitor_service)):
     original_len = len(monitor._monitored_series)
+    for entry in monitor._monitored_series:
+        if entry.get("id") == monitor_id:
+            entry["enabled"] = False  # a check under way must not go on with it
     monitor._monitored_series[:] = [m for m in monitor._monitored_series if m.get("id") != monitor_id]
     if len(monitor._monitored_series) == original_len:
         return JSONResponse(status_code=404, content={"error": "Monitored entry not found"})
@@ -372,31 +324,23 @@ async def rebuild_known_episodes(monitor_id: str, monitor: MonitorService = Depe
     for entry in monitor._monitored_series:
         if entry.get("id") != monitor_id:
             continue
+        rebuilt = dict(entry)
         try:
-            entry["known_episodes"] = await monitor.build_known_episodes_snapshot(
-                entry, entry.get("scope", "new_only"), entry.get("season_filter"),
+            known = await monitor.build_known_episodes_snapshot(
+                rebuilt, entry.get("scope", "new_only"), entry.get("season_filter"),
             )
+            problem = "a source did not answer" if rebuilt["baseline_pending"] else ""
         except Exception as e:
-            logger.warning(
-                f"Failed to rebuild known-episodes snapshot for "
-                f"'{entry.get('series_name', '?')}': {e}"
-            )
+            problem = str(e)
+        if problem:
+            logger.warning(f"Known episodes of '{entry.get('series_name', '?')}' not rebuilt: {problem}")
             return JSONResponse(
                 status_code=502,
-                content={"error": f"Failed to rebuild snapshot: {e}"},
+                content={"error": f"Failed to rebuild snapshot: {problem}"},
             )
-
-        # Prune downloaded_episodes entries that no longer match any known
-        # episode so stale keys don't block re-detection.
-        known_keys = {
-            (str(k.get("season", "")), _safe_episode_num(k.get("episode_num")))
-            for k in entry.get("known_episodes", [])
-        }
-        if known_keys:
-            entry["downloaded_episodes"] = [
-                d for d in entry.get("downloaded_episodes", [])
-                if (str(d.get("season", "")), _safe_episode_num(d.get("episode_num"))) in known_keys
-            ]
+        entry["known_episodes"], entry["baseline_pending"] = known, []
+        if known:
+            monitor.forget_stale_downloads(entry)
 
         monitor.save_monitored()
         return {
@@ -412,11 +356,7 @@ async def trigger_monitor_check(monitor: MonitorService = Depends(get_monitor_se
     if monitor._check_in_progress:
         return JSONResponse(status_code=409, content={"status": "skipped", "message": "Monitoring check already in progress"})
 
-    async def _run_both():
-        await monitor.check_monitored_series()
-        await monitor.check_monitored_movies()
-
-    asyncio.create_task(_run_both())
+    asyncio.create_task(monitor.check_all())
     return {"status": "ok", "message": "Monitoring check started"}
 
 
@@ -611,8 +551,26 @@ async def redownload_episodes(
 
 
 @router.get("/api/monitor/movies")
-async def list_monitored_movies(monitor: MonitorService = Depends(get_monitor_service)):
-    return {"movies": monitor._monitored_movies}
+async def list_monitored_movies(
+    monitor: MonitorService = Depends(get_monitor_service),
+    cart=Depends(get_cart_service),
+):
+    """``status`` turns to "downloaded" once a movie is in the cart.
+
+    ``download_status`` says what became of it there: a cart status, "removed",
+    or null when it was never queued from here.
+    """
+    in_cart = {item.get("id"): item.get("status") for item in cart.cart}
+    ids = [m["cart_item_id"] for m in monitor._monitored_movies if m.get("cart_item_id")]
+    finished = await asyncio.to_thread(cart.get_finished_item_ids, ids) if ids else set()
+
+    def state(movie: dict) -> str | None:
+        item_id = movie.get("cart_item_id")
+        if not item_id:
+            return None
+        return "completed" if item_id in finished else in_cart.get(item_id, "removed")
+
+    return {"movies": [{**movie, "download_status": state(movie)} for movie in monitor._monitored_movies]}
 
 
 @router.get("/api/monitor/movie-lookup")
@@ -640,11 +598,7 @@ async def movie_lookup(
         tmdb_id = q
         movie_name = ""
 
-    matches = monitor.find_movie_across_sources(
-        movie_name,
-        tmdb_id=tmdb_id,
-        limit=30,
-    )
+    matches = await monitor.search_movies(movie_name, tmdb_id=tmdb_id, limit=30)
 
     # Deduplicate by tmdb_id (prefer id-match) then by normalised name
     seen_tmdb: set[str] = set()
@@ -830,6 +784,8 @@ async def update_monitored_movie(
             entry["action"] = data["action"]
         if "status" in data and data["status"] in ("watching", "found", "downloaded"):
             entry["status"] = data["status"]
+            if data["status"] == "watching":
+                entry["cart_item_id"] = None
         if "canonical_name" in data:
             entry["canonical_name"] = (data["canonical_name"] or "").strip() or None
         if "movie_name" in data and data["movie_name"].strip():
@@ -866,6 +822,9 @@ async def delete_monitored_movie(
     monitor: MonitorService = Depends(get_monitor_service),
 ):
     original_len = len(monitor._monitored_movies)
+    for entry in monitor._monitored_movies:
+        if entry.get("id") == movie_id:
+            entry["enabled"] = False  # a check under way must not go on with it
     monitor._monitored_movies[:] = [m for m in monitor._monitored_movies if m.get("id") != movie_id]
     if len(monitor._monitored_movies) == original_len:
         return JSONResponse(status_code=404, content={"error": "Movie monitor entry not found"})

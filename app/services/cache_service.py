@@ -11,6 +11,7 @@ import sqlite3
 import threading
 import time
 from datetime import datetime, timezone
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -165,6 +166,9 @@ class CacheService:
         # resulting totals keyed by predicate hash under the same generation.
         self._rule_total_cache: dict[tuple, int] = {}
         self._denormalized_checked = False
+        #: Started after every successful refresh, whoever asked for it.
+        self.after_refresh: Callable[[], Awaitable[None]] | None = None
+        self.after_refresh_tasks: set[asyncio.Task] = set()
 
         self._stream_source_map: dict[str, dict[str, str]] = {
             "live": {},
@@ -2223,7 +2227,13 @@ class CacheService:
             logger.info("Refresh already running, skipping")
             return False
         async with self._refresh_lock:
-            return await self._refresh_cache_locked(on_cache_refreshed)
+            refreshed = await self._refresh_cache_locked(on_cache_refreshed)
+        if refreshed and self.after_refresh is not None:
+            # Not awaited: it may have to wait for downloads.
+            task = asyncio.create_task(self.after_refresh())
+            self.after_refresh_tasks.add(task)
+            task.add_done_callback(self.after_refresh_tasks.discard)
+        return refreshed
 
     async def _refresh_cache_locked(self, on_cache_refreshed=None) -> bool:
         """Refresh all cached data from all configured sources.

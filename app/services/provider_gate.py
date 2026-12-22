@@ -39,6 +39,8 @@ class ProviderGate:
         self._max_serve_wait = max_serve_wait
         self._fetch_count = 0
         self._fetch_waiters = 0
+        #: Tasks that hold a background fetch slot.
+        self._fetch_tasks: set[asyncio.Task | None] = set()
         self._transfer_active = False
         self._transfer_pending = False
         self._transfer_task: asyncio.Task | None = None
@@ -77,12 +79,14 @@ class ProviderGate:
         *on_wait* is called every *wait_interval* seconds with the elapsed wait
         time while the fetch is deferred (used for progress heartbeats).
         """
-        if self._holds_transfer():
+        task = asyncio.current_task()
+        if self._holds_transfer() or task in self._fetch_tasks:
+            # Nested in a claim of its own: a group of fetches holds one slot,
+            # so that it does not wait for a whole download between each.
             yield
             return
 
         self._fetch_waiters += 1
-        acquired = False
         try:
             loop = asyncio.get_running_loop()
             started = loop.time()
@@ -95,15 +99,15 @@ class ProviderGate:
                         last_tick = now
                         on_wait(now - started)
             self._fetch_count += 1
-            acquired = True
+            self._fetch_tasks.add(task)
         finally:
             self._fetch_waiters -= 1
 
         try:
             yield
         finally:
-            if acquired:
-                self._fetch_count -= 1
+            self._fetch_tasks.discard(task)
+            self._fetch_count -= 1
 
     # ------------------------------------------------------------------
     # Transfer claim

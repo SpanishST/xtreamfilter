@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import errno
 import hashlib
+import json
 import logging
 import os
 import re
@@ -998,6 +999,20 @@ class CartService:
                    WHERE content_type = 'series'"""
             ).fetchall()
             return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
+    def get_finished_item_ids(self, item_ids: list[str]) -> set[str]:
+        """Those of *item_ids* whose file reached its destination."""
+        conn = db_connect(self.db_path)
+        try:
+            return {
+                row[0]
+                for row in conn.execute(
+                    "SELECT cart_item_id FROM download_history WHERE cart_item_id IN (SELECT value FROM json_each(?))",
+                    (json.dumps(item_ids),),
+                )
+            }
         finally:
             conn.close()
 

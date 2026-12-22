@@ -5,15 +5,18 @@ import asyncio
 import json
 import logging
 import os
+import time
 import uuid
+from contextlib import aclosing
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from rapidfuzz import fuzz
+from rapidfuzz import fuzz, process
 
 from app.database import DB_NAME, db_connect
 from app.services.filter_service import normalize_name
 from app.services.provider_gate import maybe_background_fetch
+from app.services.title_match import title_year, titles_conflict
 from app.services.xtream_service import compact_episode_info
 
 if TYPE_CHECKING:
@@ -60,10 +63,30 @@ def _normalize_imdb_id(value) -> str | None:
     return None
 
 
+#: How often a check queues the same failed download again.
+MAX_MONITOR_RETRIES = 3
+#: Longest time a check keeps the next download waiting, one series aside.
+_CHECK_TURN_SECONDS = 60.0
+#: How long a movie search keeps the titles it read, for the next keystrokes.
+_KEEP_MOVIES_SECONDS = 60.0
+
+
+def _episode_key(episode: dict) -> tuple[str, int]:
+    return str(episode.get("season", "")), _safe_episode_num(episode.get("episode_num"))
+
+
+def _covers(scope: str | None, season_filter, key: tuple[str, int]) -> bool:
+    """Whether a monitoring rule is about this episode."""
+    return scope != "season" or not season_filter or key[0] == str(season_filter)
+
+
 class MonitorService:
     """Manages monitored series and checks for new episodes."""
 
     provider_gate: ProviderGate | None = None
+    _movie_check_in_progress: bool = False
+    _movie_rows: list[tuple] | None = None
+    _keep_movie_rows_until: float = 0.0
 
     def __init__(
         self,
@@ -112,7 +135,7 @@ class MonitorService:
                 "SELECT id, series_name, canonical_name, series_id, source_id, source_name, "
                 "source_category, cover, scope, season_filter, action, enabled, "
                 "created_at, last_checked, last_new_count, tmdb_id, imdb_id, "
-                "custom_category_ids "
+                "custom_category_ids, baseline_pending "
                 "FROM monitored_series ORDER BY created_at"
             ).fetchall()
 
@@ -181,6 +204,7 @@ class MonitorService:
                     "last_new_count": sr["last_new_count"],
                     "tmdb_id": sr["tmdb_id"],
                     "imdb_id": sr["imdb_id"],
+                    "baseline_pending": json.loads(sr["baseline_pending"] or "[]"),
                     "known_episodes": [
                         {"stream_id": k["stream_id"], "source_id": k["source_id"],
                          "season": k["season"], "episode_num": k["episode_num"]}
@@ -220,8 +244,8 @@ class MonitorService:
                        (id, series_name, canonical_name, series_id, source_id, source_name,
                         source_category, cover, scope, season_filter, action,
                         enabled, created_at, last_checked, last_new_count,
-                        tmdb_id, imdb_id, custom_category_ids)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        tmdb_id, imdb_id, custom_category_ids, baseline_pending)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         entry_id,
                         entry.get("series_name", ""),
@@ -241,6 +265,7 @@ class MonitorService:
                         entry.get("tmdb_id"),
                         entry.get("imdb_id"),
                         _ccids_json,
+                        json.dumps(entry.get("baseline_pending") or []),
                     ),
                 )
 
@@ -460,6 +485,9 @@ class MonitorService:
                 })
                 continue
 
+            if (target_tmdb_id and s_tmdb_id) or (target_imdb_id and s_imdb_id):
+                continue  # both are identified, and they differ
+
             if target_normalized and s_normalized:
                 score = fuzz.token_sort_ratio(target_normalized, s_normalized)
                 if score >= 90:
@@ -528,102 +556,207 @@ class MonitorService:
     # Check logic
     # ------------------------------------------------------------------
 
+    async def episode_sources(self, entry: dict) -> list[tuple[str, str]]:
+        """The (source id, series id) pairs a monitored series is looked for in.
+
+        Those the user chose, else the single source of older entries, else
+        every source that has the series. Custom categories narrow them down.
+        """
+        name = entry.get("canonical_name") or entry.get("series_name", "")
+        if entry.get("monitor_sources"):
+            pairs = [
+                (ms["source_id"], str(ms["series_ref"]))
+                for ms in entry["monitor_sources"]
+                if ms.get("source_id") and ms.get("series_ref")
+            ]
+        elif entry.get("source_id"):
+            pairs = [(entry["source_id"], str(entry.get("series_id", "")))]
+        else:
+            matches = await asyncio.to_thread(
+                self.find_series_across_sources,
+                name,
+                tmdb_id=entry.get("tmdb_id") or entry.get("tmdb"),
+                imdb_id=entry.get("imdb_id") or entry.get("imdb"),
+            )
+            pairs = [(m["source_id"], str(m["series_id"])) for m in matches]
+            if not pairs:
+                logger.warning(f"Series monitoring: '{name}' not found in any source")
+        categories = entry.get("custom_category_ids") or []
+        if categories and pairs:
+            items = await asyncio.to_thread(self._get_custom_category_items, categories, "series")
+            allowed = {(item["source_id"], str(item["stream_id"])) for item in items}
+            pairs = [pair for pair in pairs if pair in allowed]
+            if not pairs:
+                logger.info(f"Series monitoring: '{name}' — no sources in selected custom categories yet")
+        return list(dict.fromkeys(pairs))
+
+    async def _fetch_episodes(self, pair: tuple[str, str], background: bool = False) -> list[dict] | None:
+        """Episodes of one series on one source, or ``None`` when that failed.
+
+        In the *background* it waits for a gap between two downloads. What the
+        user asked for does not: a download can take an hour.
+        """
+        try:
+            async with maybe_background_fetch(self.provider_gate if background else None):
+                return await self.xtream_service.fetch_series_episodes(*pair)
+        except Exception as exc:
+            logger.warning(f"Series monitoring: no episodes from {pair[0]} for series {pair[1]}: {exc}")
+            return None
+
+    @staticmethod
+    def _add_known(known: list[dict], source_id: str, episodes: list[dict], skip: set[tuple]) -> None:
+        """Append to *known* the episodes that neither it nor *skip* has."""
+        present = {_episode_key(ep) for ep in known} | skip
+        for ep in episodes:
+            key = _episode_key(ep)
+            if key not in present:
+                present.add(key)
+                known.append({
+                    "stream_id": str(ep.get("stream_id", "")),
+                    "source_id": source_id,
+                    "season": key[0],
+                    "episode_num": key[1],
+                })
+
     async def build_known_episodes_snapshot(
         self,
         entry: dict,
         scope: str,
         season_filter: str | None,
     ) -> list[dict]:
-        """Build the 'already known' episode snapshot for a monitor entry.
+        """The episodes that are out already, and so are not new.
 
-        Resolves the (source_id, series_id) pairs to query — honouring
-        ``monitor_sources``, the legacy single ``source_id`` and the
-        fuzzy cross-source fallback — applies the custom-category filter,
-        then fetches episodes from each pair and de-duplicates them by
-        ``(season, episode_num)``. When ``scope == 'season'``, only episodes
-        matching ``season_filter`` are kept; when ``scope == 'all'`` the
-        snapshot is empty (every episode is considered new).
-
-        Used at monitor creation, on monitor edit and via the explicit
-        ``/api/monitor/{id}/rebuild-known`` endpoint so the snapshot is
-        always built with the same logic the check loop uses.
+        With the scope ``all`` there are none: every episode is wanted. Sources
+        that did not answer are noted in ``entry["baseline_pending"]``: the
+        next check takes what they have as known, rather than as new.
         """
+        entry["baseline_pending"] = []
         if scope == "all":
             return []
-
-        series_name = entry.get("canonical_name") or entry.get("series_name", "")
-        source_id = entry.get("source_id")
-        series_id = entry.get("series_id", "")
-        monitor_sources: list[dict] = entry.get("monitor_sources") or []
-
-        sources_to_try: list[dict] = []
-        if monitor_sources:
-            for ms in monitor_sources:
-                if ms.get("source_id") and ms.get("series_ref"):
-                    sources_to_try.append({
-                        "source_id": ms["source_id"],
-                        "series_id": ms["series_ref"],
-                    })
-        elif source_id:
-            sources_to_try = [{"source_id": source_id, "series_id": series_id}]
-        else:
-            matches = self.find_series_across_sources(
-                series_name,
-                tmdb_id=entry.get("tmdb_id") or entry.get("tmdb"),
-                imdb_id=entry.get("imdb_id") or entry.get("imdb"),
-            )
-            if matches:
-                sources_to_try = [
-                    {"source_id": m["source_id"], "series_id": m["series_id"]}
-                    for m in matches
-                ]
+        known: list[dict] = []
+        for pair in await self.episode_sources(entry):
+            episodes = await self._fetch_episodes(pair)
+            if episodes is None:
+                entry["baseline_pending"].append(list(pair))
             else:
-                logger.warning(
-                    f"Series monitoring: '{series_name}' not found in any source "
-                    "while building known-episodes snapshot"
-                )
-                return []
+                covered = [ep for ep in episodes if _covers(scope, season_filter, _episode_key(ep))]
+                self._add_known(known, pair[0], covered, set())
+            await asyncio.sleep(0.5)
+        return known
 
-        custom_category_ids: list[str] = entry.get("custom_category_ids") or []
-        if custom_category_ids and sources_to_try:
-            cat_series_items = self._get_custom_category_items(custom_category_ids, "series")
-            cat_series_set = {(item["source_id"], item["stream_id"]) for item in cat_series_items}
-            filtered = [
-                s for s in sources_to_try
-                if (s["source_id"], s["series_id"]) in cat_series_set
-            ]
-            if filtered:
-                sources_to_try = filtered
-            else:
-                logger.info(
-                    f"Series monitoring: '{series_name}' — no sources in selected "
-                    "custom categories yet while building known-episodes snapshot"
-                )
-                return []
+    async def rule_before_edit(self, entry: dict) -> dict:
+        """What :meth:`refresh_known_after_edit` needs to know about the old rule."""
+        return {
+            "scope": entry.get("scope"),
+            "season_filter": entry.get("season_filter"),
+            "pairs": await self.episode_sources(entry),
+        }
 
-        snapshot: list[dict] = []
-        seen_keys: set[tuple] = set()
+    async def refresh_known_after_edit(self, entry: dict, before: dict) -> None:
+        """Adapt the known episodes to an edited rule.
 
-        for src in sources_to_try:
-            src_source_id = src["source_id"]
-            src_series_id = str(src["series_id"])
-            episodes = await self.xtream_service.fetch_series_episodes(src_source_id, src_series_id)
-            for ep in episodes:
-                if scope == "season" and season_filter and str(ep.get("season")) != str(season_filter):
-                    continue
-                ep_key = (str(ep.get("season", "")), _safe_episode_num(ep.get("episode_num")))
-                if ep_key in seen_keys:
-                    continue
-                seen_keys.add(ep_key)
-                snapshot.append({
-                    "stream_id": str(ep.get("stream_id", "")),
-                    "source_id": src_source_id,
-                    "season": str(ep.get("season", "")),
-                    "episode_num": _safe_episode_num(ep.get("episode_num")),
-                })
+        What the new rule adds, a source or a season, counts as known. An
+        episode the old rule had yet to find stays new. When a source does not
+        answer, nothing is forgotten, and the next check settles it.
+        """
+        scope, season_filter = entry.get("scope"), entry.get("season_filter")
+        if scope == "all":
+            entry["known_episodes"], entry["baseline_pending"] = [], []
+            return
+        pairs = await self.episode_sources(entry)
+        same_rule = (scope, season_filter) == (before["scope"], before["season_filter"])
+        unsettled = {tuple(pair) for pair in entry.get("baseline_pending") or []}
+        settled = [pair for pair in pairs if pair in before["pairs"] and pair not in unsettled]
+        if same_rule and all(pair in before["pairs"] for pair in pairs):
+            entry["baseline_pending"] = [list(pair) for pair in pairs if pair in unsettled]
+            return
+        if not pairs:
+            return
+
+        fetched: dict[tuple[str, str], list[dict] | None] = {}
+        for pair in pairs:
+            fetched[pair] = await self._fetch_episodes(pair)
             await asyncio.sleep(0.5)
 
-        return snapshot
+        # Read after the requests: a check may have run in the meantime.
+        old_known = entry.get("known_episodes") or []
+        listed = old_known + (entry.get("downloaded_episodes") or [])
+        seen = {_episode_key(ep) for ep in listed}
+        for pair in settled:
+            if fetched[pair] == [] and any(ep.get("source_id") == pair[0] for ep in listed):
+                fetched[pair] = None  # it had episodes: this is no real answer
+
+        waiting: set[tuple] = set()
+        if before["scope"] != "all":
+            for pair in settled:
+                keys = {_episode_key(ep) for ep in fetched[pair] or []}
+                waiting |= {key for key in keys if _covers(before["scope"], before["season_filter"], key)} - seen
+        unsure = any(fetched[pair] is None for pair in settled)
+
+        known: list[dict] = []
+        pending: list[list[str]] = []
+        for pair in pairs:
+            if fetched[pair] is None or (unsure and pair not in settled):
+                if pair not in settled or not same_rule:
+                    pending.append(list(pair))
+                continue
+            covered = [ep for ep in fetched[pair] if _covers(scope, season_filter, _episode_key(ep))]
+            self._add_known(known, pair[0], covered, waiting)
+        if unsure or pending:
+            known, added = list(old_known), known
+            present = {_episode_key(ep) for ep in known}
+            known += [ep for ep in added if _episode_key(ep) not in present]
+        entry["known_episodes"], entry["baseline_pending"] = known, pending
+        if known and not unsure and not pending:
+            self.forget_stale_downloads(entry)
+
+    @staticmethod
+    def forget_stale_downloads(entry: dict) -> None:
+        """Drop downloaded episodes that the provider has since renumbered or removed.
+
+        Their old numbers would hide the new episodes that take them.
+        """
+        known = {_episode_key(ep) for ep in entry.get("known_episodes") or []}
+        entry["downloaded_episodes"] = [
+            ep for ep in entry.get("downloaded_episodes") or [] if _episode_key(ep) in known
+        ]
+
+    async def check_all(self) -> None:
+        """Look for new episodes and awaited movies. Started after every catalogue refresh."""
+        results = await asyncio.gather(
+            self.check_monitored_series(), self.check_monitored_movies(), return_exceptions=True
+        )
+        for what, result in zip(("Series", "Movie"), results, strict=True):
+            if isinstance(result, Exception):
+                logger.error(f"{what} monitoring failed: {result}")
+
+    def _retry_failed(self, items: list[dict], wanted) -> int:
+        """Queue again the failed downloads that monitoring asked for, a few times each."""
+        retried = 0
+        for item in items:
+            tries = item.get("monitor_retries", 0)
+            if item.get("status") == "failed" and tries < MAX_MONITOR_RETRIES and wanted(item):
+                self.cart_service.requeue_item(item)
+                item["monitor_retries"] = tries + 1
+                retried += 1
+                logger.info(f"Monitoring: trying '{item.get('name')}' again ({tries + 1}/{MAX_MONITOR_RETRIES})")
+        if retried:
+            self.cart_service.save_cart()
+        return retried
+
+    def _cart_episodes(self, entry: dict, pairs: list[tuple], statuses: tuple[str, ...]) -> dict[tuple, dict]:
+        """Episodes of a monitored series that are in the cart, whichever source they come from."""
+        names = {(entry.get(field) or "").casefold() for field in ("canonical_name", "series_name")} - {""}
+        return {
+            _episode_key(item): item
+            for item in self.cart_service.cart
+            if item.get("status") in statuses
+            and item.get("content_type", "series") == "series"
+            and (
+                (item.get("source_id"), str(item.get("series_id") or "")) in pairs
+                or (item.get("series_name") or "").casefold() in names
+            )
+        }
 
     async def check_monitored_series(self) -> None:
         """Check all enabled monitored series for new episodes (called after cache refresh)."""
@@ -641,25 +774,38 @@ class MonitorService:
         self._check_in_progress = True
         logger.info(f"Series monitoring: checking {len(enabled)} monitored series...")
         all_notifications: list[tuple] = []
-        any_queued = False
+        asked_for = {
+            (ep.get("source_id"), str(ep.get("stream_id")))
+            for entry in enabled
+            if entry.get("action", "both") in ("download", "both")
+            for ep in entry.get("downloaded_episodes") or []
+        }
+        any_queued = self._retry_failed(
+            self.cart_service.cart,
+            lambda item: item.get("content_type") == "series"
+            and (item.get("source_id"), str(item.get("stream_id"))) in asked_for,
+        ) > 0
 
         try:
-            for entry in enabled:
-                try:
-                    new_eps = await self._check_single_monitored(entry)
-                    if new_eps:
-                        action = entry.get("action", "both")
-                        all_notifications.append((
-                            entry.get("series_name", "Unknown"),
-                            new_eps,
-                            entry.get("cover", ""),
-                            action,
-                        ))
-                        if action in ("download", "both"):
-                            any_queued = True
-                except Exception as e:
-                    logger.error(f"Error checking monitored series '{entry.get('series_name', '?')}': {e}")
-                await asyncio.sleep(1)
+            async with aclosing(self._in_turns(enabled)) as turns:
+                async for entry in turns:
+                    if not entry.get("enabled", True):
+                        continue  # turned off or deleted since the check began
+                    try:
+                        new_eps = await self._check_single_monitored(entry)
+                        if new_eps:
+                            action = entry.get("action", "both")
+                            all_notifications.append((
+                                entry.get("series_name", "Unknown"),
+                                new_eps,
+                                entry.get("cover", ""),
+                                action,
+                            ))
+                            if action in ("download", "both"):
+                                any_queued = True
+                    except Exception as e:
+                        logger.error(f"Error checking monitored series '{entry.get('series_name', '?')}': {e}")
+                    await asyncio.sleep(1)
 
             self.save_monitored()
 
@@ -735,108 +881,80 @@ class MonitorService:
         finally:
             self._check_in_progress = False
 
+    async def _in_turns(self, entries: list[dict]):
+        """Yield *entries*, many of them between two downloads instead of one."""
+        left = list(entries)
+        while left:
+            async with maybe_background_fetch(self.provider_gate):
+                turn_ends = time.monotonic() + _CHECK_TURN_SECONDS
+                while left and time.monotonic() < turn_ends:
+                    yield left.pop(0)
+
     async def _check_single_monitored(self, entry: dict) -> list[dict]:
         """Check one monitored series entry. Returns new episode dicts."""
         series_name = entry.get("canonical_name") or entry.get("series_name", "")
-        source_id = entry.get("source_id")
-        series_id = entry.get("series_id", "")
         scope = entry.get("scope", "new_only")
         season_filter = entry.get("season_filter")
-        monitor_sources: list[dict] = entry.get("monitor_sources") or []
-
-        # Build list of (source_id, series_id) pairs to fetch
-        sources_to_try: list[dict] = []
-        if monitor_sources:
-            # Explicit multi-source list set by the user
-            for ms in monitor_sources:
-                if ms.get("source_id") and ms.get("series_ref"):
-                    sources_to_try.append({
-                        "source_id": ms["source_id"],
-                        "series_id": ms["series_ref"],
-                    })
-        elif source_id:
-            # Legacy: single explicit source
-            sources_to_try = [{"source_id": source_id, "series_id": series_id}]
-        else:
-            # Fuzzy cross-source fallback (pre-multi-source behaviour)
-            matches = self.find_series_across_sources(
-                series_name,
-                tmdb_id=entry.get("tmdb_id") or entry.get("tmdb"),
-                imdb_id=entry.get("imdb_id") or entry.get("imdb"),
-            )
-            if matches:
-                sources_to_try = [{"source_id": m["source_id"], "series_id": m["series_id"]} for m in matches]
-            else:
-                logger.warning(f"Series monitoring: '{series_name}' not found in any source")
-                self._record_check(entry, 0)
-                return []
-
-        # If custom category channels are configured, restrict to only (source_id, series_id)
-        # pairs whose series item exists in one of those custom categories.
-        custom_category_ids: list[str] = entry.get("custom_category_ids") or []
-        if custom_category_ids and sources_to_try:
-            cat_series_items = self._get_custom_category_items(custom_category_ids, "series")
-            cat_series_set = {(item["source_id"], item["stream_id"]) for item in cat_series_items}
-            filtered = [
-                s for s in sources_to_try
-                if (s["source_id"], s["series_id"]) in cat_series_set
-            ]
-            if filtered:
-                sources_to_try = filtered
-            else:
-                logger.info(
-                    f"Series monitoring: '{series_name}' — no sources in selected custom categories yet"
-                )
-                self._record_check(entry, 0)
-                return []
-
-        # When multiple sources are configured, check ALL of them so we don't
-        # miss an episode that appears on one source before the others.
-        # We de-duplicate new episodes by (season, episode_num).
-        all_new_episodes: list[dict] = []
-        seen_ep_keys_global: set[tuple] = set()
-
-        known_keys = {
-            (str(k.get("season", "")), _safe_episode_num(k.get("episode_num")))
-            for k in entry.get("known_episodes", [])
-        }
-        downloaded_keys = {
-            (str(k.get("season", "")), _safe_episode_num(k.get("episode_num")))
-            for k in entry.get("downloaded_episodes", [])
-        }
-        already_seen = known_keys | downloaded_keys
         action = entry.get("action", "both")
         should_download = action in ("download", "both")
 
-        any_source_had_episodes = False
+        # Every source is checked, so an episode that appears on one of them
+        # first is not missed. Those without a baseline come last: what they
+        # have is known, unless another source just showed it to be new.
+        pairs = await self.episode_sources(entry)
+        pending = [tuple(pair) for pair in entry.get("baseline_pending") or []] if scope != "all" else []
+        pairs.sort(key=lambda pair: pair in pending)
+        unsure = False
 
-        for src in sources_to_try:
-            src_source_id = src["source_id"]
-            src_series_id = str(src["series_id"])
+        all_new_episodes: list[dict] = []
+        seen_ep_keys_global: set[tuple] = set()
 
-            async with maybe_background_fetch(self.provider_gate):
-                episodes = await self.xtream_service.fetch_series_episodes(src_source_id, src_series_id)
+        for src_source_id, src_series_id in pairs:
+            episodes = await self._fetch_episodes((src_source_id, src_series_id), background=True)
+            if not entry.get("enabled", True):
+                break  # turned off or deleted meanwhile
+            is_pending = (src_source_id, src_series_id) in pending
             if not episodes:
+                unsure = unsure or (episodes is None and not is_pending)
                 await asyncio.sleep(0.5)
                 continue
 
-            any_source_had_episodes = True
+            episodes = [ep for ep in episodes if _covers(scope, season_filter, _episode_key(ep))]
 
-            if scope == "season" and season_filter:
-                episodes = [ep for ep in episodes if str(ep.get("season")) == str(season_filter)]
+            # Read after the request: an edit may have changed them.
+            already_seen = {
+                _episode_key(ep)
+                for field in ("known_episodes", "downloaded_episodes")
+                for ep in entry.get(field) or []
+            }
+            if is_pending:
+                if not unsure:
+                    known = entry.setdefault("known_episodes", [])
+                    self._add_known(known, src_source_id, episodes, already_seen | seen_ep_keys_global)
+                    entry["baseline_pending"] = [
+                        pair for pair in entry["baseline_pending"] if tuple(pair) != (src_source_id, src_series_id)
+                    ]
+                await asyncio.sleep(0.5)
+                continue
 
+            in_cart = (
+                self._cart_episodes(entry, pairs, ("queued", "downloading", "completed")) if should_download else {}
+            )
             for ep in episodes:
-                ep_key = (str(ep.get("season", "")), _safe_episode_num(ep.get("episode_num")))
+                ep_key = _episode_key(ep)
                 if ep_key in already_seen or ep_key in seen_ep_keys_global:
                     continue
 
                 stream_id = str(ep.get("stream_id", ""))
-                if should_download and any(
-                    i.get("source_id") == src_source_id
-                    and i.get("stream_id") == stream_id
-                    and i.get("status") in ("queued", "downloading")
-                    for i in self.cart_service.cart
-                ):
+                if ep_key in in_cart:
+                    # Added by hand, maybe from another source.
+                    seen_ep_keys_global.add(ep_key)
+                    entry.setdefault("downloaded_episodes", []).append({
+                        "stream_id": str(in_cart[ep_key].get("stream_id", "")),
+                        "source_id": in_cart[ep_key].get("source_id"),
+                        "season": ep.get("season"),
+                        "episode_num": ep.get("episode_num", 0),
+                    })
                     continue
 
                 _sname = series_name or ep.get("series_name", "")
@@ -852,7 +970,7 @@ class MonitorService:
                     "series_name": _sname,
                     # Preserved so _enrich_item_name_from_metadata never overwrites it
                     "monitor_canonical": _sname if series_name else None,
-                    "series_id": src_series_id or series_id,
+                    "series_id": src_series_id,
                     "season": _season,
                     "episode_num": _ep_num,
                     "episode_title": ep.get("title", ""),
@@ -917,10 +1035,6 @@ class MonitorService:
                 })
 
             await asyncio.sleep(0.5)
-
-        if not any_source_had_episodes:
-            self._record_check(entry, 0)
-            return []
 
         new_episodes = all_new_episodes
 
@@ -995,7 +1109,8 @@ class MonitorService:
         elif source_id:
             sources_to_try = [{"source_id": source_id, "series_id": series_id}]
         else:
-            matches = self.find_series_across_sources(
+            matches = await asyncio.to_thread(
+                self.find_series_across_sources,
                 series_name,
                 tmdb_id=entry.get("tmdb_id") or entry.get("tmdb"),
                 imdb_id=entry.get("imdb_id") or entry.get("imdb"),
@@ -1017,7 +1132,7 @@ class MonitorService:
             used_source_id = src["source_id"]
             used_series_id = str(src["series_id"])
 
-            episodes = await self.xtream_service.fetch_series_episodes(used_source_id, used_series_id)
+            episodes = await self._fetch_episodes((used_source_id, used_series_id))
             if not episodes:
                 await asyncio.sleep(0.5)
                 continue
@@ -1029,21 +1144,15 @@ class MonitorService:
                     if str(ep.get("season")) == str(backfill_season)
                 ]
 
+            in_cart = self._cart_episodes(
+                entry, [(src["source_id"], str(src["series_id"])) for src in sources_to_try], ("queued", "downloading")
+            )
             for ep in episodes:
-                ep_key = (str(ep.get("season", "")), _safe_episode_num(ep.get("episode_num")))
-                if ep_key in seen_ep_keys:
+                ep_key = _episode_key(ep)
+                if ep_key in seen_ep_keys or ep_key in in_cart:
                     continue
 
                 stream_id = str(ep.get("stream_id", ""))
-
-                # Skip if already in cart (queued/downloading)
-                if any(
-                    i.get("source_id") == used_source_id
-                    and i.get("stream_id") == stream_id
-                    and i.get("status") in ("queued", "downloading")
-                    for i in self.cart_service.cart
-                ):
-                    continue
 
                 _sname_bf = series_name or ep.get("series_name", "")
                 cart_item = {
@@ -1129,23 +1238,11 @@ class MonitorService:
         if not entry:
             return None
 
-        source_id = entry.get("source_id")
-        series_id = entry.get("series_id", "")
-
-        if source_id:
-            episodes = await self.xtream_service.fetch_series_episodes(source_id, series_id)
-        else:
-            matches = self.find_series_across_sources(
-                entry.get("series_name", ""),
-                tmdb_id=entry.get("tmdb_id") or entry.get("tmdb"),
-                imdb_id=entry.get("imdb_id") or entry.get("imdb"),
-            )
-            episodes = []
-            for m in matches:
-                eps = await self.xtream_service.fetch_series_episodes(m["source_id"], m["series_id"])
-                if eps:
-                    episodes = eps
-                    break
+        episodes: list[dict] = []
+        for pair in await self.episode_sources(entry):
+            episodes = await self._fetch_episodes(pair) or []
+            if episodes:
+                break
 
         known_keys = {
             (str(k.get("season", "")), _safe_episode_num(k.get("episode_num")))
@@ -1191,7 +1288,7 @@ class MonitorService:
             movie_rows = conn.execute(
                 "SELECT id, movie_name, canonical_name, tmdb_id, cover, "
                 "action, enabled, status, created_at, last_checked, "
-                "custom_category_ids "
+                "custom_category_ids, cart_item_id "
                 "FROM monitored_movies ORDER BY created_at"
             ).fetchall()
 
@@ -1248,6 +1345,7 @@ class MonitorService:
                     "custom_category_ids": movie_cc_ids,
                     "created_at": mr["created_at"],
                     "last_checked": mr["last_checked"],
+                    "cart_item_id": mr["cart_item_id"],
                 })
 
             self._monitored_movies = result
@@ -1275,8 +1373,8 @@ class MonitorService:
                     """INSERT OR REPLACE INTO monitored_movies
                        (id, movie_name, canonical_name, tmdb_id, cover,
                         action, enabled, status, created_at, last_checked,
-                        custom_category_ids)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                        custom_category_ids, cart_item_id)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         entry_id,
                         entry.get("movie_name", ""),
@@ -1289,6 +1387,7 @@ class MonitorService:
                         entry.get("created_at"),
                         entry.get("last_checked"),
                         _mccids_json,
+                        entry.get("cart_item_id"),
                     ),
                 )
                 conn.execute(
@@ -1329,6 +1428,49 @@ class MonitorService:
     # Movie cross-source lookup
     # ------------------------------------------------------------------
 
+    def _read_movie_rows(self) -> list[tuple]:
+        """Every movie: source, id, name, normalized name, category, TMDB and IMDB ids."""
+        if self._movie_rows is not None and time.monotonic() < self._keep_movie_rows_until:
+            return self._movie_rows
+        conn = db_connect(self.db_path)
+        try:
+            # Rows without a group come from an older version: their columns are empty.
+            rows = [
+                (
+                    row[0], str(row[1]), row[2] or "", normalize_name(row[2] or ""), str(row[3] or ""),
+                    _normalize_tmdb_id(row[4]), _normalize_imdb_id(row[5]),
+                )
+                for row in conn.execute(
+                    "SELECT source_id, stream_id, name, category_id, "
+                    "CASE WHEN group_name IS NULL "
+                    "THEN COALESCE(NULLIF(json_extract(data, '$.tmdb_id'), ''), json_extract(data, '$.tmdb')) "
+                    "ELSE tmdb_id END, "
+                    "CASE WHEN instr(data, '\"imdb') THEN "
+                    "COALESCE(NULLIF(json_extract(data, '$.imdb_id'), ''), json_extract(data, '$.imdb')) END "
+                    "FROM streams WHERE content_type = 'vod'"
+                )
+            ]
+        finally:
+            conn.close()
+        self._movie_rows = rows if time.monotonic() < self._keep_movie_rows_until else None
+        return rows
+
+    def _keep_movie_rows(self, seconds: float) -> None:
+        self._keep_movie_rows_until = time.monotonic() + seconds
+
+    def _drop_movie_rows(self) -> None:
+        if time.monotonic() >= self._keep_movie_rows_until:
+            self._movie_rows = None
+
+    async def search_movies(self, movie_name: str, tmdb_id: str | None = None, limit: int = 0) -> list[dict]:
+        """Movies that look like what the user typed."""
+        if not self._movie_check_in_progress:
+            self._keep_movie_rows(_KEEP_MOVIES_SECONDS)
+            asyncio.get_running_loop().call_later(_KEEP_MOVIES_SECONDS + 1, self._drop_movie_rows)
+        return await asyncio.to_thread(
+            self.find_movie_across_sources, movie_name, tmdb_id=tmdb_id, limit=limit, strict=False
+        )
+
     def find_movie_across_sources(
         self,
         movie_name: str,
@@ -1337,8 +1479,9 @@ class MonitorService:
         source_ids: list[str] | None = None,
         category_filters: dict[str, list[str]] | None = None,
         limit: int = 0,
+        strict: bool = True,
     ) -> list[dict]:
-        """Find VOD movies across enabled sources.
+        """Find VOD movies across enabled sources. Reads the catalogue: call it in a thread.
 
         Args:
             movie_name: Title to fuzzy-match against (used when IDs are absent).
@@ -1348,110 +1491,93 @@ class MonitorService:
             category_filters: Optional per-source category_id list filter
                 ({source_id: [category_id, ...]}). Empty list or missing key = no filter.
             limit: If > 0, return at most this many results.
+            strict: Refuse a look-alike whose ids, year or number differ. Off
+                for a search, where the user makes the choice.
 
         Returns:
             List of match dicts sorted by score (id-match first, then fuzzy).
         """
         config = self._cfg.config
-        enabled_sources = {s["id"]: s for s in config.get("sources", []) if s.get("enabled", True)}
-        target_source_ids = [
-            sid for sid in (source_ids or list(enabled_sources.keys()))
-            if sid in enabled_sources
-        ]
-        if not target_source_ids:
-            return []
-
+        source_order = {s["id"]: i for i, s in enumerate(config.get("sources", [])) if s.get("enabled", True)}
+        targets = {sid for sid in (source_ids or source_order) if sid in source_order}
         target_tmdb_id = _normalize_tmdb_id(tmdb_id)
         target_imdb_id = _normalize_imdb_id(imdb_id)
         target_normalized = normalize_name(movie_name)
-        if not target_tmdb_id and not target_imdb_id and not target_normalized:
+        if not targets or not (target_tmdb_id or target_imdb_id or target_normalized):
             return []
 
+        allowed = {sid: {str(c) for c in cats} for sid, cats in (category_filters or {}).items() if cats}
+        rows = [
+            row
+            for row in self._read_movie_rows()
+            if row[0] in targets and (row[0] not in allowed or row[4] in allowed[row[0]])
+        ]
+
+        def same_id(row: tuple) -> bool:
+            return bool((target_tmdb_id and row[5] == target_tmdb_id) or (target_imdb_id and row[6] == target_imdb_id))
+
+        found = [(row, 100, "id") for row in rows if same_id(row)]
+        if target_normalized:
+            for _, score, index in process.extract(
+                target_normalized,
+                [row[3] for row in rows],
+                scorer=fuzz.token_sort_ratio,
+                processor=None,
+                score_cutoff=92 if strict else 85,
+                limit=None,
+            ):
+                row = rows[index]
+                if not row[3] or same_id(row):
+                    continue
+                if strict and (
+                    (target_tmdb_id and row[5]) or (target_imdb_id and row[6]) or titles_conflict(movie_name, row[2])
+                ):
+                    continue
+                found.append((row, score, "fuzzy"))
+
+        def rank(match: tuple) -> tuple:
+            row, score, matched_by = match
+            year = title_year(movie_name, row[2])
+            confirmed = year is not None and year == title_year(row[2], movie_name)
+            return matched_by != "id", -score, not confirmed, source_order[row[0]]
+
+        found.sort(key=rank)
+        if limit > 0:
+            found = found[:limit]
+        details = self._movie_details([row[:2] for row, _, _ in found])
+        return [
+            {
+                "source_id": row[0],
+                "stream_id": row[1],
+                "name": row[2],
+                "cover": next(
+                    (data[f] for f in ("stream_icon", "movie_image", "cover", "backdrop_path") if data.get(f)), ""
+                ),
+                "container_extension": data.get("container_extension") or "mkv",
+                "tmdb_id": row[5],
+                "category_id": row[4],
+                "score": score,
+                "matched_by": matched_by,
+            }
+            for row, score, matched_by in found
+            for data in (details.get(row[:2], {}),)
+        ]
+
+    def _movie_details(self, keys: list[tuple[str, str]]) -> dict[tuple[str, str], dict]:
+        """The provider's own data for a few movies."""
         conn = db_connect(self.db_path)
         try:
-            placeholders = ",".join("?" * len(target_source_ids))
-            # Extract only the needed fields via json_extract instead of
-            # loading the full data blob and json.loads-ing every row.
-            rows = conn.execute(
-                f"SELECT source_id, stream_id, name, category_id, "
-                f"json_extract(data, '$.tmdb_id') AS d_tmdb_id, "
-                f"json_extract(data, '$.tmdb') AS d_tmdb, "
-                f"json_extract(data, '$.imdb_id') AS d_imdb_id, "
-                f"json_extract(data, '$.imdb') AS d_imdb, "
-                f"json_extract(data, '$.stream_icon') AS d_stream_icon, "
-                f"json_extract(data, '$.movie_image') AS d_movie_image, "
-                f"json_extract(data, '$.cover') AS d_cover, "
-                f"json_extract(data, '$.backdrop_path') AS d_backdrop, "
-                f"json_extract(data, '$.container_extension') AS d_container_ext "
-                f"FROM streams WHERE content_type = 'vod' AND source_id IN ({placeholders})",
-                target_source_ids,
-            ).fetchall()
+            return {
+                (row[0], str(row[1])): json.loads(row[2] or "{}")
+                for row in conn.execute(
+                    "SELECT s.source_id, s.stream_id, s.data FROM json_each(?) k JOIN streams s "
+                    "ON s.source_id = json_extract(k.value, '$[0]') AND s.content_type = 'vod' "
+                    "AND s.stream_id = json_extract(k.value, '$[1]')",
+                    (json.dumps(keys),),
+                )
+            }
         finally:
             conn.close()
-
-        matches: list[dict] = []
-        for row in rows:
-            src_id = row["source_id"]
-
-            # Per-source category filter (list of allowed category IDs)
-            if category_filters:
-                allowed_cats = category_filters.get(src_id) or []
-                if allowed_cats and str(row["category_id"] or "") not in [str(c) for c in allowed_cats]:
-                    continue
-
-            s_tmdb_id = _normalize_tmdb_id(row["d_tmdb_id"] or row["d_tmdb"])
-            s_imdb_id = _normalize_imdb_id(row["d_imdb_id"] or row["d_imdb"])
-            s_name = row["name"] or ""
-            s_normalized = normalize_name(s_name)
-
-            matched_by_id = bool(
-                (target_tmdb_id and s_tmdb_id and s_tmdb_id == target_tmdb_id)
-                or (target_imdb_id and s_imdb_id and s_imdb_id == target_imdb_id)
-            )
-
-            cover = (
-                row["d_stream_icon"] or row["d_movie_image"]
-                or row["d_cover"] or row["d_backdrop"] or ""
-            )
-
-            if matched_by_id:
-                matches.append({
-                    "source_id": src_id,
-                    "stream_id": str(row["stream_id"]),
-                    "name": s_name,
-                    "cover": cover,
-                    "container_extension": row["d_container_ext"] or "mkv",
-                    "tmdb_id": s_tmdb_id,
-                    "category_id": row["category_id"],
-                    "score": 100,
-                    "matched_by": "id",
-                })
-                continue
-
-            if target_normalized and s_normalized:
-                score = fuzz.token_sort_ratio(target_normalized, s_normalized)
-                if score >= 85:
-                    matches.append({
-                        "source_id": src_id,
-                        "stream_id": str(row["stream_id"]),
-                        "name": s_name,
-                        "cover": cover,
-                        "container_extension": row["d_container_ext"] or "mkv",
-                        "tmdb_id": s_tmdb_id,
-                        "category_id": row["category_id"],
-                        "score": score,
-                        "matched_by": "fuzzy",
-                    })
-
-        source_order = {s["id"]: i for i, s in enumerate(config.get("sources", []))}
-        matches.sort(key=lambda m: (
-            0 if m.get("matched_by") == "id" else 1,
-            -m["score"],
-            source_order.get(m["source_id"], 999),
-        ))
-        if limit > 0:
-            matches = matches[:limit]
-        return matches
 
     # ------------------------------------------------------------------
     # Movie check logic
@@ -1459,18 +1585,41 @@ class MonitorService:
 
     async def check_monitored_movies(self) -> None:
         """Check all enabled watched movies for availability (called after cache refresh)."""
+        if self._movie_check_in_progress:
+            logger.info("Movie monitoring check already in progress, skipping")
+            return
+        self._movie_check_in_progress = True
+        # The catalogue is read once for all the movies of this check.
+        self._movie_rows = None
+        self._keep_movie_rows(float("inf"))
+        try:
+            await self._check_watched_movies()
+        finally:
+            self._movie_check_in_progress = False
+            self._keep_movie_rows(0)
+            self._drop_movie_rows()
+
+    async def _check_watched_movies(self) -> None:
+        asked_for = {
+            m["cart_item_id"]
+            for m in self._monitored_movies
+            if m.get("enabled", True) and m.get("cart_item_id") and m.get("action") in ("download", "both")
+        }
+        retried = self._retry_failed(self.cart_service.cart, lambda item: item.get("id") in asked_for)
         watching = [
             m for m in self._monitored_movies
             if m.get("enabled", True) and m.get("status") == "watching"
         ]
-        if not watching:
+        if not watching and not retried:
             return
 
         logger.info(f"Movie monitoring: checking {len(watching)} watched movie(s)...")
         all_notifications: list[tuple] = []
-        any_queued = False
+        any_queued = retried > 0
 
         for entry in watching:
+            if not entry.get("enabled", True):
+                continue  # turned off or deleted since the check began
             try:
                 found_item = await self._check_single_movie(entry)
                 if found_item:
@@ -1527,7 +1676,8 @@ class MonitorService:
                 if cats:
                     category_filters[ms["source_id"]] = cats
 
-        matches = self.find_movie_across_sources(
+        matches = await asyncio.to_thread(
+            self.find_movie_across_sources,
             movie_name,
             tmdb_id=tmdb_id,
             imdb_id=imdb_id,
@@ -1571,13 +1721,14 @@ class MonitorService:
         }
 
         if should_download:
-            already_in_cart = any(
-                i.get("source_id") == best["source_id"]
+            entry["cart_item_id"] = None
+            already_in_cart = next((
+                i for i in self.cart_service.cart
+                if i.get("source_id") == best["source_id"]
                 and i.get("stream_id") == best["stream_id"]
                 and i.get("status") in ("queued", "downloading", "completed")
-                for i in self.cart_service.cart
-            )
-            if not already_in_cart:
+            ), None)
+            if already_in_cart is None:
                 filepath = self.cart_service.build_download_filepath(cart_item)
                 if os.path.exists(filepath):
                     entry["status"] = "downloaded"
@@ -1585,6 +1736,7 @@ class MonitorService:
                     return cart_item
                 self.cart_service.cart.append(cart_item)
                 self.cart_service.save_cart()
+            entry["cart_item_id"] = (already_in_cart or cart_item).get("id")
             entry["status"] = "downloaded"
             logger.info(f"Movie monitoring: '{movie_name}' found and queued for download")
         else:

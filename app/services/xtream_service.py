@@ -217,11 +217,15 @@ class XtreamService:
             logger.error(f"Error fetching series info for {series_id}: {e}")
             return None
 
-    async def fetch_series_episodes(self, source_id: str, series_id: str) -> list:
-        """Fetch all episodes for a series from upstream."""
+    async def fetch_series_episodes(self, source_id: str, series_id: str) -> list | None:
+        """Fetch all episodes for a series from upstream.
+
+        Returns *None* when the provider gave no usable answer, which is not
+        the same as a series without episodes.
+        """
         source = self.config_service.get_source_by_id(source_id)
         if not source:
-            return []
+            return None
         host = source["host"].rstrip("/")
         params = {
             "username": source["username"],
@@ -233,8 +237,11 @@ class XtreamService:
             client = await self.http_client.get_client()
             response = await client.get(f"{host}/player_api.php", params=params, timeout=60.0)
             if response.status_code != 200:
-                return []
+                return None
             data = response.json()
+            if not isinstance(data, dict) or "episodes" not in data:
+                logger.warning(f"No episode list in the answer for series {series_id}")
+                return None
             episodes: list[dict] = []
             series_info = data.get("info")
             if not isinstance(series_info, dict):
@@ -265,4 +272,4 @@ class XtreamService:
             return episodes
         except Exception as e:
             logger.error(f"Error fetching series episodes: {e}")
-            return []
+            return None

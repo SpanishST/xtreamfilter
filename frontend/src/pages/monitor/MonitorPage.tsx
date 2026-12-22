@@ -47,6 +47,15 @@ const MOVIE_STATUS: Record<string, { label: string; color: string }> = {
   found: { label: "Found", color: "text-live" },
   downloaded: { label: "Downloaded", color: "text-success" },
 };
+/** A movie that was queued, but is not on disk yet or will not be. */
+const MOVIE_DOWNLOAD: Record<string, { label: string; color: string }> = {
+  queued: { label: "In your cart", color: "text-live" },
+  downloading: { label: "Downloading", color: "text-live" },
+  failed: { label: "Download failed", color: "text-destructive" },
+  move_failed: { label: "Not moved yet", color: "text-destructive" },
+  cancelled: { label: "Download cancelled", color: "text-muted-foreground" },
+  removed: { label: "Removed from the cart", color: "text-muted-foreground" },
+};
 
 function readSort(): Sort {
   const saved = localStorage.getItem(SORT_KEY);
@@ -191,7 +200,9 @@ function SeriesRow({
 function MovieRow({ movie, onEdit }: { movie: MonitoredMovie; onEdit: () => void }) {
   const update = useUpdateMovie();
   const name = shortName(movieName(movie));
-  const status = MOVIE_STATUS[movie.status] ?? MOVIE_STATUS.watching;
+  const status =
+    (movie.status === "downloaded" && MOVIE_DOWNLOAD[movie.download_status ?? ""]) ||
+    (MOVIE_STATUS[movie.status] ?? MOVIE_STATUS.watching);
   const sources = sourcesLine((movie.monitor_sources ?? []).map((source) => source.source_name || source.source_id));
   let detail = movie.last_checked ? "Not out yet" : "Not checked yet";
   if (movie.status !== "watching") detail = movie.last_checked ? formatDate(movie.last_checked) : "";
@@ -303,7 +314,8 @@ export default function MonitorPage() {
   const lastCheck = Math.max(0, ...checks);
   const fresh = series.reduce((sum, entry) => sum + newToday(entry), 0);
 
-  const active = [...series, ...movies].filter((item) => item.enabled);
+  // A movie that was found is not looked for any more.
+  const active = [...series, ...movies.filter((movie) => movie.status === "watching")].filter((item) => item.enabled);
   // The check runs on the server; it is over once every active entry has a new date.
   const waiting = before !== null && active.some((item) => before.get(item.id) === (item.last_checked ?? ""));
   useEffect(() => {

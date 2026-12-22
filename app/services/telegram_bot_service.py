@@ -1113,6 +1113,7 @@ class TelegramBotService:
         for entry in entries:
             if entry.get("id") == entry_id:
                 removed_name = entry.get("series_name") or entry.get("movie_name") or "Unknown"
+                entry["enabled"] = False  # a check under way must not go on with it
                 break
         entries[:] = [entry for entry in entries if entry.get("id") != entry_id]
         if len(entries) == original_len:

@@ -70,34 +70,21 @@ logger = logging.getLogger(__name__)
 async def background_refresh_loop(
     cache: CacheService,
     epg_svc: EpgService,
-    monitor: MonitorService,
     cat: CategoryService | None = None,
 ) -> None:
-    """Periodically refresh cache, EPG, and run series monitoring."""
+    """Periodically refresh cache and EPG. The cache starts the monitoring itself."""
     logger.info("Background refresh task started")
     await asyncio.sleep(10)
 
     while True:
         try:
-            cache_was_refreshed = False
             if not cache.is_cache_valid():
                 logger.info("Cache expired, triggering refresh…")
                 category_callback = cat.refresh_pattern_categories_async if cat else None
                 if cache.start_refresh(on_cache_refreshed=category_callback):
-                    cache_was_refreshed = await cache.wait_for_refresh()
+                    await cache.wait_for_refresh()
             else:
                 logger.info(f"Cache still valid. Last refresh: {cache._api_cache.get('last_refresh', 'Never')}")
-
-            if cache_was_refreshed:
-                async def _run_post_refresh_tasks():
-                    coros = [monitor.check_monitored_series(), monitor.check_monitored_movies()]
-                    results = await asyncio.gather(*coros, return_exceptions=True)
-                    names = ["series monitoring", "movie monitoring"]
-                    for i, res in enumerate(results):
-                        if isinstance(res, Exception):
-                            logger.error(f"{names[i]} error in background loop: {res}")
-
-                await _run_post_refresh_tasks()
 
             if not epg_svc.is_epg_cache_valid():
                 logger.info("EPG cache expired, triggering refresh…")
@@ -221,13 +208,14 @@ async def lifespan(app: FastAPI):
     cart.load_cart()
     cart.requeue_interrupted()
     cache.cart_service = cart  # bind so refresh can defer to active downloads
+    cache.after_refresh = monitor.check_all
     cart.monitor_service = monitor  # bind for canonical name lookup during downloads
 
     # --- load EPG cache BEFORE yield so is_epg_cache_valid() sees correct state ---
     epg_svc.load_epg_cache_from_disk()
 
     # --- background tasks (start before yield so they run during app lifetime) ---
-    bg_task = asyncio.create_task(background_refresh_loop(cache, epg_svc, monitor, cat))
+    bg_task = asyncio.create_task(background_refresh_loop(cache, epg_svc, cat))
     schedule_task = asyncio.create_task(download_schedule_loop(cart))
     webhook_task = asyncio.create_task(webhook_service.run())
 
@@ -247,6 +235,8 @@ async def lifespan(app: FastAPI):
     # --- shutdown ---
     await cache.cancel_refresh("Application shutdown")
     bg_task.cancel()
+    for task in cache.after_refresh_tasks:
+        task.cancel()
     schedule_task.cancel()
     await cart.shutdown()
     webhook_task.cancel()

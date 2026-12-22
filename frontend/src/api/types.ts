@@ -346,7 +346,10 @@ export interface MonitoredMovie {
   cover?: string;
   action: MonitorAction | string;
   enabled: boolean;
+  /** "downloaded" as soon as the movie is in the cart; see `download_status`. */
   status: "watching" | "found" | "downloaded" | string;
+  /** What became of it in the cart: a cart status, "removed", or null when it was never queued. */
+  download_status?: string | null;
   monitor_sources?: MonitoredMovieSource[];
   custom_category_ids?: string[];
   created_at?: string;

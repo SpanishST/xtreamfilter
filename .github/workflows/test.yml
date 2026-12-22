@@ -9,7 +9,40 @@ on:
       - main
 
 jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type-check and build
+        run: npm run build
+
+      - name: Upload SPA bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          include-hidden-files: true
+
   test:
+    needs: frontend
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -25,6 +58,12 @@ jobs:
 
       - name: Install dependencies
         run: uv sync --dev
+
+      - name: Download SPA bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
 
       - name: Install Playwright browsers
         run: uv run playwright install --with-deps chromium

@@ -1045,39 +1045,40 @@ def test_player_profiles(client):
 # UI pages serve HTML
 # -------------------------------------------------------------------
 
-def test_index_page(client):
-    r = client.get("/")
-    assert r.status_code == 200
+def _assert_spa_page(r):
+    """Assert a UI route serves the SPA shell (or the build hint on 503)."""
+    from app.routes import ui
+
     assert "text/html" in r.headers["content-type"]
-    assert "Jellyfin Refresh" in r.text
+    if ui.SPA_AVAILABLE:
+        # The SPA shell is served; page content renders client-side
+        # (covered by the e2e suite).
+        assert r.status_code == 200
+        assert '<div id="root"></div>' in r.text
+    else:
+        # No frontend build: a helpful 503 explains how to build it.
+        assert r.status_code == 503
+        assert "npm run build" in r.text
+
+
+def test_index_page(client):
+    _assert_spa_page(client.get("/"))
 
 
 def test_browse_page(client):
-    r = client.get("/browse")
-    assert r.status_code == 200
-    assert "download-history-badge" in r.text
-    assert "/api/download-history/item" in r.text
+    _assert_spa_page(client.get("/browse"))
 
 
 def test_cart_page(client):
-    r = client.get("/cart")
-    assert r.status_code == 200
-    assert "Jellyfin Refresh" not in r.text
-    assert "/api/cart/reorder" in r.text
-    assert "drag-handle" in r.text
+    _assert_spa_page(client.get("/cart"))
 
 
 def test_monitor_page(client):
-    r = client.get("/monitor")
-    assert r.status_code == 200
+    _assert_spa_page(client.get("/monitor"))
 
 
 def test_history_page(client):
-    r = client.get("/history")
-    assert r.status_code == 200
-    assert "Download History" in r.text
-    assert 'id="history-pagination"' in r.text
-    assert "goToHistoryPage" in r.text
+    _assert_spa_page(client.get("/history"))
 
 
 # -------------------------------------------------------------------

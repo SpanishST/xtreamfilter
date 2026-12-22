@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app.database import DB_NAME, init_db
 from app.migrate import run_migration_if_needed
@@ -345,6 +346,13 @@ app.include_router(xtream_merged.router)
 app.include_router(stream_proxy.router)
 # xtream_source has catch-all /{source_route}/… patterns — must be last
 app.include_router(xtream_source.router)
+
+# SPA static assets (built React frontend). Mounted after every router so it
+# can never shadow API or source-catch-all routes; no-op when frontend/dist
+# has not been built (UI routes then return a 503 build hint).
+_spa_assets = os.path.join(ui.FRONTEND_DIST, "assets")
+if os.path.isdir(_spa_assets):
+    app.mount("/assets", StaticFiles(directory=_spa_assets), name="spa-assets")
 
 
 # ---------------------------------------------------------------------------

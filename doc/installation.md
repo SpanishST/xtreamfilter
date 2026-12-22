@@ -88,17 +88,38 @@ If `chown` fails (for example on NFS with `root_squash` or a read-only bind moun
 
 ## Development and Tests
 
+The web UI is a React single-page app (Vite + TypeScript + shadcn/ui) that is
+built to `frontend/dist` and served directly by the FastAPI server, so the
+frontend must be built before running the app locally.
+
 Run locally without Docker:
 
 ```bash
-pip install fastapi uvicorn[standard] httpx jinja2 python-multipart lxml rapidfuzz packaging aiosqlite
-uvicorn app.main:app --host 0.0.0.0 --port 5000 --reload
+# Python dependencies (includes test tooling)
+uv sync
+
+# Build the React UI (required — the server serves frontend/dist)
+cd frontend && npm install && npm run build && cd ..
+
+uv run uvicorn app.main:app --host 0.0.0.0 --port 5000
 ```
 
 The application is then available at `http://localhost:5000`.
+
+For UI work with hot reload, start the Vite dev server next to the API; it
+proxies `/api`, `/playlist.m3u` and `/health` to port 5000:
+
+```bash
+cd frontend && npm run dev
+```
 
 Run the test suite:
 
 ```bash
 uv run pytest tests/ -v
 ```
+
+The browser-based end-to-end tests run against the built SPA: build the
+frontend first (see above), then install a Chromium with
+`uv run playwright install chromium`. Set `PLAYWRIGHT_EXECUTABLE_PATH` to use
+a specific browser binary instead of the Playwright-managed one.

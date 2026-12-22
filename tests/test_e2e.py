@@ -120,7 +120,6 @@ def test_cart_page_loads(page: Page, base_url: str):
     """Cart page renders."""
     page.goto(base_url + "/cart")
     expect(page.locator("body")).to_be_visible()
-    expect(page.locator("#queue-pause-btn")).to_be_attached()
 
 
 def test_monitor_page_loads(page: Page, base_url: str):
@@ -136,6 +135,82 @@ def test_health_json(page: Page, base_url: str):
     assert content is not None
     data = json.loads(content)
     assert data["status"] == "ok"
+
+
+# Pages migrated to the React SPA require a built frontend.
+_SPA_INDEX = Path(__file__).resolve().parent.parent / "frontend" / "dist" / "index.html"
+requires_spa = pytest.mark.skipif(
+    not _SPA_INDEX.exists(),
+    reason="frontend SPA not built; run 'npm --prefix frontend run build'",
+)
+
+
+@requires_spa
+def test_settings_spa_page_loads(page: Page, base_url: str):
+    """Settings (index) page is served by the React SPA."""
+    page.goto(base_url + "/")
+    expect(page.get_by_role("heading", name="Settings", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="Cache Status")).to_be_visible()
+    expect(page.get_by_role("heading", name="Sources")).to_be_visible()
+    expect(page.get_by_role("button", name="Add New Source")).to_be_visible()
+    expect(page.get_by_role("heading", name="Filter Rules")).to_be_visible()
+    expect(page.get_by_role("heading", name="Database Cleanup / Optimization")).to_be_visible()
+
+
+@requires_spa
+def test_logs_page_loads(page: Page, base_url: str):
+    """Logs page is served by the React SPA."""
+    page.goto(base_url + "/logs")
+    expect(page.get_by_role("heading", name="Activity Logs")).to_be_visible()
+    expect(page.get_by_role("tab", name="Cache Refresh")).to_be_attached()
+
+
+@requires_spa
+def test_history_page_loads(page: Page, base_url: str):
+    """History page is served by the React SPA."""
+    page.goto(base_url + "/history")
+    expect(page.get_by_role("heading", name="Download History")).to_be_visible()
+    expect(page.get_by_placeholder("Search downloaded titles...")).to_be_visible()
+
+
+@requires_spa
+def test_monitor_spa_page_loads(page: Page, base_url: str):
+    """Monitor page is served by the React SPA."""
+    page.goto(base_url + "/monitor")
+    expect(page.get_by_role("heading", name="Monitor", exact=True)).to_be_visible()
+    expect(page.get_by_role("tab", name="Series")).to_be_attached()
+    expect(page.get_by_role("tab", name="Movies")).to_be_attached()
+    expect(page.get_by_role("button", name="Check Now")).to_be_visible()
+
+
+@requires_spa
+def test_cart_spa_page_loads(page: Page, base_url: str):
+    """Cart page is served by the React SPA."""
+    page.goto(base_url + "/cart")
+    expect(page.get_by_role("heading", name="Download Cart", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Start Downloads")).to_be_attached()
+
+
+@requires_spa
+def test_browse_spa_page_loads(page: Page, base_url: str):
+    """Browse page is served by the React SPA."""
+    page.goto(base_url + "/browse")
+    expect(page.get_by_role("heading", name="Browse", exact=True)).to_be_visible()
+    expect(page.get_by_placeholder("Search films, series, channels... or tmdb:12345")).to_be_visible()
+    # No auto-search on load: the legacy empty-state hint is shown instead.
+    expect(page.get_by_text("Use the filters above and click")).to_be_visible()
+
+
+@requires_spa
+def test_spa_asset_served(page: Page, base_url: str):
+    """The SPA shell references hashed assets that the server actually serves."""
+    page.goto(base_url + "/logs")
+    css_link = page.locator("link[rel='stylesheet']").first
+    href = css_link.get_attribute("href")
+    assert href and href.startswith("/assets/")
+    response = page.request.get(base_url + href)
+    assert response.ok
+    assert "text/css" in (response.headers.get("content-type") or "")
 
 
 def test_api_version(page: Page, base_url: str):
@@ -204,3 +279,27 @@ def test_playlist_endpoint(page: Page, base_url: str):
     response = page.request.get(base_url + "/playlist.m3u")
     assert response.ok
     assert "#EXTM3U" in response.text()
+
+
+def test_setup_api_roundtrip(page: Page, base_url: str):
+    """GET/PUT /api/setup replaces the legacy /save form endpoint."""
+    page.goto(base_url + "/")
+    result = page.evaluate("""async () => {
+        const put = await fetch('/api/setup', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                host: 'http://setup.example',
+                username: 'setupuser',
+                password: 'setuppass',
+                content_types: { live: true, vod: false, series: true }
+            })
+        });
+        const putBody = await put.json();
+        const get = await fetch('/api/setup');
+        return { putBody, getBody: await get.json() };
+    }""")
+    assert result["putBody"]["status"] == "ok"
+    assert result["getBody"]["host"] == "http://setup.example"
+    assert result["getBody"]["username"] == "setupuser"
+    assert result["getBody"]["content_types"]["vod"] is False

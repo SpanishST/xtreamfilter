@@ -15,6 +15,7 @@ from app.dependencies import (
     get_notification_service,
     get_webhook_service,
 )
+from app.models.config import SetupPayload
 from app.models.xtream import PLAYER_PROFILES
 from app.services.config_service import ConfigService, resolve_download_destination
 from app.services.http_client import HttpClientService
@@ -107,6 +108,47 @@ async def update_options(request: Request, cfg: ConfigService = Depends(get_conf
         cfg.config["options"][key] = value
     cfg.save()
     return {"status": "ok", "options": _public_options(cfg.config["options"])}
+
+
+# ---- Setup (first-run wizard / Settings page) ----
+
+@router.get("/api/setup")
+async def get_setup(cfg: ConfigService = Depends(get_config_service)):
+    """Return the legacy single-source Xtream credentials + content types."""
+    xtream = cfg.config.get("xtream") or {}
+    content_types = cfg.config.get("content_types") or {}
+    return {
+        "host": xtream.get("host", ""),
+        "username": xtream.get("username", ""),
+        "password": xtream.get("password", ""),
+        "content_types": {
+            "live": bool(content_types.get("live", True)),
+            "vod": bool(content_types.get("vod", True)),
+            "series": bool(content_types.get("series", True)),
+        },
+    }
+
+
+@router.put("/api/setup")
+async def update_setup(payload: SetupPayload, cfg: ConfigService = Depends(get_config_service)):
+    """Save Xtream credentials + content types; invalidates the API cache.
+    """
+    config = cfg.config
+    xtream = config.get("xtream")
+    if not isinstance(xtream, dict):
+        xtream = {}
+        config["xtream"] = xtream
+    xtream["host"] = payload.host.strip()
+    xtream["username"] = payload.username.strip()
+    xtream["password"] = payload.password.strip()
+    config["content_types"] = payload.content_types.model_dump()
+    cfg.save()
+
+    cache_file = os.path.join(cfg.data_dir, "api_cache.json")
+    if os.path.exists(cache_file):
+        os.remove(cache_file)
+
+    return {"status": "ok"}
 
 
 # ---- Proxy streaming ----

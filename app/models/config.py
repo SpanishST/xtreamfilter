@@ -141,6 +141,16 @@ class ContentTypes(BaseModel):
     series: bool = True
 
 
+class SetupPayload(BaseModel):
+    """JSON body for GET/PUT /api/setup — first-run Xtream credentials and
+    enabled content types."""
+
+    host: str = ""
+    username: str = ""
+    password: str = ""
+    content_types: ContentTypes = Field(default_factory=ContentTypes)
+
+
 class AppConfig(BaseModel):
     """Root application configuration."""
     model_config = ConfigDict(extra="allow")

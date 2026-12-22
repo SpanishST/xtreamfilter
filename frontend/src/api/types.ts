@@ -1,0 +1,891 @@
+/**
+ * Domain types for the data shapes the UI consumes.
+ *
+ * The FastAPI backend returns plain dicts (no response models), so these
+ * interfaces mirror the actual JSON produced by the route modules in
+ * `app/routes/`. Keep them in sync when backend shapes change.
+ */
+
+// ---- System ----------------------------------------------------------------
+
+export interface AppVersion {
+  current: string;
+  latest: string | null;
+  update_available: boolean;
+  release_url: string;
+}
+
+export interface HealthResponse {
+  status: string;
+}
+
+// ---- Logs ------------------------------------------------------------------
+
+export type LogCategory = "cache" | "cart" | "monitor";
+export type LogLevel = "info" | "warning" | "error";
+
+export interface LogEntry {
+  id: number;
+  timestamp: string;
+  category: LogCategory | string;
+  level: LogLevel | string;
+  message: string;
+  /** Parsed JSON object (route decodes it) or the raw string if decoding failed. */
+  details?: unknown;
+}
+
+export interface LogCounts {
+  cache: number;
+  cart: number;
+  monitor: number;
+}
+
+// ---- Sources & filters -----------------------------------------------------
+
+export type ContentType = "live" | "vod" | "series";
+
+export interface SourceFilterCategory {
+  groups: GroupFilterRule[];
+  channels: GroupFilterRule[];
+}
+
+export interface SourceFilters {
+  live: SourceFilterCategory;
+  vod: SourceFilterCategory;
+  series: SourceFilterCategory;
+}
+
+export interface Source {
+  id: string;
+  name: string;
+  host: string;
+  username: string;
+  password?: string;
+  enabled: boolean;
+  prefix?: string;
+  route?: string;
+  max_connections?: number;
+  filters?: SourceFilters;
+}
+
+export interface SourcesResponse {
+  sources: Source[];
+}
+
+// ---- Cart ------------------------------------------------------------------
+
+export interface CartStatusCurrent {
+  name: string;
+  series_name?: string | null;
+  season?: number | null;
+  episode_num?: number | null;
+  progress: number;
+  bytes_downloaded: number;
+  total_bytes: number;
+  speed: number;
+  eta_speed: number;
+  paused: boolean;
+  pause_remaining: number;
+}
+
+export interface CartStatus {
+  is_running: boolean;
+  queued: number;
+  downloading: number;
+  completed: number;
+  failed: number;
+  total: number;
+  current: CartStatusCurrent | null;
+  queue_paused: boolean;
+  schedule_enabled: boolean;
+  in_download_window: boolean;
+}
+
+export type CartItemStatus =
+  | "queued"
+  | "downloading"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "move_failed"
+  | (string & {});
+
+export interface CartItem {
+  id: string;
+  stream_id: string;
+  source_id: string;
+  content_type: "vod" | "series" | (string & {});
+  name: string;
+  series_name?: string | null;
+  series_id?: string | null;
+  season?: number | null;
+  episode_num?: number | null;
+  episode_title?: string | null;
+  episode_info?: unknown;
+  icon?: string;
+  group?: string;
+  container_extension?: string;
+  added_at?: string;
+  status: CartItemStatus;
+  progress: number;
+  error?: string | null;
+  file_path?: string | null;
+  file_size?: number | null;
+  temp_path?: string | null;
+  monitor_canonical?: string | null;
+  expected_size?: number | null;
+  retried_once?: boolean;
+  destination?: string | null;
+}
+
+export interface CartResponse {
+  items: CartItem[];
+}
+
+// ---- Download options (cart settings) ---------------------------------------
+
+export interface DownloadPathResponse {
+  download_path: string;
+}
+
+export interface DownloadDestinations {
+  download_path?: string;
+  movie: string;
+  series: string;
+}
+
+export interface ThrottleSettings {
+  bandwidth_limit: number;
+  pause_interval: number;
+  pause_duration: number;
+  player_profile: string;
+  burst_reconnect: number;
+}
+
+export interface PlayerProfileInfo {
+  name: string;
+  user_agent: string;
+}
+
+export type PlayerProfiles = Record<string, PlayerProfileInfo>;
+
+export interface NotificationSettings {
+  telegram_configured: boolean;
+  notify_file: boolean;
+  notify_queue: boolean;
+  clear_on_queue_complete: boolean;
+}
+
+export interface DaySchedule {
+  enabled: boolean;
+  start: string;
+  end: string;
+}
+
+export interface DownloadSchedule {
+  enabled?: boolean;
+  monday?: DaySchedule;
+  tuesday?: DaySchedule;
+  wednesday?: DaySchedule;
+  thursday?: DaySchedule;
+  friday?: DaySchedule;
+  saturday?: DaySchedule;
+  sunday?: DaySchedule;
+}
+
+export interface DownloadFolder {
+  name: string;
+  path: string;
+  writable: boolean;
+}
+
+export interface FolderListing {
+  path: string;
+  folders: DownloadFolder[];
+  writable: boolean;
+}
+
+export interface PathTestResult {
+  writable: boolean;
+  message?: string;
+  error?: string;
+}
+
+// ---- Download history ------------------------------------------------------
+
+export interface HistoryItem {
+  id: number;
+  stream_id: string;
+  cart_item_id?: number | null;
+  content_type: "vod" | "series" | string;
+  name?: string;
+  series_name?: string;
+  series_id?: string;
+  season?: number;
+  episode_num?: number;
+  episode_title?: string;
+  icon?: string;
+  grp?: string;
+  container_extension?: string;
+  source_id: string;
+  source_name?: string;
+  file_size?: number;
+  file_path?: string;
+  completed_at?: string;
+}
+
+export interface DownloadHistoryResponse {
+  items: HistoryItem[];
+  total: number;
+  offset: number;
+  limit: number;
+  has_more: boolean;
+}
+
+// ---- Options ---------------------------------------------------------------
+
+/** `/api/options` returns the whole options dict (webhook secrets stripped). */
+export type AppOptions = Record<string, unknown>;
+
+// ---- Cache -----------------------------------------------------------------
+
+export interface CacheStatus {
+  [key: string]: unknown;
+}
+
+// ---- Monitor: series --------------------------------------------------------
+
+export type MonitorScope = "new_only" | "all" | "season";
+export type MonitorAction = "notify" | "download" | "both";
+
+/** One entry of a monitor's `monitor_sources` list. */
+export interface MonitorSourceRef {
+  source_id: string;
+  /** Upstream series id on that source. */
+  series_ref?: string | null;
+  source_name?: string | null;
+  /** Source category label (series monitors). */
+  category?: string | null;
+  /** Upstream series title on that source. */
+  series_name?: string | null;
+}
+
+export interface EpisodeKey {
+  season?: string | number | null;
+  episode_num?: string | number | null;
+}
+
+export interface MonitoredSeries {
+  id: string;
+  series_name: string;
+  canonical_name?: string | null;
+  scope?: MonitorScope | string;
+  season_filter?: string | number | null;
+  action?: MonitorAction | string;
+  enabled: boolean;
+  cover?: string;
+  tmdb_id?: string | null;
+  imdb_id?: string | null;
+  /** Legacy single-source fields, kept for entries created before multi-source support. */
+  source_id?: string | null;
+  source_name?: string | null;
+  source_category?: string | null;
+  series_id?: string;
+  monitor_sources?: MonitorSourceRef[];
+  custom_category_ids?: string[];
+  /** Whether existing episodes get queued on creation ("none" | "all" | "season"). */
+  backfill?: "none" | "all" | "season" | string;
+  known_episodes?: EpisodeKey[];
+  downloaded_episodes?: EpisodeKey[];
+  last_checked?: string | null;
+  last_new_count?: number;
+}
+
+export interface SeriesMonitorResponse {
+  series: MonitoredSeries[];
+}
+
+/** Payload accepted by PUT /api/monitor/{id}. */
+export interface UpdateSeriesPayload {
+  enabled?: boolean;
+  scope?: MonitorScope;
+  season_filter?: string | null;
+  action?: MonitorAction;
+  monitor_sources?: MonitorSourceRef[];
+  canonical_name?: string | null;
+  custom_category_ids?: string[];
+  /** "all" re-queues every known episode, "none" (default) does nothing. */
+  backfill?: "none" | "all";
+}
+
+// ---- Monitor: episode preview & re-download ---------------------------------
+
+export type EpisodeStatus = "new" | "known" | "downloaded";
+
+export interface PreviewEpisode {
+  season?: string | number | null;
+  episode_num?: string | number | null;
+  title?: string;
+  status?: EpisodeStatus | string;
+  stream_id?: string;
+  container_extension?: string;
+}
+
+export interface EpisodesPreviewResponse {
+  entry?: MonitoredSeries;
+  episodes: PreviewEpisode[];
+  known_count: number;
+  downloaded_count: number;
+  new_count: number;
+}
+
+export interface SeriesLookupResult {
+  source_id: string;
+  series_ref: string;
+  source_name: string;
+  name: string;
+  cover: string;
+  tmdb_id?: string | null;
+  imdb_id?: string | null;
+  score: number;
+  matched_by: string;
+}
+
+export interface RedownloadEpisode {
+  season: string;
+  episode_num: number;
+}
+
+export interface RedownloadResponse {
+  status: string;
+  queued: number;
+  skipped_in_cart: number;
+  source: string;
+}
+
+// ---- Monitor: movies ---------------------------------------------------------
+
+/** One entry of a movie monitor's `monitor_sources` list. */
+export interface MonitoredMovieSource {
+  source_id: string;
+  source_name?: string | null;
+  /** VOD category ids restricting the watch scope on that source. */
+  category_filter: string[];
+}
+
+export interface MonitoredMovie {
+  id: string;
+  movie_name: string;
+  canonical_name?: string | null;
+  tmdb_id?: string | null;
+  cover?: string;
+  action: MonitorAction | string;
+  enabled: boolean;
+  status: "watching" | "found" | "downloaded" | string;
+  monitor_sources?: MonitoredMovieSource[];
+  custom_category_ids?: string[];
+  created_at?: string;
+  last_checked?: string | null;
+}
+
+export interface MovieMonitorResponse {
+  movies: MonitoredMovie[];
+}
+
+/** Payload accepted by POST/PUT /api/monitor/movies[/{id}]. */
+export interface MovieMonitorPayload {
+  movie_name?: string;
+  tmdb_id?: string | null;
+  cover?: string;
+  canonical_name?: string | null;
+  action?: MonitorAction;
+  enabled?: boolean;
+  status?: "watching" | "found" | "downloaded";
+  monitor_sources?: MonitoredMovieSource[];
+  custom_category_ids?: string[];
+}
+
+export interface MovieLookupResult {
+  name: string;
+  tmdb_id?: string | null;
+  cover?: string;
+  source_id: string;
+  stream_id?: string;
+  container_extension?: string;
+  matched_by?: string | null;
+}
+
+// ---- Monitor: category helpers -------------------------------------------------
+
+export interface CustomCategory {
+  id: string;
+  name: string;
+  icon: string;
+  content_types: string[];
+}
+
+export interface CustomCategoriesResponse {
+  categories: CustomCategory[];
+}
+
+export interface VodCategory {
+  category_id: string;
+  category_name: string;
+}
+
+/** Filter rule as stored on a source's `filters.<type>.groups`. */
+export interface GroupFilterRule {
+  type?: "include" | "exclude" | string;
+  match?: string;
+  value?: string;
+  case_sensitive?: boolean;
+}
+
+export interface VodSourceInfo {
+  id: string;
+  name: string;
+  vod_group_filters?: GroupFilterRule[];
+}
+
+export interface VodCategoriesResponse {
+  by_source: Record<string, VodCategory[]>;
+  sources: VodSourceInfo[];
+}
+
+// ---- Browse ------------------------------------------------------------------
+
+export interface BrowseItem {
+  id: string;
+  source_id: string;
+  source_name?: string;
+  content_type?: ContentType;
+  name: string;
+  icon?: string;
+  cover?: string;
+  group?: string;
+  rating?: number | null;
+  /** Unix seconds. */
+  added?: number | null;
+  container_extension?: string;
+  tmdb_id?: string | number | null;
+  /** Present on grouped results. */
+  count?: number;
+  items?: BrowseItem[];
+  /** VOD: already downloaded. */
+  downloaded?: boolean;
+  /** Series: number of downloaded episodes. */
+  downloaded_episode_count?: number;
+}
+
+export interface BrowseGroupFacet {
+  name: string;
+  count: number;
+}
+
+export interface BrowseResponse {
+  items: BrowseItem[];
+  grouped: boolean;
+  groups: BrowseGroupFacet[];
+  sources?: { id: string; name: string }[];
+  total: number;
+  page: number;
+  per_page: number;
+  total_pages: number;
+  content_type?: string;
+}
+
+export type CategoryPatternMatch =
+  | "contains"
+  | "not_contains"
+  | "starts_with"
+  | "ends_with"
+  | "exact"
+  | "regex";
+
+export interface CategoryPattern {
+  match: CategoryPatternMatch | string;
+  value: string;
+  case_sensitive?: boolean;
+}
+
+/** Manual-category membership entry (from the categories summary endpoint). */
+export interface CategoryItemRef {
+  id: string;
+  source_id: string;
+  content_type: ContentType;
+  added_at?: string;
+}
+
+/** Category as returned by GET /api/categories/summary. */
+export interface BrowseCategory {
+  id: string;
+  name: string;
+  icon: string;
+  mode: "manual" | "automatic";
+  content_types: ContentType[];
+  pattern_logic?: "and" | "or" | string;
+  use_source_filters?: boolean;
+  notify_telegram?: boolean;
+  recently_added_days?: number;
+  patterns?: CategoryPattern[];
+  /** Manual categories only. */
+  items?: CategoryItemRef[];
+  item_count?: number;
+}
+
+export interface CategoriesSummaryResponse {
+  categories: BrowseCategory[];
+}
+
+/** Payload accepted by POST/PUT /api/categories. */
+export interface CategoryPayload {
+  name: string;
+  icon: string;
+  mode: "manual" | "automatic";
+  content_types: ContentType[];
+  patterns: { match: string; value: string; case_sensitive: boolean }[];
+  pattern_logic: "and" | "or";
+  use_source_filters: boolean;
+  notify_telegram: boolean;
+  recently_added_days: number;
+}
+
+export interface CategoryResponse {
+  status: string;
+  category?: BrowseCategory;
+}
+
+/** Episode row from GET /api/cart/series-episodes/{source_id}/{series_id}. */
+export interface SeriesEpisode {
+  stream_id: string;
+  episode_num: number;
+  season?: number | string;
+  title?: string;
+  container_extension?: string;
+  series_name?: string;
+}
+
+export interface SeriesEpisodesResponse {
+  series_name: string;
+  seasons: Record<string, SeriesEpisode[]>;
+  total_episodes: number;
+}
+
+/** One entry of a POST /api/cart/batch selections array. */
+export interface BatchSelection {
+  content_type: "vod" | "series";
+  source_id: string;
+  stream_id: string;
+  series_id?: string;
+  name: string;
+  series_name?: string;
+  icon?: string;
+  group?: string;
+  container_extension?: string;
+  scope?:
+    | { mode: "all" }
+    | { mode: "seasons"; seasons: string[] }
+    | { mode: "episodes"; episode_ids: string[] };
+}
+
+export interface BatchCartResponse {
+  status: string;
+  added: number;
+  skipped?: { reason?: string; count?: number }[];
+  errors?: unknown[];
+  item_ids?: string[];
+}
+
+/** Single POST /api/cart response (vod / series add modes). */
+export interface CartAddResponse {
+  status: string;
+  added?: number;
+  item_id?: string;
+  error?: string;
+}
+
+/** Event row from GET /api/download-history/item. */
+export interface DownloadHistoryEvent {
+  source_id: string;
+  source_name?: string;
+  content_type: ContentType;
+  name?: string;
+  series_name?: string;
+  season?: number | null;
+  episode_num?: number | null;
+  episode_title?: string;
+  completed_at?: string;
+  file_size?: number;
+}
+
+export interface ItemDownloadHistoryResponse {
+  items: DownloadHistoryEvent[];
+}
+
+/** Map of source_id -> active (downloading) item count. */
+export type ActiveSourceDownloads = Record<string, number>;
+
+export interface AudioTrackInfo {
+  index: number;
+  language?: string;
+  title?: string;
+  channels?: number;
+  codec?: string;
+}
+
+/** Response of GET /api/player/info/{type}/{sourceIndex}/{itemId}. */
+export interface PlayerInfo {
+  stream_url: string;
+  remux_url: string | null;
+  format: string;
+  needs_remux: boolean;
+  content_type: ContentType;
+  epg_channel_id?: string | null;
+  duration?: number | null;
+  video_codec?: string | null;
+  audio_tracks?: AudioTrackInfo[];
+}
+
+/** Response of GET /api/monitor/series-meta/{sourceId}/{seriesId}. */
+export interface SeriesMeta {
+  name: string;
+  tmdb_id?: string | null;
+  imdb_id?: string | null;
+  plot?: string;
+}
+
+/** Payload accepted by POST /api/monitor (series monitoring from Browse). */
+export interface CreateSeriesMonitorPayload {
+  series_name: string;
+  canonical_name?: string | null;
+  series_id?: string | null;
+  source_id?: string | null;
+  source_name?: string | null;
+  source_category?: string | null;
+  monitor_sources: MonitorSourceRef[];
+  custom_category_ids?: string[];
+  cover?: string;
+  scope: MonitorScope | string;
+  season_filter?: string | number | null;
+  action: MonitorAction | string;
+  backfill?: "none" | "all" | "season";
+  backfill_season?: string | number | null;
+}
+
+export interface CreateSeriesMonitorResponse {
+  status: string;
+  backfill_queued?: number;
+  error?: string;
+}
+// ---- Settings page ---------------------------------------------------------
+
+/** One refresh step inside a per-source refresh result. */
+export interface RefreshStepResult {
+  key?: string;
+  label?: string;
+  status?: string;
+  count?: number;
+  duration_ms?: number | null;
+  preserved_existing?: boolean;
+  error?: { status_code?: number; message?: string; type?: string } | null;
+}
+
+/** One error entry on a per-source refresh result. */
+export interface RefreshErrorEntry {
+  key?: string;
+  label?: string;
+  status_code?: number;
+  message?: string;
+  type?: string;
+  preserved_existing?: boolean;
+}
+
+/** Per-source outcome of the last cache refresh. */
+export interface RefreshSourceResult {
+  source_id?: string;
+  source_name?: string;
+  status?: string;
+  last_refresh?: string | null;
+  counts?: Record<string, number>;
+  errors?: RefreshErrorEntry[];
+  steps?: RefreshStepResult[];
+}
+
+export interface RefreshSummary {
+  total_sources?: number;
+  total_steps?: number;
+  processed_steps?: number;
+  successful_sources?: number;
+  partial_sources?: number;
+  failed_sources?: number;
+  preserved_steps?: number;
+  live_streams?: number;
+  vod_streams?: number;
+  series?: number;
+}
+
+/** Payload of ``refresh_progress`` inside GET /api/cache/status. */
+export interface RefreshProgress {
+  in_progress?: boolean;
+  status?: string;
+  phase?: string;
+  percent?: number;
+  current_step?: string;
+  current_source?: number;
+  total_sources?: number;
+  started_at?: string | null;
+  finished_at?: string | null;
+  last_error?: string;
+  summary?: RefreshSummary;
+  source_results?: RefreshSourceResult[];
+}
+
+export interface CacheStatusCounts {
+  live_categories?: number;
+  vod_categories?: number;
+  series_categories?: number;
+  live_streams?: number;
+  vod_streams?: number;
+  series?: number;
+}
+
+export interface CacheStatusResponse {
+  last_refresh?: string | null;
+  next_refresh?: string | null;
+  cache_valid: boolean;
+  last_refresh_outcome?: string;
+  last_refresh_summary?: RefreshSummary;
+  refresh_in_progress: boolean;
+  refresh_progress?: RefreshProgress;
+  ttl_seconds: number;
+  sources_count: number;
+  counts: CacheStatusCounts;
+  sources: Record<string, { live_streams: number; vod_streams: number; series: number; last_refresh?: string | null }>;
+}
+
+/** Payload of GET /api/database/cleanup/status. */
+export interface MaintenanceStatus {
+  status: string;
+  phase: string;
+  percent: number;
+  indeterminate: boolean;
+  started_at?: string | null;
+  finished_at?: string | null;
+  database_size_current: number;
+  database_size_before: number;
+  database_size_after: number;
+  rows_removed: number;
+  categories_removed: number;
+  fts_documents_before: number;
+  fts_orphans_after: number;
+  last_error?: string;
+  details?: Record<string, unknown>;
+}
+
+/** Payload of GET /api/setup. */
+export interface SetupState {
+  host: string;
+  username: string;
+  password: string;
+  content_types: { live: boolean; vod: boolean; series: boolean };
+}
+
+/** Payload accepted by PUT /api/setup. */
+export interface SetupPayload {
+  host: string;
+  username: string;
+  password: string;
+  content_types: { live: boolean; vod: boolean; series: boolean };
+}
+
+/** GET /api/config/telegram (token never returned in the clear). */
+export interface TelegramConfig {
+  enabled?: boolean;
+  bot_token_masked?: string;
+  chat_id?: string;
+  interactive_enabled?: boolean;
+  allowed_chat_ids?: string[];
+  admin_chat_ids?: string[];
+}
+
+/** GET /api/config/telegram/bot/status. */
+export interface TelegramBotStatus {
+  interactive_enabled: boolean;
+  configured?: boolean;
+  running: boolean;
+  bot_username?: string | null;
+  allowed_chat_count: number;
+  admin_chat_count: number;
+  error?: string | null;
+}
+
+/** GET /api/config/jellyfin (API key never returned in the clear). */
+export interface JellyfinConfig {
+  enabled?: boolean;
+  base_url?: string;
+  api_key_masked?: string;
+  trigger_file?: boolean;
+  trigger_queue?: boolean;
+}
+
+/** One webhook endpoint as returned by GET /api/config/webhooks. */
+export interface WebhookEndpoint {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  events: string[];
+  secret_configured: boolean;
+}
+
+export interface WebhookDelivery {
+  event_name?: string;
+  status?: string;
+  attempts?: number;
+  created_at?: string;
+}
+
+/** GET /preview. */
+export interface PreviewResponse {
+  stats?: string;
+  sample_channels?: string[];
+  error?: string;
+}
+
+export interface SourceUserInfo {
+  username?: string;
+  status?: string;
+  exp_date?: string | number | null;
+  created_at?: string | number | null;
+  is_trial?: boolean | string | number;
+  active_cons?: number | string | null;
+  max_connections?: number | string | null;
+  allowed_output_formats?: string[];
+  message?: string;
+}
+
+export interface SourceServerInfo {
+  url?: string;
+  port?: string | number;
+  https_port?: string | number;
+  server_protocol?: string;
+  timezone?: string;
+  time_now?: string;
+  timestamp_now?: string | number;
+}
+
+/** GET /api/sources/{id}/info. */
+export interface SourceInfoResponse {
+  status?: string;
+  source_name?: string;
+  message?: string;
+  user_info?: SourceUserInfo;
+  server_info?: SourceServerInfo;
+}
+
+/** POST /api/sources/test response (200). */
+export interface SourceTestResponse {
+  status?: string;
+  message?: string;
+  user_info?: SourceUserInfo;
+}

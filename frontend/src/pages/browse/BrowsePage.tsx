@@ -77,13 +77,20 @@ export default function BrowsePage() {
 
   // A deleted category must not leave an empty list behind.
   const categoryLost = Boolean(filters.category && summary.data && !category);
-  const shownFilters = categoryLost ? { ...filters, category: "" } : filters;
+  // Nor must a source that was turned off or deleted.
+  const enabled = (sources.data?.sources ?? []).filter((source) => source.enabled);
+  const sourceLost = Boolean(filters.source && sources.data && !enabled.some(({ id }) => id === filters.source));
+  const shownFilters = {
+    ...filters,
+    ...(categoryLost && { category: "" }),
+    ...(sourceLost && { source: "", group: "" }),
+  };
   const types = category?.content_types ?? [filters.type];
   const oneType = types.length === 1 ? types[0] : null;
   const live = oneType === "live";
 
   const browse = useBrowse(toParams(shownFilters, settledSearch, page));
-  const groups = useBrowseGroups(oneType ?? filters.type, filters.source);
+  const groups = useBrowseGroups(oneType ?? filters.type, shownFilters.source);
   const titles = useMemo(
     () => (browse.data?.items ?? []).map((item) => toTitle(item, oneType ?? filters.type)),
     [browse.data, oneType, filters.type],
@@ -120,7 +127,6 @@ export default function BrowsePage() {
     setSelection(new Map());
   };
 
-  const enabled = (sources.data?.sources ?? []).filter((source) => source.enabled);
   const counts = status.query.data?.counts;
   const total = counts ? counts.live_streams + counts.vod_streams + counts.series : 0;
   const active = activeCount(shownFilters);
@@ -248,7 +254,7 @@ export default function BrowsePage() {
               <NativeSelect
                 aria-label="Source"
                 className="flex-[1_1_130px] wide:w-[168px] wide:flex-none"
-                value={filters.source}
+                value={shownFilters.source}
                 onChange={(event) => change({ source: event.target.value, group: "" })}
               >
                 <option value="">Every source</option>
@@ -262,12 +268,12 @@ export default function BrowsePage() {
                 <NativeSelect
                   aria-label="Group"
                   className="flex-[1_1_130px] wide:w-[168px] wide:flex-none"
-                  value={filters.group}
+                  value={shownFilters.group}
                   onChange={(event) => change({ group: event.target.value })}
                 >
                   <option value="">Every group</option>
-                  {filters.group && !groups.data?.groups.some((group) => group.name === filters.group) && (
-                    <option value={filters.group}>{filters.group}</option>
+                  {shownFilters.group && !groups.data?.groups.some((group) => group.name === shownFilters.group) && (
+                    <option value={shownFilters.group}>{shownFilters.group}</option>
                   )}
                   {groups.data?.groups.map((group) => (
                     <option key={group.name} value={group.name}>

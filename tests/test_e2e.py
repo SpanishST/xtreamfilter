@@ -335,6 +335,24 @@ def test_category_filled_by_rules(page: Page):
     _wait(lambda: "Reels" not in [c["name"] for c in _get(page, "/api/categories")["categories"]])
 
 
+@requires_spa
+def test_search_and_source_narrow_a_category(page: Page):
+    rule = {"match": "contains", "value": "a", "case_sensitive": False}
+    body = {"name": "With an a", "mode": "automatic", "content_types": ["vod"], "patterns": [rule]}
+    made = page.request.post("/api/categories", data=body).json()["category"]
+    page.goto("/browse")
+    page.get_by_role("button", name=re.compile("^With an a")).click()
+    count = page.get_by_text(re.compile(r"^\d+ movies?$"))
+    expect(count).to_have_text(re.compile(r"^\d{3} "))
+    page.get_by_label("Search the catalogue").fill("salt")
+    expect(count).to_have_text("1 movie")
+    page.get_by_label("Search the catalogue").fill("")
+    expect(count).to_have_text(re.compile(r"^\d{3} "))
+    page.get_by_label("Source", exact=True).select_option(label="Strong")
+    expect(count).to_have_text(re.compile(r"^\d{1,2} "))
+    page.request.delete(f"/api/categories/{made['id']}")
+
+
 # ---------------------------------------------------------------------------
 # Downloads
 # ---------------------------------------------------------------------------
@@ -432,6 +450,38 @@ def test_wait_for_a_movie(page: Page):
     expect(page.get_by_text("Not waiting for any movie")).to_be_visible()
 
 
+@requires_spa
+def test_editing_an_awaited_movie_keeps_a_source_that_is_off(page: Page):
+    chosen = [{"source_id": "off", "source_name": "Old account", "category_filter": ["7"]}]
+    body = {"movie_name": "The Long Tide", "action": "notify", "monitor_sources": chosen}
+    movie = page.request.post("/api/monitor/movies", data=body).json()["entry"]
+    page.goto("/monitor")
+    page.get_by_role("button", name="Movies", exact=True).click()
+    page.get_by_role("button", name="Edit The Long Tide").click()
+    panel = page.get_by_role("dialog")
+    expect(panel.get_by_text("Turned off or removed: not searched for now")).to_be_visible()
+    panel.get_by_label("File name (optional)").fill("Tide")
+    panel.get_by_role("button", name="Save changes").click()
+    expect(panel).to_be_hidden()
+    saved = _get(page, "/api/monitor/movies")["movies"][0]
+    assert saved["canonical_name"] == "Tide"
+    assert saved["monitor_sources"] == chosen
+    page.request.delete(f"/api/monitor/movies/{movie['id']}")
+
+
+@requires_spa
+def test_check_now_does_not_wait_for_a_movie_already_found(page: Page):
+    movie = page.request.post("/api/monitor/movies", data={"movie_name": "The Long Tide", "action": "notify"}).json()["entry"]
+    page.request.put(f"/api/monitor/movies/{movie['id']}", data={"status": "found"})
+    page.request.post("/api/monitor/movies", data={"movie_name": "The Second Tide", "action": "notify"})
+    page.goto("/monitor")
+    page.get_by_role("button", name="Check now").click()
+    expect(page.get_by_text(re.compile("Checked just now"))).to_be_visible(timeout=10_000)
+    expect(page.get_by_role("button", name="Check now")).to_be_enabled(timeout=10_000)
+    for entry in _get(page, "/api/monitor/movies")["movies"]:
+        page.request.delete(f"/api/monitor/movies/{entry['id']}")
+
+
 # ---------------------------------------------------------------------------
 # Filters, sources and settings
 # ---------------------------------------------------------------------------
@@ -453,6 +503,32 @@ def test_filter_rules_are_previewed_then_saved(page: Page):
     page.get_by_role("button", name=re.compile("^Remove rule.*DOLBY")).click()
     page.get_by_role("button", name="Save changes").click()
     expect(page.get_by_text("Unsaved changes")).to_have_count(0)
+
+
+@requires_spa
+def test_a_rule_changed_while_saving_is_not_lost(page: Page):
+    held = []
+    page.goto("/filters?source=smarters&type=vod")
+    switches = page.get_by_role("region", name="Groups").get_by_role("switch")
+    switches.nth(1).wait_for()
+    # Only the first save is held back.
+    page.route("**/api/sources/smarters/filters", lambda route: route.continue_() if held else held.append(route))
+    switches.nth(0).click()
+    page.get_by_role("button", name="Save changes").click()
+    expect(page.get_by_role("button", name="Saving")).to_be_visible()
+    switches.nth(1).click()
+    chosen = switches.nth(1).get_attribute("aria-checked")
+    held[0].continue_()
+    save = page.get_by_role("button", name="Save changes")
+    expect(save).to_be_enabled()
+    expect(page.get_by_text("Unsaved changes")).to_be_visible()
+    expect(switches.nth(1)).to_have_attribute("aria-checked", chosen)
+    save.click()
+    expect(page.get_by_text("Unsaved changes")).to_have_count(0)
+    page.reload()
+    expect(switches.nth(1)).to_have_attribute("aria-checked", chosen)
+    empty = {kind: {"groups": [], "channels": []} for kind in ("live", "vod", "series")}
+    page.request.post("/api/sources/smarters/filters", data=empty)
 
 
 @requires_spa
@@ -483,6 +559,66 @@ def test_settings_are_kept(page: Page):
     expect(page.get_by_text("7 days a week")).to_be_visible()
     page.get_by_role("switch", name="Download at set times").click()
     _wait(lambda: not _get(page, "/api/options/download_schedule")["enabled"])
+
+
+@requires_spa
+def test_two_quick_changes_are_both_kept(page: Page):
+    """The page still shows the old values when the second change is made."""
+    page.add_init_script("""const real = window.fetch; window.fetch = async (...args) => {
+        const answer = await real(...args);
+        const slow = window.slow && (args[1]?.method ?? 'GET') === 'GET' && /options|setup/.test(String(args[0]));
+        if (slow) await new Promise((done) => setTimeout(done, 1500));
+        return answer; }""")
+    page.goto("/settings/downloads")
+    limit, pause = page.get_by_label("Speed limit, in KB/s"), page.get_by_label("Pause every, in seconds")
+    limit.wait_for()
+    page.evaluate("window.slow = true")
+    limit.fill("5000")
+    limit.press("Tab")
+    pause.fill("30")
+    pause.press("Tab")
+    throttle = lambda: _get(page, "/api/options/download_throttle")  # noqa: E731
+    _wait(lambda: throttle()["pause_interval"] == 30)
+    assert throttle()["bandwidth_limit"] == 5000
+    page.request.post("/api/options/download_throttle", data={"bandwidth_limit": 0, "pause_interval": 0})
+
+
+@requires_spa
+def test_testing_a_folder_does_not_save_it(page: Page, tmp_path: Path):
+    used = _get(page, "/api/options/download_path")["download_path"]
+    page.goto("/settings/downloads")
+    field = page.get_by_label("Download folder", exact=True)
+    field.fill(str(tmp_path / "typo"))
+    page.get_by_role("button", name="Test").first.click()
+    expect(page.get_by_text(re.compile("New folder, it can be created.*Not saved yet"))).to_be_visible()
+    assert _get(page, "/api/options/download_path")["download_path"] == used
+    assert not (tmp_path / "typo").exists()
+    page.get_by_role("button", name="Save download folder").click()
+    _wait(lambda: _get(page, "/api/options/download_path")["download_path"] == str(tmp_path / "typo"))
+    expect(page.get_by_role("button", name="Save download folder")).to_have_count(0)
+    field.fill(used)
+    field.press("Enter")
+    _wait(lambda: _get(page, "/api/options/download_path")["download_path"] == used)
+
+
+@requires_spa
+def test_a_refresh_that_fails_at_once_is_shown_as_failed(page: Page):
+    status = _get(page, "/api/cache/status")
+
+    def fail(route):
+        status["last_refresh_outcome"] = "failed"
+        status["refresh_progress"].update(
+            status="failed", in_progress=False, source_results=[], last_error="No valid sources configured",
+            finished_at="2099-01-01T00:00:00+00:00",
+        )
+        route.fulfill(json={"status": "refresh_started"})
+
+    page.route("**/api/cache/status", lambda route: route.fulfill(json=status))
+    page.route("**/api/cache/refresh", fail)
+    page.goto("/")
+    page.get_by_role("button", name="Refresh now").last.click()
+    expect(page.get_by_role("heading", name="The last refresh failed")).to_be_visible(timeout=8_000)
+    expect(page.get_by_text("No valid sources configured.")).to_be_visible()
 
 
 @requires_spa

@@ -26,6 +26,10 @@ let pendingDrafts: Drafts = {};
 
 const TYPES = Object.values(CONTENT_TYPES);
 
+/** The drafts without the one of a source, once it is saved as it is now. */
+const without = (all: Drafts, id: string, saved?: SourceFilters): Drafts =>
+  saved && all[id] !== saved ? all : Object.fromEntries(Object.entries(all).filter(([key]) => key !== id));
+
 function category(filters: SourceFilters | undefined, type: ContentType): SourceFilterCategory {
   return { groups: filters?.[type]?.groups ?? [], channels: filters?.[type]?.channels ?? [] };
 }
@@ -95,8 +99,8 @@ export default function FiltersPage() {
       const same = TYPES.every(
         ({ value }) => JSON.stringify(category(saved.data, value)) === JSON.stringify(next[value]),
       );
-      if (!same) return { ...all, [sourceId]: next };
-      return Object.fromEntries(Object.entries(all).filter(([id]) => id !== sourceId));
+      // While saving, the saved rules are about to change.
+      return same && !saving ? without(all, sourceId) : { ...all, [sourceId]: next };
     });
   };
 
@@ -105,7 +109,9 @@ export default function FiltersPage() {
     try {
       for (const [id, draft] of Object.entries(drafts)) {
         await save.mutateAsync({ sourceId: id, filters: draft });
-        setDrafts((all) => Object.fromEntries(Object.entries(all).filter(([key]) => key !== id)));
+        // A rule changed meanwhile is still to be saved.
+        pendingDrafts = without(pendingDrafts, id, draft);
+        setDrafts((all) => without(all, id, draft));
       }
       say("Saved. Your players get the new list on their next update.");
     } catch (error) {

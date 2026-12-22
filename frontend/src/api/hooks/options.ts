@@ -9,6 +9,7 @@ import type {
   NotificationSettings,
   PathTestResult,
   PlayerProfiles,
+  SchedulePatch,
   ThrottleSettings,
 } from "../types";
 
@@ -74,7 +75,7 @@ export function useDownloadDestinations() {
 export function useSaveDownloadDestinations() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (payload: { movie_destination: string; series_destination: string }) =>
+    mutationFn: (payload: { movie_destination?: string; series_destination?: string }) =>
       apiSend<DownloadDestinations & { status: string }>(
         "POST",
         "/api/options/download_destinations",
@@ -132,7 +133,7 @@ export function useDownloadThrottle() {
 export function useSaveDownloadThrottle() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (payload: ThrottleSettings) =>
+    mutationFn: (payload: Partial<ThrottleSettings>) =>
       apiSend<ThrottleSettings & { status: string }>(
         "POST",
         "/api/options/download_throttle",
@@ -156,7 +157,7 @@ export function useNotificationSettings() {
 export function useSaveNotificationSettings() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (payload: Omit<NotificationSettings, "telegram_configured">) =>
+    mutationFn: (payload: Partial<Omit<NotificationSettings, "telegram_configured">>) =>
       apiSend<NotificationSettings & { status: string }>(
         "POST",
         "/api/options/download_notifications",
@@ -180,7 +181,7 @@ export function useDownloadSchedule() {
 export function useSaveDownloadSchedule() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (payload: DownloadSchedule) =>
+    mutationFn: (payload: SchedulePatch) =>
       apiSend<{ status: string; schedule: DownloadSchedule }>(
         "POST",
         "/api/options/download_schedule",

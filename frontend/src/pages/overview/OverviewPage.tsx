@@ -149,6 +149,15 @@ function headline(
         : `Nothing has been fetched from ${failing.length === 1 ? "it" : "them"} yet.${others}`,
     };
   }
+  if (status.last_refresh_outcome === "failed") {
+    const reason = (status.refresh_progress?.last_error ?? "").trim().replace(/\.$/, "");
+    const why =
+      activeCount === 0 ? "Every source is turned off." : reason ? `${reason}.` : "The log has the details.";
+    return {
+      title: "The last refresh failed",
+      sub: `${why}${last ? ` You still have the titles from ${whenRefreshed(last)}.` : ""}`,
+    };
+  }
   if (!last) {
     return { title: "Your catalogue is empty", sub: "Refresh to fetch the channels, movies and series of your sources." };
   }
@@ -198,6 +207,7 @@ export default function OverviewPage() {
       : { title: "Your catalogue", sub: "" };
   const hasTitles = PARTS.some((part) => (status?.counts[part.key] ?? 0) > 0);
   const failed = failing[0];
+  const problem = Boolean(failed) || (!refreshing && status?.last_refresh_outcome === "failed");
 
   return (
     <>
@@ -206,7 +216,7 @@ export default function OverviewPage() {
         <Button
           variant="outline"
           size="icon"
-          aria-label={failed ? "Try again" : "Refresh now"}
+          aria-label={problem ? "Try again" : "Refresh now"}
           disabled={refreshing}
           onClick={cache.requestRefresh}
         >
@@ -215,14 +225,14 @@ export default function OverviewPage() {
       </div>
 
       <PageHeader title={text.title} sub={text.sub}>
-        {failed && (
+        {problem && (
           <Button variant="outline" asChild>
             <Link to="/logs">See the log</Link>
           </Button>
         )}
         <Button className="max-md:hidden" onClick={cache.requestRefresh} disabled={refreshing}>
           <RefreshCw className={cn(refreshing && "animate-spin")} aria-hidden />
-          {refreshing ? "Refreshing" : failed ? "Try again" : "Refresh now"}
+          {refreshing ? "Refreshing" : problem ? "Try again" : "Refresh now"}
         </Button>
       </PageHeader>
 

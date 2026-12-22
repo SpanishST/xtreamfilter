@@ -117,11 +117,7 @@ export default function SettingsPage() {
   const total = counts ? (counts.live_streams ?? 0) + (counts.vod_streams ?? 0) + (counts.series ?? 0) : 0;
 
   const toggleType = (type: ContentType, on: boolean) => {
-    if (!setup.data) return;
-    saveSetup.mutate(
-      { ...setup.data, content_types: { ...setup.data.content_types, [type]: on } },
-      { onError: failed("The setting could not be saved.") },
-    );
+    saveSetup.mutate({ content_types: { [type]: on } }, { onError: failed("The setting could not be saved.") });
   };
 
   const endpoints = webhooks.data?.endpoints?.length ?? 0;

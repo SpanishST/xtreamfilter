@@ -45,7 +45,9 @@ export interface CacheStatusPanel {
  */
 export function useCacheStatusPanel(): CacheStatusPanel {
   const queryClient = useQueryClient();
-  const [triggered, setTriggered] = useState(false);
+  /** End of the run before the one just asked for; null when none was asked for. */
+  const [previousEnd, setPreviousEnd] = useState<string | null>(null);
+  const triggered = previousEnd !== null;
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
 
@@ -64,27 +66,34 @@ export function useCacheStatusPanel(): CacheStatusPanel {
     },
   });
 
-  // Legacy clears the "just triggered" guard once the API confirms the
-  // refresh is running. Render-phase state adjustment (no effect).
+  // The run asked for has started, or is over already: a refresh that fails at
+  // once ends before anyone sees it run. Render-phase adjustment (no effect).
   const data = query.data;
-  if (triggered && data && (data.refresh_in_progress || data.refresh_progress?.in_progress)) {
-    setTriggered(false);
+  const lastEnd = data?.refresh_progress?.finished_at ?? "";
+  if (
+    triggered &&
+    data &&
+    (data.refresh_in_progress || data.refresh_progress?.in_progress || (lastEnd && lastEnd !== previousEnd))
+  ) {
+    setPreviousEnd(null);
   }
 
   const requestRefresh = () => {
     setRefreshError(null);
-    setTriggered(true);
+    setPreviousEnd(lastEnd);
+    // Never wait for ever for a run that does not show up.
+    window.setTimeout(() => setPreviousEnd((current) => (current === lastEnd ? null : current)), 30_000);
     apiSend<{ status: string }>("POST", "/api/cache/refresh")
       .then((result) => {
         if (result.status === "already_running") {
-          setTriggered(false);
+          setPreviousEnd(null);
           setRefreshError("A refresh is already in progress");
           return;
         }
         void queryClient.invalidateQueries({ queryKey: ["cache-status"] });
       })
       .catch((error: unknown) => {
-        setTriggered(false);
+        setPreviousEnd(null);
         setRefreshError(error instanceof Error ? error.message : "Failed to start cache refresh");
       });
   };
@@ -93,7 +102,7 @@ export function useCacheStatusPanel(): CacheStatusPanel {
     setCancelError(null);
     apiSend<{ status: string }>("POST", "/api/cache/cancel-refresh")
       .then(() => {
-        setTriggered(false);
+        setPreviousEnd(null);
         void queryClient.invalidateQueries({ queryKey: ["cache-status"] });
       })
       .catch((error: unknown) => {

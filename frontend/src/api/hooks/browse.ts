@@ -43,10 +43,10 @@ export function browseQueryString(params: BrowseParams): string {
     query.category_id = params.categoryId;
   } else {
     query.type = params.type;
-    if (params.search) query.search = params.search;
-    if (params.source) query.source = params.source;
-    if (params.group) query.group = params.group;
   }
+  if (params.search) query.search = params.search;
+  if (params.source) query.source = params.source;
+  if (params.group) query.group = params.group;
   if (params.useSourceFilters) query.use_source_filters = "true";
   if (params.sortBy) query.sort_by = params.sortBy;
   if (params.sortOrder && params.sortOrder !== "desc") query.sort_order = params.sortOrder;

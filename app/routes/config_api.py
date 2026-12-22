@@ -1,6 +1,8 @@
 """Configuration and options API routes."""
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import copy
 import os
 import re
@@ -16,7 +18,7 @@ from app.dependencies import (
     get_notification_service,
     get_webhook_service,
 )
-from app.models.config import SetupPayload
+from app.models.config import ContentTypes, SetupPayload
 from app.models.xtream import PLAYER_PROFILES
 from app.services.cart_service import CartService
 from app.services.config_service import ConfigService, resolve_download_destination
@@ -138,16 +140,22 @@ async def get_setup(cfg: ConfigService = Depends(get_config_service)):
 @router.put("/api/setup")
 async def update_setup(payload: SetupPayload, cfg: ConfigService = Depends(get_config_service)):
     """Save Xtream credentials + content types; invalidates the API cache.
+
+    Fields that are not sent keep their value.
     """
     config = cfg.config
     xtream = config.get("xtream")
     if not isinstance(xtream, dict):
         xtream = {}
         config["xtream"] = xtream
-    xtream["host"] = payload.host.strip()
-    xtream["username"] = payload.username.strip()
-    xtream["password"] = payload.password.strip()
-    config["content_types"] = payload.content_types.model_dump()
+    for field in ("host", "username", "password"):
+        if field in payload.model_fields_set:
+            xtream[field] = getattr(payload, field).strip()
+    config["content_types"] = {
+        **ContentTypes().model_dump(),
+        **(config.get("content_types") or {}),
+        **payload.content_types.model_dump(exclude_unset=True),
+    }
     cfg.save()
 
     cache_file = os.path.join(cfg.data_dir, "api_cache.json")
@@ -169,7 +177,7 @@ async def set_proxy_status(request: Request, cfg: ConfigService = Depends(get_co
     data = await request.json()
     if "options" not in cfg.config:
         cfg.config["options"] = {}
-    cfg.config["options"]["proxy_streams"] = data.get("enabled", True)
+    cfg.config["options"]["proxy_streams"] = data.get("enabled", cfg.proxy_enabled)
     cfg.save()
     return {"status": "ok", "proxy_enabled": cfg.config["options"]["proxy_streams"]}
 
@@ -186,7 +194,7 @@ async def set_refresh_interval_api(request: Request, cfg: ConfigService = Depend
     data = await request.json()
     if "options" not in cfg.config:
         cfg.config["options"] = {}
-    interval = max(int(data.get("refresh_interval", 3600)), 300)
+    interval = max(int(data.get("refresh_interval", cfg.refresh_interval)), 300)
     cfg.config["options"]["refresh_interval"] = interval
     # The cache must expire on the same schedule, otherwise intervals shorter
     # than cache_ttl never trigger and longer ones look overdue.
@@ -496,7 +504,7 @@ async def get_download_path_api(cfg: ConfigService = Depends(get_config_service)
 @router.post("/api/options/download_path")
 async def set_download_path_api(request: Request, cfg: ConfigService = Depends(get_config_service)):
     data = await request.json()
-    path = data.get("download_path", "/downloads").strip()
+    path = str(data.get("download_path") or "").strip()
     if not path:
         return JSONResponse(status_code=400, content={"error": "Path cannot be empty"})
     try:
@@ -518,7 +526,7 @@ async def get_download_temp_path_api(cfg: ConfigService = Depends(get_config_ser
 @router.post("/api/options/download_temp_path")
 async def set_download_temp_path_api(request: Request, cfg: ConfigService = Depends(get_config_service)):
     data = await request.json()
-    path = data.get("download_temp_path", "/downloads/.tmp").strip()
+    path = str(data.get("download_temp_path") or "").strip()
     if not path:
         return JSONResponse(status_code=400, content={"error": "Path cannot be empty"})
     try:
@@ -534,10 +542,25 @@ async def set_download_temp_path_api(request: Request, cfg: ConfigService = Depe
 
 @router.post("/api/options/test_path")
 async def test_path_write(request: Request):
+    """Try to write in a folder. One that does not exist is not left behind."""
     data = await request.json()
     path = data.get("path", "").strip()
     if not path:
         return JSONResponse(status_code=400, content={"error": "Path cannot be empty"})
+    missing: list[str] = []
+    folder = os.path.abspath(path)
+    while not os.path.exists(folder) and os.path.dirname(folder) != folder:
+        missing.append(folder)
+        folder = os.path.dirname(folder)
+    try:
+        return await asyncio.to_thread(_try_folder, path, bool(missing))
+    finally:
+        for folder in missing:
+            with contextlib.suppress(OSError):
+                os.rmdir(folder)
+
+
+def _try_folder(path: str, is_new: bool) -> dict | JSONResponse:
     try:
         os.makedirs(path, exist_ok=True)
     except OSError as e:
@@ -560,10 +583,11 @@ async def test_path_write(request: Request):
     try:
         stat = os.statvfs(path)
         free_gb = (stat.f_bavail * stat.f_frsize) / (1024 ** 3)
-        msg = f"Writable, {free_gb:.1f} GB free"
+        space = f", {free_gb:.1f} GB free"
     except Exception:
-        msg = "Writable"
-    return {"writable": True, "message": msg}
+        space = ""
+    msg = f"New folder, it can be created{space}" if is_new else f"Writable{space}"
+    return {"writable": True, "message": msg, "exists": not is_new}
 
 
 # ---- Download throttle ----
@@ -575,26 +599,21 @@ async def get_download_throttle_api(cfg: ConfigService = Depends(get_config_serv
 
 @router.post("/api/options/download_throttle")
 async def set_download_throttle_api(request: Request, cfg: ConfigService = Depends(get_config_service)):
+    """Change the settings that are sent; the others keep their value."""
     data = await request.json()
+    changes: dict[str, int | str] = {}
     try:
-        bw = max(0, int(data.get("bandwidth_limit", 0)))
-        interval = max(0, int(data.get("pause_interval", 0)))
-        duration = max(0, int(data.get("pause_duration", 0)))
-        burst = max(0, int(data.get("burst_reconnect", 0)))
+        for field in ("bandwidth_limit", "pause_interval", "pause_duration", "burst_reconnect"):
+            if field in data:
+                changes[f"download_{field}"] = max(0, int(data[field]))
     except (ValueError, TypeError):
         return JSONResponse(status_code=400, content={"error": "Invalid numeric values"})
-    profile = data.get("player_profile", "tivimate")
-    if profile not in PLAYER_PROFILES:
-        profile = "tivimate"
-    if "options" not in cfg.config:
-        cfg.config["options"] = {}
-    cfg.config["options"]["download_bandwidth_limit"] = bw
-    cfg.config["options"]["download_pause_interval"] = interval
-    cfg.config["options"]["download_pause_duration"] = duration
-    cfg.config["options"]["download_player_profile"] = profile
-    cfg.config["options"]["download_burst_reconnect"] = burst
+    if "player_profile" in data:
+        profile = data["player_profile"]
+        changes["download_player_profile"] = profile if profile in PLAYER_PROFILES else "tivimate"
+    cfg.config.setdefault("options", {}).update(changes)
     cfg.save()
-    return {"status": "ok", "bandwidth_limit": bw, "pause_interval": interval, "pause_duration": duration, "player_profile": profile, "burst_reconnect": burst}
+    return {"status": "ok", **cfg.download_throttle}
 
 
 @router.get("/api/options/player_profiles")
@@ -604,33 +623,37 @@ async def get_player_profiles_api():
 
 # ---- Download notifications ----
 
-@router.get("/api/options/download_notifications")
-async def get_download_notifications_api(cfg: ConfigService = Depends(get_config_service)):
+_NOTIFICATION_OPTIONS = {
+    "notify_file": "download_notify_file",
+    "notify_queue": "download_notify_queue",
+    "clear_on_queue_complete": "download_clear_on_queue_complete",
+}
+
+
+def _download_notifications(cfg: ConfigService) -> dict:
     opts = cfg.config.get("options", {})
     tg = opts.get("telegram", {})
     return {
         "telegram_configured": bool(tg.get("enabled") and tg.get("bot_token") and tg.get("chat_id")),
-        "notify_file": opts.get("download_notify_file", False),
-        "notify_queue": opts.get("download_notify_queue", False),
-        "clear_on_queue_complete": opts.get("download_clear_on_queue_complete", False),
+        **{field: opts.get(key, False) for field, key in _NOTIFICATION_OPTIONS.items()},
     }
+
+
+@router.get("/api/options/download_notifications")
+async def get_download_notifications_api(cfg: ConfigService = Depends(get_config_service)):
+    return _download_notifications(cfg)
 
 
 @router.post("/api/options/download_notifications")
 async def set_download_notifications_api(request: Request, cfg: ConfigService = Depends(get_config_service)):
+    """Change the settings that are sent; the others keep their value."""
     data = await request.json()
-    if "options" not in cfg.config:
-        cfg.config["options"] = {}
-    cfg.config["options"]["download_notify_file"] = bool(data.get("notify_file", False))
-    cfg.config["options"]["download_notify_queue"] = bool(data.get("notify_queue", False))
-    cfg.config["options"]["download_clear_on_queue_complete"] = bool(data.get("clear_on_queue_complete", False))
+    options = cfg.config.setdefault("options", {})
+    for field, key in _NOTIFICATION_OPTIONS.items():
+        if field in data:
+            options[key] = bool(data[field])
     cfg.save()
-    return {
-        "status": "ok",
-        "notify_file": cfg.config["options"]["download_notify_file"],
-        "notify_queue": cfg.config["options"]["download_notify_queue"],
-        "clear_on_queue_complete": cfg.config["options"]["download_clear_on_queue_complete"],
-    }
+    return {"status": "ok", **_download_notifications(cfg)}
 
 
 # ---- Download schedule ----

@@ -32,7 +32,7 @@ import { cn } from "@/lib/utils";
 
 import { ScheduleSection } from "./ScheduleSection";
 
-/** Path field that saves when left, with a write test. */
+/** Path field with a write test. Only "Save" or Enter changes the folder in use. */
 function PathRow({
   title,
   sub,
@@ -42,19 +42,29 @@ function PathRow({
   title: string;
   sub: string;
   value: string;
-  onSave: (path: string) => void;
+  onSave: (path: string) => Promise<void>;
 }) {
   const [draft, setDraft] = useState(value);
+  const [shown, setShown] = useState(value);
+  const [saving, setSaving] = useState(false);
   const test = useTestPath();
-  const commit = () => {
-    const path = draft.trim();
-    if (!path) setDraft(value);
-    else if (path !== value) onSave(path);
+  if (shown !== value) {
+    // Saved, here or elsewhere. The result of the test stays on screen.
+    setShown(value);
+    setDraft(value);
+  }
+  const path = draft.trim();
+  const changed = path !== value;
+  const save = async () => {
+    if (!path || !changed) return setDraft(value);
+    setSaving(true);
+    await onSave(path);
+    setSaving(false);
   };
-  let result = sub;
+  let result = changed ? "Not saved yet" : sub;
   if (test.isPending) result = "Trying to write a file";
   else if (test.isError) result = errorText(test.error, "This folder cannot be used.");
-  else if (test.data) result = test.data.message ?? "Writable";
+  else if (test.data) result = `${test.data.message ?? "Writable"}${changed ? ". Not saved yet" : ""}`;
   return (
     <Row
       title={title}
@@ -75,12 +85,19 @@ function PathRow({
             setDraft(event.target.value);
             test.reset();
           }}
-          onBlur={commit}
-          onKeyDown={(event) => event.key === "Enter" && commit()}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") void save();
+            else if (event.key === "Escape") setDraft(value);
+          }}
         />
-        <Button variant="outline" disabled={test.isPending || !draft.trim()} onClick={() => test.mutate(draft.trim())}>
+        <Button variant="outline" disabled={test.isPending || !path} onClick={() => test.mutate(path)}>
           Test
         </Button>
+        {changed && path && (
+          <Button aria-label={`Save ${title.toLowerCase()}`} disabled={saving} onClick={() => void save()}>
+            Save
+          </Button>
+        )}
       </span>
     </Row>
   );
@@ -141,10 +158,12 @@ export default function DownloadSettingsPage() {
   const [picking, setPicking] = useState<"movie" | "series" | null>(null);
   const [note, say] = useNote();
 
-  const handlers = {
-    onSuccess: () => say("Saved"),
-    onError: (error: unknown) => toast.error(errorText(error, "The setting could not be saved.")),
-  };
+  /** Report each save on its own: two can be under way at once. */
+  const report = (saving: Promise<unknown>) =>
+    saving.then(
+      () => say("Saved"),
+      (error: unknown) => void toast.error(errorText(error, "The setting could not be saved.")),
+    );
 
   const queries = [path, temp, destinations, schedule, throttle, notifications];
   const broken = queries.find((query) => query.isError);
@@ -179,18 +198,10 @@ export default function DownloadSettingsPage() {
   const folders = destinations.data;
   const limits = throttle.data;
   const messages = notifications.data;
-  const setLimit = (patch: Partial<ThrottleSettings>) => saveThrottle.mutate({ ...limits, ...patch }, handlers);
-  const setMessage = (patch: Partial<NotificationSettings>) => {
-    const next = { ...messages, ...patch };
-    saveNotifications.mutate(
-      {
-        notify_file: next.notify_file,
-        notify_queue: next.notify_queue,
-        clear_on_queue_complete: next.clear_on_queue_complete,
-      },
-      handlers,
-    );
-  };
+  // Only what changes is sent: two quick changes must not undo each other.
+  const setLimit = (patch: Partial<ThrottleSettings>) => void report(saveThrottle.mutateAsync(patch));
+  const setMessage = (patch: Partial<Omit<NotificationSettings, "telegram_configured">>) =>
+    void report(saveNotifications.mutateAsync(patch));
 
   return (
     <>
@@ -198,18 +209,16 @@ export default function DownloadSettingsPage() {
       <SettingsColumns>
         <SettingsSection title="Folders" sub="Files download to the temporary folder first, then move into place.">
           <PathRow
-            key={path.data.download_path}
             title="Download folder"
             sub="Everything is saved under this folder"
             value={path.data.download_path}
-            onSave={(value) => savePath.mutate(value, handlers)}
+            onSave={(value) => report(savePath.mutateAsync(value))}
           />
           <PathRow
-            key={`temp-${temp.data.download_temp_path}`}
             title="Temporary folder"
             sub="Unfinished files stay here"
             value={temp.data.download_temp_path}
-            onSave={(value) => saveTemp.mutate(value, handlers)}
+            onSave={(value) => report(saveTemp.mutateAsync(value))}
           />
           {(["movie", "series"] as const).map((kind) => (
             <Row
@@ -229,7 +238,7 @@ export default function DownloadSettingsPage() {
           ))}
         </SettingsSection>
 
-        <ScheduleSection schedule={schedule.data} onSave={(patch) => saveSchedule.mutate(patch, handlers)} />
+        <ScheduleSection schedule={schedule.data} onSave={(patch) => void report(saveSchedule.mutateAsync(patch))} />
 
         <SettingsSection
           title="Staying unnoticed"
@@ -329,16 +338,13 @@ export default function DownloadSettingsPage() {
           onClose={() => setPicking(null)}
           onSelect={(value) =>
             saveDestinations.mutate(
+              picking === "movie" ? { movie_destination: value } : { series_destination: value },
               {
-                movie_destination: picking === "movie" ? value : folders.movie,
-                series_destination: picking === "series" ? value : folders.series,
-              },
-              {
-                ...handlers,
                 onSuccess: () => {
                   say("Saved");
                   setPicking(null);
                 },
+                onError: (error) => toast.error(errorText(error, "The setting could not be saved.")),
               },
             )
           }

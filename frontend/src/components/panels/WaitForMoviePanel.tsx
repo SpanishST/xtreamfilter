@@ -104,6 +104,8 @@ export function WaitForMoviePanel({
   const busy = add.isPending || update.isPending || remove.isPending;
 
   const all = catalogue.data?.sources ?? [];
+  // Sources of this movie that were turned off since: kept unless unticked.
+  const absent = (movie?.monitor_sources ?? []).filter(({ source_id }) => !all.some(({ id }) => id === source_id));
   const text = query.trim();
   const results = text.length >= 2 ? (lookup.data?.results ?? []) : [];
 
@@ -115,20 +117,22 @@ export function WaitForMoviePanel({
   /** Sources to search, or null when every source is, or an error text. */
   const scopeToSave = () => {
     const ticked = all.filter((source) => sources.has(source.id));
-    const searched = ticked.length > 0 ? ticked : all;
+    const kept = absent.filter((source) => sources.has(source.source_id));
+    const searched = ticked.length > 0 || kept.length > 0 ? ticked : all;
     const list = searched.flatMap((source) => {
-      const kept = keptGroups(source.id).map((group) => String(group.category_id));
+      const visible = keptGroups(source.id).map((group) => String(group.category_id));
       const chosen = groups[source.id] ?? [];
       if (!follow) return [{ source_id: source.id, source_name: source.name, category_filter: chosen }];
       const total = catalogue.data?.by_source[source.id]?.length ?? 0;
       // No filter at all reads better, and lets groups added later through.
-      if (chosen.length === 0 && kept.length === total) {
+      if (chosen.length === 0 && visible.length === total) {
         return [{ source_id: source.id, source_name: source.name, category_filter: [] }];
       }
-      const ids = chosen.length > 0 ? kept.filter((id) => chosen.includes(id)) : kept;
+      const ids = chosen.length > 0 ? visible.filter((id) => chosen.includes(id)) : visible;
       return ids.length > 0 ? [{ source_id: source.id, source_name: source.name, category_filter: ids }] : [];
     });
     if (searched.length > 0 && list.length === 0) return "Your filters hide every movie group on these sources.";
+    if (kept.length > 0) return [...list, ...kept];
     const unrestricted = list.length === all.length && list.every((source) => source.category_filter.length === 0);
     return ticked.length === 0 && unrestricted ? [] : list;
   };
@@ -300,6 +304,22 @@ export function WaitForMoviePanel({
               </div>
             );
           })}
+          {absent.map((source) => (
+            <div key={source.source_id} className="border-t">
+              <CheckRow
+                bordered={false}
+                title={source.source_name || source.source_id}
+                sub="Turned off or removed: not searched for now"
+                checked={sources.has(source.source_id)}
+                onChange={(on) => {
+                  const next = new Set(sources);
+                  if (on) next.add(source.source_id);
+                  else next.delete(source.source_id);
+                  setSources(next);
+                }}
+              />
+            </div>
+          ))}
         </ChoiceGroup>
       )}
 

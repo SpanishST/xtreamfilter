@@ -178,6 +178,11 @@ export interface DaySchedule {
   end: string;
 }
 
+/** Payload accepted by POST /api/options/download_schedule: what is left out keeps its value. */
+export type SchedulePatch = {
+  [Key in keyof DownloadSchedule]?: DownloadSchedule[Key] extends boolean | undefined ? boolean : Partial<DaySchedule>;
+};
+
 export interface DownloadSchedule {
   enabled?: boolean;
   monday?: DaySchedule;
@@ -765,10 +770,10 @@ export interface SetupState {
 
 /** Payload accepted by PUT /api/setup. */
 export interface SetupPayload {
-  host: string;
-  username: string;
-  password: string;
-  content_types: { live: boolean; vod: boolean; series: boolean };
+  host?: string;
+  username?: string;
+  password?: string;
+  content_types?: Partial<SetupState["content_types"]>;
 }
 
 /** GET /api/config/telegram (token never returned in the clear). */

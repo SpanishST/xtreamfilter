@@ -329,8 +329,16 @@ async def test_telegram_diff_notification(
         msg = "Test notification sent with 3 items (text list)"
 
     try:
-        await notif.send_telegram_notification("🧪 Test Category", sample_items)
-        return {"status": "ok", "message": msg}
+        if await notif.send_category_notification("🧪 Test Category", sample_items):
+            return {"status": "ok", "message": msg}
+        return JSONResponse(
+            status_code=502,
+            content={
+                "status": "error",
+                "message": "Not sent: alerts are off, the same test left less than two minutes ago, "
+                "or Telegram did not accept it (see the logs)",
+            },
+        )
     except Exception as e:
         return JSONResponse(status_code=500, content={"status": "error", "message": f"Failed to send: {e}"})
 

@@ -17,7 +17,8 @@ function botState(status: TelegramBotStatus | undefined, wanted: boolean): strin
   if (!wanted) return "Off. Nobody can use the bot from a chat.";
   if (!status?.interactive_enabled) return "Starts when you save";
   if (status.running) return status.bot_username ? `Running as @${status.bot_username}` : "Running";
-  return status.error ? `Not running: ${status.error}` : "Starting";
+  if (!status.error) return "Starting";
+  return `Not running: ${status.error.replace(/\.$/, "")}.${status.retrying ? " Trying again on its own." : ""}`;
 }
 
 function TelegramForm({ config }: { config: TelegramConfig }) {

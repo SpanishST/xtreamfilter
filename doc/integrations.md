@@ -13,6 +13,8 @@ Telegram can send automatic category notifications, monitoring notifications, an
 
 Telegram and Jellyfin configuration endpoints are listed in the [API reference](api-reference.md#integration-apis).
 
+When Telegram cannot be reached or asks to slow down, alerts wait and are sent again, for up to a day. An alert that Telegram refuses, or that is still waiting when XtreamFilter stops, is noted in the **Logs** page.
+
 ### Interactive Telegram Bot
 
 Beyond one-way notifications, XtreamFilter can run an interactive bot that answers commands and inline buttons directly in Telegram. It uses long polling, so no public URL or webhook is required.

@@ -8,13 +8,13 @@
 | `/merged/live/{username}/{password}/{stream_id}` | Merged live stream route |
 | `/merged/movie/{username}/{password}/{stream_id}` | Merged movie stream route |
 | `/merged/series/{username}/{password}/{stream_id}` | Merged series stream route |
-| `/player_api.php` | Root Xtream API helper route |
-| `/full/player_api.php` | Root unfiltered Xtream helper route |
+| `/player_api.php` | Same as `/merged`, for players configured with the server address alone |
+| `/full/player_api.php` | Merged Xtream API without the filters |
 | `/{source_route}/player_api.php` | Filtered Xtream API for one dedicated source |
 | `/{source_route}/full/player_api.php` | Unfiltered Xtream API for one dedicated source |
 | `/{source_route}/playlist.m3u` | Filtered M3U playlist for one source |
 | `/playlist.m3u` | Merged M3U playlist |
-| `/merged/xmltv.php` | Merged XMLTV/EPG output |
+| `/merged/xmltv.php`, `/merged/epg.xml` | Merged XMLTV/EPG output |
 
 ## Web UI Routes
 

@@ -337,6 +337,10 @@ export function useTelegramBotStatus() {
   return useQuery({
     queryKey: ["telegram-bot-status"],
     queryFn: () => apiGet<TelegramBotStatus>("/api/config/telegram/bot/status"),
+    refetchInterval: (query) => {
+      const status = query.state.data;
+      return status?.interactive_enabled && !status.running ? 5000 : false;
+    },
   });
 }
 

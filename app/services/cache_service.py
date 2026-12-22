@@ -1857,32 +1857,6 @@ class CacheService:
     def get_source_for_stream(self, stream_id: str, stream_type: str = "live") -> str | None:
         return self._stream_source_map.get(stream_type, {}).get(str(stream_id))
 
-    def get_source_credentials_for_stream(self, stream_id: str, stream_type: str = "live") -> tuple[str, str, str]:
-        source_id = self.get_source_for_stream(stream_id, stream_type)
-        if source_id:
-            source = self.config_service.get_source_by_id(source_id)
-            if source:
-                return (
-                    source.get("host", "").rstrip("/"),
-                    source.get("username", ""),
-                    source.get("password", ""),
-                )
-        config = self.config_service.config
-        sources = config.get("sources", [])
-        if sources:
-            source = sources[0]
-            return (
-                source.get("host", "").rstrip("/"),
-                source.get("username", ""),
-                source.get("password", ""),
-            )
-        xtream = config.get("xtream", {})
-        return (
-            xtream.get("host", "").rstrip("/"),
-            xtream.get("username", ""),
-            xtream.get("password", ""),
-        )
-
     # ------------------------------------------------------------------
     # Upstream fetching
     # ------------------------------------------------------------------

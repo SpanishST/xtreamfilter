@@ -186,6 +186,11 @@ class ConfigService:
                 config.setdefault("content_types", {"live": True, "vod": True, "series": True})
 
                 self._config = config
+                if self._number_sources(config):
+                    try:
+                        self.save()
+                    except OSError as exc:
+                        logger.warning(f"Could not save the numbers given to the sources: {exc}")
                 return self._config
 
             except (OSError, json.JSONDecodeError, KeyError) as e:
@@ -207,6 +212,35 @@ class ConfigService:
             logger.warning(f"Could not keep a copy of the unreadable config: {exc}")
 
     @staticmethod
+    def _number_sources(config: dict) -> bool:
+        """Give each source without one its permanent number. True when some did.
+
+        The numbers are part of the IDs saved by the players. They never follow
+        the position of a source, and the number of a deleted source is not
+        given again: a saved channel must not start to play another provider.
+        """
+        sources = config.get("sources") or []
+        taken: set[int] = set()
+        waiting = []
+        for source in sources:
+            number = source.get("number")
+            if type(number) is int and number >= 0 and number not in taken:
+                taken.add(number)
+            else:
+                waiting.append(source)
+        following = config.get("next_source_number")
+        following = max(following if type(following) is int else 0, max(taken, default=-1) + 1)
+        # IDs used to be built from the position among the enabled sources:
+        # numbered in that order, the channels already saved keep working.
+        waiting.sort(key=lambda source: not source.get("enabled", True))
+        for source in waiting:
+            source["number"] = following
+            following += 1
+        if sources or following:
+            config["next_source_number"] = following
+        return bool(waiting)
+
+    @staticmethod
     def _replace_file(source: str, target: str) -> None:
         """``os.replace``, with new tries while Windows says the file is in use."""
         for delay in (0.01, 0.02, 0.05, 0.1, 0.2):
@@ -225,6 +259,7 @@ class ConfigService:
         """
         if config is not None:
             self._config = config
+        self._number_sources(self._config)
         text = json.dumps(self._config, indent=2)
         target = os.path.realpath(self.config_file)
         os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -274,17 +309,12 @@ class ConfigService:
             }
         return None
 
-    def get_source_by_index(self, index: int) -> dict | None:
-        enabled = self.get_enabled_sources()
-        if 0 <= index < len(enabled):
-            return enabled[index]
+    def get_source_by_number(self, number: int) -> dict | None:
+        """The enabled source that carries this permanent number."""
+        for source in self.get_enabled_sources():
+            if source.get("number") == number:
+                return source
         return None
-
-    def get_source_index(self, source_id: str) -> int:
-        for i, source in enumerate(self.get_enabled_sources()):
-            if source.get("id") == source_id:
-                return i
-        return 0
 
     def get_source_by_route(self, route_name: str) -> dict | None:
         for source in self.get_sources():

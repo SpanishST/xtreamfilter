@@ -37,6 +37,7 @@ def _build_app(data_dir: str):
         health,
         log_api,
         monitor_api,
+        player_api,
         playlist,
         source_api,
         stream_proxy,
@@ -65,6 +66,7 @@ def _build_app(data_dir: str):
     cache.log_service = log_svc
     cart.log_service = log_svc
     monitor.log_service = log_svc
+    notif.log_service = log_svc
 
     app = FastAPI()
 
@@ -95,7 +97,7 @@ def _build_app(data_dir: str):
     for r in (
         ui, health, filter_api, source_api, config_api,
         cache_api, cart_api, monitor_api, log_api, epg, category_api,
-        browse_api, playlist, xtream_merged, stream_proxy, xtream_source,
+        browse_api, player_api, playlist, xtream_merged, stream_proxy, xtream_source,
     ):
         app.include_router(r.router)
 
@@ -682,11 +684,16 @@ def test_source_replacement_prunes_cache_and_routes_new_source(client, monkeypat
         return Response(status_code=200)
 
     monkeypatch.setattr(stream_proxy, "proxy_stream", fake_proxy)
-    response = client.get("/merged/live/user/pass/7.ts")
+    # The channel saved for the old source never plays the new one.
+    assert client.get("/merged/live/user/pass/7.ts").status_code == 404
+    assert captured == {}
+
+    number = client.get(f"/api/sources/{new_id}").json()["source"]["number"]
+    response = client.get(f"/merged/live/user/pass/{number * 10_000_000 + 7}.ts")
 
     assert response.status_code == 200
     assert captured == {"url": "http://new.example/new-user/new-pass/7.ts", "stream_type": "live"}
-    assert client.app.state.config_service.get_source_by_index(0)["id"] == new_id
+    assert client.app.state.config_service.get_source_by_number(number)["id"] == new_id
 
 
 # -------------------------------------------------------------------

@@ -58,8 +58,9 @@ class M3uService:
         stats = {"live": 0, "vod": 0, "series": 0, "excluded": 0, "sources": 0}
         enabled_sources = [s for s in sources if s.get("enabled", True)]
 
-        for source_index, source in enumerate(enabled_sources):
+        for source in enabled_sources:
             source_id = source.get("id", "default")
+            source_number = source.get("number", 0)
             prefix = source.get("prefix", "")
             filters = source.get("filters", {})
 
@@ -72,14 +73,14 @@ class M3uService:
             if content_types.get("live", True):
                 self._append_live(
                     lines, stats, source_id, prefix, filters,
-                    server_url, stream_base, use_virtual_ids, source_index,
+                    server_url, stream_base, use_virtual_ids, source_number,
                 )
 
             # VOD
             if content_types.get("vod", True):
                 self._append_vod(
                     lines, stats, source_id, prefix, filters,
-                    server_url, stream_base, use_virtual_ids, source_index,
+                    server_url, stream_base, use_virtual_ids, source_number,
                 )
 
             # Series
@@ -217,7 +218,7 @@ class M3uService:
         self, lines: list, stats: dict,
         source_id: str, prefix: str, filters: dict,
         server_url: str, stream_base: str,
-        use_virtual_ids: bool, source_index: int,
+        use_virtual_ids: bool, source_number: int,
     ) -> None:
         live_filters = filters.get("live", {"groups": [], "channels": []})
         live_group_filters = live_filters.get("groups", [])
@@ -247,7 +248,7 @@ class M3uService:
                 continue
 
             display_group = f"{prefix}{group}" if prefix else group
-            url_id = encode_virtual_id(source_index, stream_id) if use_virtual_ids else stream_id
+            url_id = encode_virtual_id(source_number, stream_id) if use_virtual_ids else stream_id
             stream_url = f"{server_url}{stream_base}/user/pass/{url_id}.ts"
             lines.append(f'#EXTINF:-1 tvg-id="{epg_id}" tvg-logo="{icon}" group-title="{display_group}",{name}')
             lines.append(stream_url)
@@ -257,7 +258,7 @@ class M3uService:
         self, lines: list, stats: dict,
         source_id: str, prefix: str, filters: dict,
         server_url: str, stream_base: str,
-        use_virtual_ids: bool, source_index: int,
+        use_virtual_ids: bool, source_number: int,
     ) -> None:
         vod_filters = filters.get("vod", {"groups": [], "channels": []})
         vod_group_filters = vod_filters.get("groups", [])
@@ -285,7 +286,7 @@ class M3uService:
                 continue
 
             display_group = f"{prefix}{group}" if prefix else group
-            url_id = encode_virtual_id(source_index, stream_id) if use_virtual_ids else stream_id
+            url_id = encode_virtual_id(source_number, stream_id) if use_virtual_ids else stream_id
             stream_url = f"{server_url}{stream_base}/movie/user/pass/{url_id}.{extension}"
             lines.append(f'#EXTINF:-1 tvg-logo="{icon}" group-title="{display_group}",{name}')
             lines.append(stream_url)

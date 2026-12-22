@@ -38,8 +38,3 @@ export function normaliseHost(host: string): string {
   const trimmed = host.trim().replace(/\/+$/, "");
   return !trimmed || /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
 }
-
-/** The player API addresses a source by its position among the enabled ones. */
-export function playerSourceIndex(sources: Source[], sourceId: string): number {
-  return sources.filter((source) => source.enabled !== false).findIndex((source) => source.id === sourceId);
-}

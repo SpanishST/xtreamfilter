@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import itertools
 import logging
 import os
 import re
@@ -23,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
-from telegram.error import TelegramError
+from telegram.error import BadRequest, Forbidden, InvalidToken, TelegramError
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -52,6 +53,8 @@ _GROUPS_PAGE_SIZE = 12
 _CUSTOM_CATEGORIES_LIMIT = 30
 _DOWNLOADS_LIST_LIMIT = 12
 _ALLOWED_UPDATES = ["message", "callback_query"]
+# Seconds before each new try to start the bot; the last one repeats.
+_START_RETRY_WAITS = (5, 15, 30, 60, 120, 300)
 
 # Words accepted after /search (behind any dash) to apply the configured
 # source filter rules, e.g. "--filtered" or "--sf".
@@ -189,6 +192,11 @@ class TelegramBotService:
         self._bot_username: str | None = None
         self._init_error: str | None = None
         self._poll_error: str | None = None
+        self._worth_retrying = False
+        self._retry_task: asyncio.Task | None = None
+        # The start of the app and a change of settings can overlap: two bots
+        # on one token make Telegram refuse both.
+        self._lifecycle_lock = asyncio.Lock()
         self._short_store: dict[str, tuple[float, dict]] = {}
         self._short_counter = 0
 
@@ -266,35 +274,75 @@ class TelegramBotService:
         """
         cfg = self._telegram_config()
         token = str(cfg.get("bot_token", "")).strip()
+        self._application = None
+        self._bot_username = None
+        self._init_error = None
+        self._worth_retrying = False
         if not cfg.get("interactive_enabled") or not token:
-            self._application = None
-            self._bot_username = None
-            self._init_error = None
             return False
+        application = None
         try:
             application = Application.builder().token(token).concurrent_updates(True).build()
             self._register_handlers(application)
             await application.initialize()
             me = await application.bot.get_me()
-            self._bot_username = me.username
-            self._application = application
-            self._init_error = None
-            logger.info(f"Interactive Telegram bot initialized as @{me.username}")
-            return True
         except Exception as exc:
-            self._application = None
-            self._bot_username = None
-            self._init_error = str(exc)
-            logger.error(f"Interactive Telegram bot initialization failed: {exc}")
+            self._note_failure("initialization failed", exc)
+            await self._release(application)
             return False
+        except asyncio.CancelledError:
+            await self._release(application)
+            raise
+        self._bot_username = me.username
+        self._application = application
+        logger.info(f"Interactive Telegram bot initialized as @{me.username}")
+        return True
 
-    async def start(self) -> None:
-        """Start long polling. No-op when the interactive bot is disabled."""
-        if self._application is None and not await self.initialize():
-            return
-        application = self._application
+    def _note_failure(self, what: str, exc: Exception) -> None:
+        """Remember why the bot is off. A refused token is not tried again."""
+        reason = str(exc)
+        token = str(self._telegram_config().get("bot_token", "")).strip()
+        if token:
+            # Telegram's answer repeats the token, which must stay on the server.
+            reason = reason.replace(token, "***")
+        self._init_error = reason
+        self._worth_retrying = not isinstance(exc, (InvalidToken, Forbidden, BadRequest))
+        logger.error(f"Interactive Telegram bot {what}: {reason}")
+
+    @staticmethod
+    async def _release(application: Application | None) -> None:
+        """Close the connections of an application that did not start."""
         if application is None:
             return
+        for close in (application.shutdown, application.bot.shutdown):
+            try:
+                await close()
+            except Exception as exc:
+                logger.debug(f"Could not release the Telegram bot: {exc}")
+
+    def _is_running(self) -> bool:
+        application = self._application
+        return bool(application is not None and application.updater is not None and application.updater.running)
+
+    async def start(self) -> None:
+        """Start long polling. No-op when the interactive bot is disabled.
+
+        Without network at that moment, new tries follow on their own.
+        """
+        async with self._lifecycle_lock:
+            await self._start()
+
+    async def _start(self) -> None:
+        if self._is_running():
+            return
+        if not await self._try_to_start() and self._worth_retrying:
+            if self._retry_task is None or self._retry_task.done():
+                self._retry_task = asyncio.create_task(self._keep_trying())
+
+    async def _try_to_start(self) -> bool:
+        if not await self.initialize():
+            return False
+        application = self._application
         try:
             await application.start()
             await application.updater.start_polling(
@@ -302,14 +350,36 @@ class TelegramBotService:
                 allowed_updates=_ALLOWED_UPDATES,
                 error_callback=self._on_poll_error,
             )
-            self._poll_error = None
-            logger.info("Interactive Telegram bot polling started")
         except Exception as exc:
-            self._init_error = str(exc)
-            logger.error(f"Interactive Telegram bot failed to start polling: {exc}")
+            await self._stop_application()
+            self._note_failure("failed to start polling", exc)
+            return False
+        self._poll_error = None
+        logger.info("Interactive Telegram bot polling started")
+        return True
+
+    async def _keep_trying(self) -> None:
+        for tries in itertools.count():
+            await asyncio.sleep(_START_RETRY_WAITS[min(tries, len(_START_RETRY_WAITS) - 1)])
+            async with self._lifecycle_lock:
+                if self._is_running() or await self._try_to_start() or not self._worth_retrying:
+                    return
 
     async def stop(self) -> None:
         """Stop polling and release the PTB application (graceful shutdown)."""
+        await self._stop_trying()
+        async with self._lifecycle_lock:
+            # A start that was under way may have planned new tries since.
+            await self._stop_trying()
+            await self._stop_application()
+
+    async def _stop_trying(self) -> None:
+        task, self._retry_task = self._retry_task, None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def _stop_application(self) -> None:
         application = self._application
         self._application = None
         if application is None:
@@ -326,14 +396,16 @@ class TelegramBotService:
 
     async def reload(self) -> None:
         """Restart the bot from the current config (used after config changes)."""
-        await self.stop()
-        await self.start()
+        await self._stop_trying()
+        async with self._lifecycle_lock:
+            await self._stop_trying()
+            await self._stop_application()
+            await self._start()
 
     def get_status(self) -> dict:
         """Snapshot of the bot runtime state, for the web UI status endpoint."""
         cfg = self._telegram_config()
-        updater = self._application.updater if self._application is not None else None
-        running = bool(self._application is not None and updater is not None and updater.running)
+        running = self._is_running()
         return {
             "interactive_enabled": bool(cfg.get("interactive_enabled", False)),
             "configured": bool(str(cfg.get("bot_token", "")).strip()),
@@ -342,6 +414,7 @@ class TelegramBotService:
             "allowed_chat_count": len(self._clean_chat_ids(cfg.get("allowed_chat_ids"))),
             "admin_chat_count": len(self._admin_chat_ids()),
             "error": self._init_error or self._poll_error,
+            "retrying": bool(self._retry_task is not None and not self._retry_task.done()),
         }
 
     def _on_poll_error(self, error: TelegramError) -> None:

@@ -314,10 +314,6 @@ async def xmltv_source(
     cfg: ConfigService = Depends(get_config_service),
     epg: EpgService = Depends(get_epg_service),
 ):
-    if source_route == "merged":
-        from app.routes.epg import get_merged_xmltv
-        return await get_merged_xmltv(epg)
-
     if source_route in _RESERVED:
         return Response(content="Not found", status_code=404)
     source = cfg.get_source_by_route(source_route)

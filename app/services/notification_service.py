@@ -2,22 +2,62 @@
 from __future__ import annotations
 
 import asyncio
-import html
 import hashlib
+import html
 import json
 import logging
 import time
+from collections import deque
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+import httpx
 from rapidfuzz import fuzz
 
 from app.services.filter_service import normalize_name
+from app.services.title_match import titles_conflict
 
 if TYPE_CHECKING:
     from app.services.config_service import ConfigService
     from app.services.http_client import HttpClientService
+    from app.services.log_service import LogService
 
 logger = logging.getLogger(__name__)
+
+# Waits before each new try of an alert that Telegram could not take, then
+# hourly. An alert is given up after a day.
+_RETRY_WAITS = (5, 15, 60, 300, 900, 1800)
+_LAST_WAIT = 3600
+_GIVE_UP_AFTER = 86400
+_MAX_WAITING = 200
+
+
+class _TryLater(Exception):
+    """Telegram cannot be reached or asks to wait."""
+
+    def __init__(self, reason: str, wait: float | None = None):
+        super().__init__(reason)
+        self.wait = wait
+
+
+class _Refused(Exception):
+    """Telegram will never accept this message."""
+
+
+@dataclass
+class _Alert:
+    """An alert on its way. What Telegram accepted is taken out of it."""
+
+    title: str
+    log_area: str
+    texts: list[str]
+    # (method, payload) with pictures. The texts replace it when it is refused.
+    picture: tuple[str, dict] | None = None
+    # The picture message has no room for everything: the texts follow it.
+    texts_too: bool = False
+    dedupe_key: str | None = None
+    created: float = field(default_factory=time.time)
+    tries: int = 0
 
 
 class NotificationService:
@@ -28,6 +68,9 @@ class NotificationService:
         self.http_client = http_client
         self._recent_notifications: dict[str, float] = {}
         self._recent_notifications_lock = asyncio.Lock()
+        self.log_service: LogService | None = None
+        self._waiting: deque[_Alert] = deque()
+        self._retry_task: asyncio.Task | None = None
 
     # ------------------------------------------------------------------
     # Helpers
@@ -96,8 +139,8 @@ class NotificationService:
             return f"imdb:{imdb_id}"
         return None
 
-    async def _should_send_deduped(self, kind: str, payload: dict, ttl_seconds: int = 120) -> bool:
-        """Return True if notification should be sent (not seen in recent TTL window)."""
+    async def _claim(self, kind: str, payload: dict, ttl_seconds: int = 120) -> str | None:
+        """Key of an alert to send, or None when the same one left recently."""
         digest = hashlib.sha1(
             json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
         ).hexdigest()
@@ -112,10 +155,148 @@ class NotificationService:
 
             last_seen = self._recent_notifications.get(key)
             if last_seen is not None and (now - last_seen) < ttl_seconds:
-                return False
+                return None
 
             self._recent_notifications[key] = now
+            return key
+
+    # ------------------------------------------------------------------
+    # Delivery
+    # ------------------------------------------------------------------
+
+    async def _post(self, method: str, payload: dict) -> None:
+        """Send one message. Raises when Telegram did not accept it."""
+        creds = self._get_telegram_credentials()
+        if not creds:
+            raise _Refused("Alerts are turned off")
+        bot_token, chat_id = creds
+        try:
+            client = await self.http_client.get_client()
+            response = await client.post(
+                f"https://api.telegram.org/bot{bot_token}/{method}",
+                json={"chat_id": chat_id, **payload},
+                timeout=30.0,
+            )
+        except httpx.HTTPError as exc:
+            # The message of the exception may hold the address, so the token.
+            raise _TryLater(f"Telegram cannot be reached ({type(exc).__name__})") from None
+        if response.status_code == 200:
+            return
+        try:
+            answer = response.json()
+        except ValueError:
+            answer = {}
+        if not isinstance(answer, dict):
+            answer = {}
+        reason = str(answer.get("description") or f"HTTP {response.status_code}")
+        if response.status_code == 429:
+            raise _TryLater(reason, (answer.get("parameters") or {}).get("retry_after"))
+        if response.status_code >= 500:
+            raise _TryLater(reason)
+        raise _Refused(reason)
+
+    async def _send_parts(self, alert: _Alert) -> None:
+        """Send what is left of an alert, in order."""
+        if alert.picture:
+            method, payload = alert.picture
+            try:
+                await self._post(method, payload)
+            except _Refused as exc:
+                logger.info(f"Telegram refused the pictures of '{alert.title}' ({exc}), sending text")
+            else:
+                if not alert.texts_too:
+                    alert.texts.clear()
+            alert.picture = None
+        while alert.texts:
+            await self._post("sendMessage", {"text": alert.texts[0], "parse_mode": "HTML"})
+            alert.texts.pop(0)
+
+    async def _deliver(self, alert: _Alert) -> bool:
+        """Send an alert now, or keep it for later when Telegram cannot take it."""
+        if self._waiting:
+            # Behind the ones already waiting: they stay in order.
+            await self._keep(alert, "Telegram is not answering")
+            return False
+        try:
+            await self._send_parts(alert)
+        except _TryLater as exc:
+            await self._keep(alert, str(exc), exc.wait)
+        except Exception as exc:
+            await self._lose(alert, str(exc))
+        else:
+            logger.info(f"Telegram alert sent: {alert.title}")
             return True
+        return False
+
+    async def _keep(self, alert: _Alert, reason: str, wait: float | None = None) -> None:
+        if len(self._waiting) >= _MAX_WAITING:
+            await self._lose(self._waiting.popleft(), "Too many alerts are waiting")
+        self._waiting.append(alert)
+        logger.warning(f"Telegram alert '{alert.title}' will be sent later: {reason}")
+        if self._retry_task is None or self._retry_task.done():
+            self._retry_task = asyncio.create_task(self._send_waiting(wait))
+
+    async def _lose(self, alert: _Alert, reason: str) -> None:
+        """Leave a trace of an alert that will not be delivered."""
+        if alert.dedupe_key:
+            self._recent_notifications.pop(alert.dedupe_key, None)
+        logger.error(f"Telegram alert '{alert.title}' was not delivered: {reason}")
+        if self.log_service is not None:
+            try:
+                await self.log_service.log(
+                    alert.log_area, "error", f"Telegram alert not delivered: {alert.title}", {"reason": reason}
+                )
+            except Exception as exc:  # the journal must never stop the alerts
+                logger.warning(f"Could not log the lost alert: {exc}")
+
+    async def _send_waiting(self, wait: float | None) -> None:
+        """Send the alerts kept, oldest first, with longer and longer waits."""
+        while self._waiting:
+            alert = self._waiting[0]
+            await asyncio.sleep(self._next_wait(alert, wait))
+            wait = None
+            alert.tries += 1
+            # A full queue may have dropped it during the wait.
+            if not self._waiting or self._waiting[0] is not alert:
+                continue
+            problem = None
+            try:
+                await self._send_parts(alert)
+            except _TryLater as exc:
+                if time.time() - alert.created < _GIVE_UP_AFTER:
+                    wait = exc.wait
+                    continue
+                problem = str(exc)
+            except Exception as exc:
+                problem = str(exc)
+            if self._waiting and self._waiting[0] is alert:
+                self._waiting.popleft()
+            if problem is None:
+                logger.info(f"Telegram alert sent after {alert.tries} new tries: {alert.title}")
+            else:
+                await self._lose(alert, problem)
+
+    @staticmethod
+    def _next_wait(alert: _Alert, asked: float | None) -> float:
+        wait = _RETRY_WAITS[alert.tries] if alert.tries < len(_RETRY_WAITS) else _LAST_WAIT
+        return max(wait, float(asked or 0))
+
+    async def close(self) -> None:
+        """Stop the new tries. What still waits is written to the log."""
+        if self._retry_task is not None:
+            self._retry_task.cancel()
+            await asyncio.gather(self._retry_task, return_exceptions=True)
+            self._retry_task = None
+        while self._waiting:
+            await self._lose(self._waiting.popleft(), "XtreamFilter stopped before Telegram answered")
+
+    @staticmethod
+    def _are_different(external_key: str | None, name: str, group: dict) -> bool:
+        """Whether a title that looks like those of *group* is another one, such as a sequel."""
+        other_key = group.get("external_key")
+        if external_key and other_key and external_key.split(":")[0] == other_key.split(":")[0]:
+            return external_key != other_key
+        return titles_conflict(name, group["name"])
 
     def _group_new_items_for_notification(self, new_items: list) -> list:
         if not new_items:
@@ -137,6 +318,8 @@ class NotificationService:
                         break
             if best_group is None:
                 for group in groups:
+                    if self._are_different(external_key, item_name, group):
+                        continue
                     score = fuzz.token_sort_ratio(item_normalized, group["normalized"])
                     if score >= 85 and score > best_score:
                         best_score = score
@@ -168,16 +351,21 @@ class NotificationService:
         return html.escape(str(value or ""), quote=True)
 
     @staticmethod
+    def _cut(text: str) -> str:
+        """Shorten a message at the end of a line, so that no tag is cut in two."""
+        return text if len(text) <= 4000 else text[: text.rfind("\n", 0, 3990)] + "\n..."
+
+    @staticmethod
     def _cache_refresh_error_reason(error: dict) -> str:
         status_code = error.get("status_code")
         if status_code:
             return f"HTTP {status_code}"
         return str(error.get("message") or error.get("type") or "Unknown error")
 
-    @staticmethod
-    def _format_grouped_item_line(grouped_item: dict) -> str:
-        name = grouped_item.get("name", "")
-        sources = grouped_item.get("sources", [])
+    @classmethod
+    def _format_grouped_item_line(cls, grouped_item: dict) -> str:
+        name = cls._escape_html(grouped_item.get("name", ""))
+        sources = [cls._escape_html(source) for source in grouped_item.get("sources", [])]
         if len(sources) > 1:
             return f"• {name} ({', '.join(sources)})\n"
         elif len(sources) == 1:
@@ -188,15 +376,11 @@ class NotificationService:
     # Category notification
     # ------------------------------------------------------------------
 
-    async def send_category_notification(self, category_name: str, new_items: list) -> None:
-        creds = self._get_telegram_credentials()
-        if not creds:
-            return
-        bot_token, chat_id = creds
-        if not new_items:
-            return
+    async def send_category_notification(self, category_name: str, new_items: list) -> bool:
+        """True when Telegram accepted the alert."""
+        if not self._get_telegram_credentials() or not new_items:
+            return False
         grouped = self._group_new_items_for_notification(new_items)
-        unique_count = len(grouped)
         dedupe_payload = {
             "category": category_name,
             "items": [
@@ -207,75 +391,64 @@ class NotificationService:
                 for g in grouped
             ],
         }
-        if not await self._should_send_deduped("category", dedupe_payload, ttl_seconds=120):
+        key = await self._claim("category", dedupe_payload, ttl_seconds=120)
+        if key is None:
             logger.info(f"Skipped duplicate category notification for '{category_name}'")
-            return
-        try:
-            client = await self.http_client.get_client()
-            groups_with_covers = [
-                g for g in grouped
-                if g.get("cover") and str(g["cover"]).startswith(("http://", "https://"))
-            ]
+            return False
+        picture, complete = self._category_picture(category_name, grouped)
+        return await self._deliver(_Alert(
+            title=f"{category_name}, {len(grouped)} new title(s)",
+            log_area="cache",
+            texts=self._category_texts(category_name, grouped),
+            picture=picture,
+            texts_too=not complete,
+            dedupe_key=key,
+        ))
 
-            if len(groups_with_covers) >= 2:
-                media_items = groups_with_covers[:10]
-                caption = f"🆕 <b>{category_name}</b> - {unique_count} new unique title(s)\n\n"
-                for gr in grouped:
-                    line = self._format_grouped_item_line(gr)
-                    if len(caption) + len(line) < 1024:
-                        caption += line
-                    else:
-                        break
-                caption = caption.rstrip()
-                media = []
-                for i, g in enumerate(media_items):
-                    media_obj: dict = {"type": "photo", "media": g["cover"]}
-                    if i == 0:
-                        media_obj["caption"] = caption
-                        media_obj["parse_mode"] = "HTML"
-                    media.append(media_obj)
-                url = f"https://api.telegram.org/bot{bot_token}/sendMediaGroup"
-                response = await client.post(url, json={"chat_id": chat_id, "media": media})
-                if response.status_code != 200:
-                    await self._send_text_message(client, bot_token, chat_id, category_name, grouped)
-                else:
-                    items_in_caption = caption.count("• ")
-                    if items_in_caption < unique_count:
-                        await self._send_text_message(client, bot_token, chat_id, category_name, grouped)
-            elif len(groups_with_covers) == 1:
-                g = groups_with_covers[0]
-                caption = f"🆕 <b>{category_name}</b>\n\n" + self._format_grouped_item_line(g).rstrip()
-                url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
-                response = await client.post(
-                    url, json={"chat_id": chat_id, "photo": g["cover"], "caption": caption, "parse_mode": "HTML"}
-                )
-                if response.status_code != 200:
-                    await self._send_text_message(client, bot_token, chat_id, category_name, grouped)
-            else:
-                await self._send_text_message(client, bot_token, chat_id, category_name, grouped)
-            logger.info(f"Telegram notification sent for category '{category_name}': {len(new_items)} new items")
-        except Exception as e:
-            logger.error(f"Failed to send Telegram notification: {e}")
+    def _category_picture(self, category_name: str, grouped: list) -> tuple[tuple[str, dict] | None, bool]:
+        """The message with covers, and whether its caption names every title."""
+        name = self._escape_html(category_name)
+        with_covers = [
+            g for g in grouped
+            if g.get("cover") and str(g["cover"]).startswith(("http://", "https://"))
+        ]
+        if not with_covers:
+            return None, False
+        if len(grouped) == 1:
+            caption = f"🆕 <b>{name}</b>\n\n" + self._format_grouped_item_line(grouped[0]).rstrip()
+            return ("sendPhoto", {"photo": with_covers[0]["cover"], "caption": caption, "parse_mode": "HTML"}), True
+        caption = f"🆕 <b>{name}</b> - {len(grouped)} new unique title(s)\n\n"
+        named = 0
+        for group in grouped:
+            line = self._format_grouped_item_line(group)
+            if len(caption) + len(line) >= 1024:
+                break
+            caption += line
+            named += 1
+        caption = caption.rstrip()
+        if len(with_covers) == 1:
+            payload = {"photo": with_covers[0]["cover"], "caption": caption, "parse_mode": "HTML"}
+            return ("sendPhoto", payload), named == len(grouped)
+        media: list[dict] = [{"type": "photo", "media": g["cover"]} for g in with_covers[:10]]
+        media[0].update(caption=caption, parse_mode="HTML")
+        return ("sendMediaGroup", {"media": media}), named == len(grouped)
 
-    async def _send_text_message(self, client, bot_token: str, chat_id: str, category_name: str, grouped_items: list):
-        url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+    def _category_texts(self, category_name: str, grouped_items: list) -> list[str]:
         MAX_MESSAGE_LENGTH = 4096
-        unique_count = len(grouped_items)
-        header = f"🆕 <b>{category_name}</b> - {unique_count} new unique title(s)\n\n"
-        all_lines = [self._format_grouped_item_line(g) for g in grouped_items]
+        name = self._escape_html(category_name)
+        header = f"🆕 <b>{name}</b> - {len(grouped_items)} new unique title(s)\n\n"
         messages: list[str] = []
         current_message = header
-        for item_line in all_lines:
+        for item_line in (self._format_grouped_item_line(g) for g in grouped_items):
             if len(current_message) + len(item_line) > MAX_MESSAGE_LENGTH - 50:
                 messages.append(current_message.rstrip())
                 part_num = len(messages) + 1
-                current_message = f"📋 <b>{category_name}</b> (continued - part {part_num})\n\n{item_line}"
+                current_message = f"📋 <b>{name}</b> (continued - part {part_num})\n\n{item_line}"
             else:
                 current_message += item_line
         if current_message.strip():
             messages.append(current_message.rstrip())
-        for message in messages:
-            await client.post(url, json={"chat_id": chat_id, "text": message, "parse_mode": "HTML"})
+        return messages
 
     # ------------------------------------------------------------------
     # Download notifications
@@ -286,33 +459,25 @@ class NotificationService:
         opts = config.get("options", {})
         if not opts.get("download_notify_file", False):
             return
-        creds = self._get_telegram_credentials()
-        if not creds:
+        if not self._get_telegram_credentials():
             return
-        bot_token, chat_id = creds
-        name = self._get_download_item_display_name(item)
+        title = self._get_download_item_display_name(item)
+        name = self._escape_html(title)
         status = item.get("status", "unknown")
         icon = "✅" if status == "completed" else "❌"
         file_size = self._format_bytes(item.get("file_size", 0)) if status == "completed" else ""
-        error_msg = f"\n⚠️ Error: {item.get('error', '')}" if item.get("error") else ""
+        error_msg = f"\n⚠️ Error: {self._escape_html(item['error'])}" if item.get("error") else ""
         size_line = f"\n💾 Size: {file_size}" if file_size else ""
         text = f"{icon} <b>Download {status}</b>\n\n🎬 {name}{size_line}{error_msg}"
-        try:
-            client = await self.http_client.get_client()
-            url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-            await client.post(url, json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
-        except Exception as e:
-            logger.error(f"Failed to send Telegram download notification: {e}")
+        await self._deliver(_Alert(title=f"{title} ({status})", log_area="cart", texts=[text]))
 
     async def send_download_queue_complete_notification(self, cart_items: list) -> None:
         config = self.config_service.config
         opts = config.get("options", {})
         if not opts.get("download_notify_queue", False):
             return
-        creds = self._get_telegram_credentials()
-        if not creds:
+        if not self._get_telegram_credentials():
             return
-        bot_token, chat_id = creds
         completed = [i for i in cart_items if i.get("status") == "completed"]
         failed = [i for i in cart_items if i.get("status") in ("failed", "cancelled")]
         total = len(completed) + len(failed)
@@ -326,7 +491,7 @@ class NotificationService:
         if completed:
             text += "<b>Completed:</b>\n"
             for item in completed[:20]:
-                name = self._get_download_item_display_name(item)
+                name = self._escape_html(self._get_download_item_display_name(item))
                 size = self._format_bytes(item.get("file_size", 0))
                 text += f"  • {name} ({size})\n"
             if len(completed) > 20:
@@ -334,29 +499,20 @@ class NotificationService:
         if failed:
             text += "\n<b>Failed:</b>\n"
             for item in failed[:10]:
-                name = self._get_download_item_display_name(item)
-                err = item.get("error", "Unknown error")
+                name = self._escape_html(self._get_download_item_display_name(item))
+                err = self._escape_html(item.get("error") or "Unknown error")
                 text += f"  • {name} — {err}\n"
             if len(failed) > 10:
                 text += f"  ... and {len(failed) - 10} more\n"
-        if len(text) > 4000:
-            text = text[:3990] + "\n..."
-        try:
-            client = await self.http_client.get_client()
-            url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-            await client.post(url, json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
-        except Exception as e:
-            logger.error(f"Failed to send Telegram queue-complete notification: {e}")
+        await self._deliver(_Alert(title="Download queue finished", log_area="cart", texts=[self._cut(text)]))
 
     # ------------------------------------------------------------------
     # Monitor notification
     # ------------------------------------------------------------------
 
     async def send_monitor_notification(self, series_name: str, new_episodes: list, cover: str, action: str = "both") -> None:
-        creds = self._get_telegram_credentials()
-        if not creds:
+        if not self._get_telegram_credentials():
             return
-        bot_token, chat_id = creds
         count = len(new_episodes)
         dedupe_payload = {
             "series": series_name,
@@ -372,16 +528,17 @@ class NotificationService:
                 ]
             ),
         }
-        if not await self._should_send_deduped("monitor", dedupe_payload, ttl_seconds=120):
+        key = await self._claim("monitor", dedupe_payload, ttl_seconds=120)
+        if key is None:
             logger.info(f"Skipped duplicate monitor notification for '{series_name}'")
             return
         ep_lines: list[str] = []
         for ep in new_episodes[:15]:
             season = ep.get("season", "?")
             ep_num = ep.get("episode_num", "?")
-            title = ep.get("episode_title") or ep.get("name", "")
+            title = self._escape_html(ep.get("episode_title") or ep.get("name", ""))
             ep_lines.append(f"  • S{int(season):02d}E{int(ep_num):02d} — {title}")
-        text = f"📡 <b>Series Monitor</b> — <b>{series_name}</b>\n"
+        text = f"📡 <b>Series Monitor</b> — <b>{self._escape_html(series_name)}</b>\n"
         if action in ("download", "both"):
             text += f"{count} new episode(s) detected and queued for download:\n\n"
         else:
@@ -389,64 +546,46 @@ class NotificationService:
         text += "\n".join(ep_lines)
         if count > 15:
             text += f"\n  ... and {count - 15} more"
-        try:
-            client = await self.http_client.get_client()
-            if cover:
-                url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
-                payload = {"chat_id": chat_id, "photo": cover, "caption": text, "parse_mode": "HTML"}
-                response = await client.post(url, json=payload)
-                if response.status_code != 200:
-                    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-                    await client.post(url, json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
-            else:
-                url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-                await client.post(url, json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
-            logger.info(f"Telegram monitoring notification sent for '{series_name}'")
-        except Exception as e:
-            logger.error(f"Failed to send monitoring notification: {e}")
+        await self._deliver(_Alert(
+            title=f"{series_name}, {count} new episode(s)",
+            log_area="monitor",
+            texts=[text],
+            picture=("sendPhoto", {"photo": cover, "caption": text, "parse_mode": "HTML"}) if cover else None,
+            dedupe_key=key,
+        ))
 
     async def send_movie_monitor_notification(self, movie_name: str, item: dict, cover: str, action: str = "both") -> None:
         """Send a Telegram notification when a monitored movie becomes available."""
-        creds = self._get_telegram_credentials()
-        if not creds:
+        if not self._get_telegram_credentials():
             return
-        bot_token, chat_id = creds
         dedupe_payload = {
             "movie": movie_name,
             "action": action,
             "stream_id": item.get("stream_id", ""),
             "source_id": item.get("source_id", ""),
         }
-        if not await self._should_send_deduped("movie_monitor", dedupe_payload, ttl_seconds=3600):
+        key = await self._claim("movie_monitor", dedupe_payload, ttl_seconds=3600)
+        if key is None:
             logger.info(f"Skipped duplicate movie monitor notification for '{movie_name}'")
             return
         if action in ("download", "both"):
-            text = f"🎬 <b>Movie Monitor</b> — <b>{movie_name}</b>\n\nThe movie is now available and has been queued for download!"
+            text = f"🎬 <b>Movie Monitor</b> — <b>{self._escape_html(movie_name)}</b>\n\nThe movie is now available and has been queued for download!"
         else:
-            text = f"🎬 <b>Movie Monitor</b> — <b>{movie_name}</b>\n\nThe movie is now available in your catalogue."
-        try:
-            client = await self.http_client.get_client()
-            if cover:
-                url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
-                payload = {"chat_id": chat_id, "photo": cover, "caption": text, "parse_mode": "HTML"}
-                response = await client.post(url, json=payload)
-                if response.status_code != 200:
-                    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-                    await client.post(url, json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
-            else:
-                url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-                await client.post(url, json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
-            logger.info(f"Telegram movie monitor notification sent for '{movie_name}'")
-        except Exception as e:
-            logger.error(f"Failed to send movie monitor notification: {e}")
+            text = f"🎬 <b>Movie Monitor</b> — <b>{self._escape_html(movie_name)}</b>\n\nThe movie is now available in your catalogue."
+        await self._deliver(_Alert(
+            title=f"{movie_name} is available",
+            log_area="monitor",
+            texts=[text],
+            picture=("sendPhoto", {"photo": cover, "caption": text, "parse_mode": "HTML"}) if cover else None,
+            dedupe_key=key,
+        ))
 
     # ------------------------------------------------------------------
     # Cache refresh notifications
     # ------------------------------------------------------------------
 
     async def send_cache_refresh_failure_notification(self, refresh_progress: dict) -> None:
-        creds = self._get_telegram_credentials()
-        if not creds:
+        if not self._get_telegram_credentials():
             return
 
         status = refresh_progress.get("status")
@@ -483,11 +622,11 @@ class NotificationService:
                 for source in affected_sources
             ],
         }
-        if not await self._should_send_deduped("cache_refresh_failure", dedupe_payload, ttl_seconds=900):
+        key = await self._claim("cache_refresh_failure", dedupe_payload, ttl_seconds=900)
+        if key is None:
             logger.info("Skipped duplicate cache refresh failure notification")
             return
 
-        bot_token, chat_id = creds
         headline = "⚠️ <b>Cache refresh completed with warnings</b>" if status == "partial" else "❌ <b>Cache refresh failed</b>"
         total_sources = summary.get("total_sources") or refresh_progress.get("total_sources") or len(source_results)
         successful_sources = summary.get("successful_sources", 0)
@@ -529,16 +668,7 @@ class NotificationService:
         if len(affected_sources) > 8:
             text += f"... and {len(affected_sources) - 8} more source(s)\n"
 
-        if len(text) > 4000:
-            text = text[:3990] + "\n..."
-
-        try:
-            client = await self.http_client.get_client()
-            url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-            await client.post(url, json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
-            logger.info("Telegram cache refresh failure notification sent")
-        except Exception as e:
-            logger.error(f"Failed to send cache refresh failure notification: {e}")
+        await self._deliver(_Alert(title="Refresh problem", log_area="cache", texts=[self._cut(text)], dedupe_key=key))
 
     # ------------------------------------------------------------------
     # Test notification

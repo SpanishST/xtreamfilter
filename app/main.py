@@ -171,6 +171,7 @@ async def lifespan(app: FastAPI):
     cache.log_service = log_svc
     cart.log_service = log_svc
     monitor.log_service = log_svc
+    notif.log_service = log_svc
 
     # Bind the shared upstream gate: background fetches (cache/EPG/monitor)
     # defer to an active download stream, and download starts wait for
@@ -252,6 +253,7 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             logger.error(f"Interactive Telegram bot start task failed during shutdown: {exc}")
     await telegram_bot.stop()
+    await notif.close()
     try:
         await bg_task
     except asyncio.CancelledError:

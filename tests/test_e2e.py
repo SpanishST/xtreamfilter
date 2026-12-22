@@ -404,11 +404,11 @@ def test_download_chosen_episodes(page: Page):
 
 @requires_spa
 def test_player_uses_the_right_source(page: Page):
-    """Player addresses count enabled sources only; one source here is off."""
+    """Player addresses hold the permanent number of the source, not its position."""
     panel = _open_title(page, "Movies", "Low Orbit")
     with page.expect_request(re.compile("/api/player/stream/vod/")) as asked:
         panel.get_by_role("button", name="Play here").click()
-    expected = [s["id"] for s in _get(page, "/api/sources")["sources"] if s["enabled"]].index("smarters")
+    expected = next(s["number"] for s in _get(page, "/api/sources")["sources"] if s["id"] == "smarters")
     assert re.search(rf"/vod/{expected}/1005\b", asked.value.url)
 
 

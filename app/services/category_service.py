@@ -725,10 +725,11 @@ class CategoryService:
             truly_new = sorted(added_keys)
             if truly_new:
                 new_items_for_notif = []
-                for stream_id, source_id, _content_type in truly_new[:50]:
+                for stream_id, source_id, content_type in truly_new[:50]:
                     sr = conn.execute(
-                        "SELECT name, data FROM streams WHERE source_id=? AND stream_id=?",
-                        (source_id, stream_id),
+                        # A film and a channel of one source can have the same ID.
+                        "SELECT name, data FROM streams WHERE source_id=? AND content_type=? AND stream_id=?",
+                        (source_id, content_type, stream_id),
                     ).fetchone()
                     if sr:
                         try:

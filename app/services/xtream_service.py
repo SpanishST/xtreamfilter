@@ -101,16 +101,16 @@ def _normalize_episode_num(
     return parsed_ep, parsed_season
 
 
-def encode_virtual_id(source_index: int, original_id) -> int:
-    """Encode a source index and original stream ID into a virtual ID."""
+def encode_virtual_id(source_number: int, original_id) -> int:
+    """Encode the permanent number of a source and an original ID into a virtual ID."""
     try:
-        return source_index * VIRTUAL_ID_OFFSET + int(original_id)
+        return source_number * VIRTUAL_ID_OFFSET + int(original_id)
     except (ValueError, TypeError):
         return original_id
 
 
 def decode_virtual_id(virtual_id) -> tuple[int, int]:
-    """Decode a virtual ID back to (source_index, original_id)."""
+    """Decode a virtual ID back to (source_number, original_id)."""
     try:
         vid = int(virtual_id)
         return vid // VIRTUAL_ID_OFFSET, vid % VIRTUAL_ID_OFFSET

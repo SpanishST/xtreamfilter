@@ -11,7 +11,6 @@ import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/input";
 import { copyText } from "@/lib/clipboard";
 import { errorText, plural } from "@/lib/format";
-import { playerSourceIndex } from "@/lib/sources";
 import type { PlayTarget } from "@/lib/titles";
 import { cn } from "@/lib/utils";
 
@@ -61,8 +60,8 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
 
   const list = sources.data?.sources;
   const source = list?.find((entry) => entry.id === target.sourceId);
-  const index = list ? playerSourceIndex(list, target.sourceId) : -1;
-  const path = `${target.type}/${index}/${encodeURIComponent(target.itemId)}`;
+  const number = source && source.enabled !== false ? source.number : -1;
+  const path = `${target.type}/${number}/${encodeURIComponent(target.itemId)}`;
   const ext = target.ext.toLowerCase();
   const link = `${window.location.origin}/api/player/stream/${path}?ext=${encodeURIComponent(ext)}`;
   const live = target.type === "live";
@@ -162,7 +161,7 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
     if (!ready) return;
     let closed = false;
     const open = async () => {
-      if (index < 0) {
+      if (number < 0) {
         fail("This source is switched off. Turn it on in Overview to play its titles.");
         return;
       }
@@ -335,7 +334,7 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
               <Dialog.Title className="truncate text-lg leading-tight font-semibold">{target.name}</Dialog.Title>
               <p className="truncate text-sm text-[#d9d6e0]">From {sourceName}</p>
             </div>
-            {index >= 0 && (
+            {number >= 0 && (
               <Button variant="outline" onClick={() => void copyLink()}>
                 <LinkIcon aria-hidden />
                 Copy link
@@ -389,7 +388,7 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
               <div className="w-full max-w-[500px]">
                 <h2 className="text-2xl leading-tight font-semibold">This video can’t play in your browser</h2>
                 <p className="mt-2.5 text-[#d9d6e0]">{problem}</p>
-                {index >= 0 && (
+                {number >= 0 && (
                   <div className="mt-6 flex flex-wrap gap-2.5">
                     <Button asChild>
                       <a href={`vlc://${link}`}>Open in VLC</a>

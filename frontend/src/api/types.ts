@@ -53,6 +53,8 @@ export interface SourceFilters {
 
 export interface Source {
   id: string;
+  /** Permanent, whatever the position of the source. Part of the player addresses. */
+  number: number;
   name: string;
   host: string;
   username: string;
@@ -795,6 +797,8 @@ export interface TelegramBotStatus {
   allowed_chat_count: number;
   admin_chat_count: number;
   error?: string | null;
+  /** The bot could not start and tries again on its own. */
+  retrying?: boolean;
 }
 
 /** GET /api/config/jellyfin (API key never returned in the clear). */

@@ -21,6 +21,8 @@ XtreamFilter exposes content in two ways:
 - **Merged access:** all enabled sources appear under one virtualized endpoint.
 - **Dedicated access:** each source keeps its own Xtream-compatible endpoint.
 
+IDs in the merged catalogue contain a permanent number given to each source. Reordering, disabling, or deleting a source never makes a saved channel play another provider. A deleted source that is added again gets a new number: reload the playlist in your players.
+
 ## Connection URLs
 
 ### Merged Xtream Endpoint

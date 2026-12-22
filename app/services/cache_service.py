@@ -74,6 +74,24 @@ _WRITE_TARGET_SECONDS = 0.1
 _WRITE_BREAK_SECONDS = 0.05
 
 
+def _clean_items(items: list, cache_key: str) -> list[dict]:
+    """Entries of a provider's list that can be used, each with a name.
+
+    Providers do send ``null`` or a number as a name, which breaks sorting,
+    filters and playlists further on.
+    """
+    field, unnamed = ("category_name", "Unknown") if cache_key.endswith("_categories") else ("name", "Untitled")
+    cleaned = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = item.get(field)
+        if not isinstance(name, str) or not name.strip():
+            item[field] = unnamed if name is None or isinstance(name, str) else str(name)
+        cleaned.append(item)
+    return cleaned
+
+
 class _SaveStopped(Exception):
     """The refresh was cancelled while its catalogue was being saved."""
 
@@ -630,7 +648,7 @@ class CacheService:
                         category = json.loads(row["data"])
                     except (json.JSONDecodeError, TypeError):
                         continue
-                    sources.setdefault(row["source_id"], self._empty_source_cache())[key].append(category)
+                    sources.setdefault(row["source_id"], self._empty_source_cache())[key] += _clean_items([category], key)
 
             stream_keys = {ct: key for key, ct, _ in _STREAM_LISTS}
             for source_id, content_type in conn.execute(
@@ -969,19 +987,19 @@ class CacheService:
         else:
             slim["stream_id"] = stream.get("stream_id", "")
         # Common fields
-        slim["name"] = stream.get("name", "")
+        slim["name"] = str(stream.get("name") or "Untitled")
         if stream.get("num") is not None:
             slim["num"] = stream["num"]
         slim["category_id"] = stream.get("category_id", "")
-        slim["added"] = stream.get("added") or stream.get("last_modified", 0)
+        slim["added"] = stream.get("added") or stream.get("last_modified") or 0
         # Icon/cover
-        slim["stream_icon"] = stream.get("stream_icon", "")
-        slim["cover"] = stream.get("cover", "")
+        slim["stream_icon"] = stream.get("stream_icon") or ""
+        slim["cover"] = stream.get("cover") or ""
         # Type-specific fields
         if content_type == "live":
             slim["epg_channel_id"] = stream.get("epg_channel_id", "")
         elif content_type == "vod":
-            slim["container_extension"] = stream.get("container_extension", "mp4")
+            slim["container_extension"] = stream.get("container_extension") or "mp4"
             slim["tmdb_id"] = stream.get("tmdb_id", "")
             slim["tmdb"] = stream.get("tmdb", "")
             slim["rating"] = stream.get("rating", 0)
@@ -1033,6 +1051,7 @@ class CacheService:
                 slim = self._stream_index.get((content_type, source_id, row["stream_id"]))
                 if slim is not None and slim.get("num") is not None:
                     full["num"] = slim["num"]
+                full["name"] = str(full.get("name") or "Untitled")
                 result[row["stream_id"]] = full
             return result
         finally:
@@ -1361,8 +1380,8 @@ class CacheService:
         rating_val = float(row["rating"]) if row["rating"] else 0.0
 
         item_data = {
-            "name": row["name"],
-            "group": row["group_name"],
+            "name": row["name"] or "Untitled",
+            "group": row["group_name"] or "Unknown",
             "icon": row["icon"] or "",
             "id": str(row["stream_id"]),
             "source_id": src_id,
@@ -1705,7 +1724,7 @@ class CacheService:
                 if _slim:
                     items.append({
                         "id": str(row["stream_id"]),
-                        "name": row["name"] or "",
+                        "name": row["name"] or "Untitled",
                         "group": row["group_name"],
                         "source_id": row["source_id"],
                         "content_type": row["content_type"],
@@ -2056,7 +2075,18 @@ class CacheService:
             fetch_result = await self.fetch_from_upstream(host, username, password, action)
             step_result["duration_ms"] = fetch_result.get("duration_ms")
             if fetch_result.get("ok"):
-                data = fetch_result.get("data") or []
+                data = _clean_items(fetch_result.get("data") or [], cache_key)
+                if not data and existing_source.get(cache_key):
+                    # Seen when a provider is in trouble: it answers "200 OK"
+                    # with an empty list. Taking it would wipe the catalogue.
+                    fetch_result = {
+                        "ok": False,
+                        "error": {
+                            "type": "empty_response",
+                            "message": "The provider sent an empty list",
+                        },
+                    }
+            if fetch_result.get("ok"):
                 source_cache[cache_key] = data
                 step_result["status"] = "success"
                 step_result["count"] = len(data)
@@ -2321,6 +2351,7 @@ class CacheService:
 
         config = self.config_service.config
         sources = config.get("sources", [])
+        uses_source_list = bool(sources)
 
         # Backward compat
         if not sources and config.get("xtream", {}).get("host"):
@@ -2450,6 +2481,14 @@ class CacheService:
 
             if new_sources_cache or existing_source_ids:
                 async with self._cache_lock:
+                    if uses_source_list:
+                        # A source may have been deleted while its lists were loading.
+                        configured = {source.get("id", "default") for source in self.config_service.config["sources"]}
+                        new_sources_cache = {
+                            source_id: source_cache
+                            for source_id, source_cache in new_sources_cache.items()
+                            if source_id in configured
+                        }
                     self._api_cache["sources"] = new_sources_cache
                     # Always update last_refresh so the UI shows the most recent
                     # attempt time. The last_refresh_outcome field distinguishes

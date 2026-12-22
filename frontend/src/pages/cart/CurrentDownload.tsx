@@ -9,13 +9,17 @@ import { cn } from "@/lib/utils";
 
 import { itemSub, itemTitle } from "./cartItems";
 
-function progressText(status: CartStatus): string {
+function progressText(status: CartStatus, item: CartItem): string {
   const current = status.current;
   if (!current) return "Starting";
   const size = current.total_bytes
     ? `${formatBytes(current.bytes_downloaded)} of ${formatBytes(current.total_bytes)}`
     : formatBytes(current.bytes_downloaded);
   if (status.queue_paused) return `${size}. Paused.`;
+  // The server only sets an error on a running download while it waits to try again.
+  if (current.paused && item.error) {
+    return `${size}. The provider is not answering. Next try in ${Math.ceil(current.pause_remaining)} s.`;
+  }
   if (current.paused) return `${size}. Short pause, like a player filling its buffer.`;
   const speed = current.eta_speed || current.speed;
   if (!speed) return `${size}. Waiting for data.`;
@@ -67,7 +71,7 @@ export function CurrentDownload({
               <strong className="text-[34px] leading-tight font-semibold tracking-[-0.03em] tabular-nums md:text-[44px]">
                 {Math.floor(percent)}%
               </strong>
-              <span className="text-sm text-muted-foreground tabular-nums md:text-base">{progressText(status)}</span>
+              <span className="text-sm text-muted-foreground tabular-nums md:text-base">{progressText(status, item)}</span>
             </p>
             <div
               role="progressbar"

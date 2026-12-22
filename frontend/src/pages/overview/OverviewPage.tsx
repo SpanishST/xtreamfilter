@@ -277,6 +277,16 @@ export default function OverviewPage() {
                   Edit {failed.source.name}
                 </Button>
               </Row>
+              {failed.result?.errors?.some((error) => error.type === "empty_response") && (
+                <Row
+                  title="Accept the empty list"
+                  sub="If the provider really has nothing left there, clear the cache in Settings."
+                >
+                  <Button variant="outline" asChild>
+                    <Link to="/settings">Open settings</Link>
+                  </Button>
+                </Row>
+              )}
               <Row title="Hide it for now" sub="Turns the source off without deleting its filters">
                 <Button
                   variant="outline"

@@ -113,7 +113,7 @@ def _server(tmp_path_factory, provider):
     # Force reimport with our DATA_DIR
     from app.main import app  # noqa: E402
 
-    host, port = "127.0.0.1", 5199
+    host, port = "127.0.0.1", int(os.environ.get("E2E_PORT", "5199"))
     cfg = uvicorn.Config(app, host=host, port=port, log_level="warning")
     server = uvicorn.Server(cfg)
 

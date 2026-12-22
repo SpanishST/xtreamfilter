@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import hashlib
 import logging
@@ -40,8 +41,16 @@ logger = logging.getLogger(__name__)
 DAY_NAMES = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 
-def sanitize_filename(name: str) -> str:
-    name = unicodedata.normalize("NFC", name)
+#: Seconds to wait before each new try after the connection was lost.
+NETWORK_RETRY_DELAYS = (10, 30, 120, 300)
+
+
+class _DownloadCancelled(Exception):
+    """The user cancelled the current download."""
+
+
+def sanitize_filename(name: str | None) -> str:
+    name = unicodedata.normalize("NFC", str(name or ""))
     name = re.sub(r'[<>:"/\\|?*]', "", name)
     name = re.sub(r"\s+", " ", name).strip()
     name = name.strip(".")
@@ -599,6 +608,27 @@ class CartService:
             except TimeoutError:
                 pass
         return not (self._download_cancel_event and self._download_cancel_event.is_set())
+
+    @contextlib.asynccontextmanager
+    async def _stopped_by_cancel(self):
+        """Interrupt the block when the user cancels, even while it waits for the provider."""
+        cancel_event = self._download_cancel_event
+
+        async def watch() -> None:
+            await cancel_event.wait()
+            scope.reschedule(asyncio.get_running_loop().time())
+
+        try:
+            async with asyncio.timeout(None) as scope:
+                watcher = asyncio.create_task(watch())
+                try:
+                    yield
+                finally:
+                    watcher.cancel()
+        except TimeoutError:
+            if cancel_event.is_set():
+                raise _DownloadCancelled from None
+            raise
 
     @staticmethod
     def _discard_transient_item_metadata(item: dict | None, include_episode_info: bool = True) -> None:
@@ -1175,11 +1205,11 @@ class CartService:
             logger.warning("Invalid cart destination; falling back to the configured default")
             _, destination_root = resolve_download_destination(base_path, configured_destination)
         ext = ext_override or item.get("container_extension", "mp4")
-        name = sanitize_filename(item.get("name", "untitled"))
+        name = sanitize_filename(item.get("name"))
         if content_type == "vod":
             return os.path.join(destination_root, name, f"{name}.{ext}")
         elif content_type == "series":
-            series_name = sanitize_filename(item.get("series_name", name))
+            series_name = sanitize_filename(item.get("series_name") or name)
             season = item.get("season", "1")
             episode = item.get("episode_num", 1)
             ep_title = item.get("episode_title", "")
@@ -1710,7 +1740,12 @@ class CartService:
                 # Handshake: wait for in-flight background fetches to finish so
                 # the stream never starts mid-fetch on a single-connection
                 # provider, then hold the claim for this item.
-                await self.provider_gate.begin_transfer()
+                try:
+                    async with self._stopped_by_cancel():
+                        await self.provider_gate.begin_transfer()
+                except _DownloadCancelled:
+                    await self._settle_cancelled(item, item.get("temp_path"))
+                    continue
             if item.get("status") != "queued" or not any(i is item for i in self._download_cart):
                 continue  # removed while waiting for the provider
             try:
@@ -1739,7 +1774,7 @@ class CartService:
         except OSError as exc:
             logger.warning("Could not remove %s: %s", path, exc)
 
-    async def _settle_cancelled(self, item: dict, temp_path: str) -> None:
+    async def _settle_cancelled(self, item: dict, temp_path: str | None) -> None:
         """Record that the user cancelled *item* and drop its partial file."""
         item["status"] = "cancelled"
         item["error"] = "Cancelled by user"
@@ -1839,7 +1874,7 @@ class CartService:
             player_headers = get_player_headers(player_profile)
             player_headers["Connection"] = "close"
 
-            timeout = httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0)
+            timeout = httpx.Timeout(connect=30.0, read=120.0, write=30.0, pool=30.0)
             max_retries = 5
             retry_base_delay = 30
             RETRYABLE_CODES = {429, 458, 500, 502, 503, 504, 551}
@@ -1861,14 +1896,17 @@ class CartService:
             download_complete = False
             can_resume = True
 
-            for attempt in range(1, max_retries + 1):
-                if download_complete or download_failed:
-                    break
+            connection_error: httpx.TransportError | None = None
+            furthest = 0  # most bytes received before a lost connection
+            attempt = 0
+            while attempt < max_retries and not download_complete and not download_failed:
+                attempt += 1
                 if attempt > 1:
-                    delay = retry_base_delay * attempt
+                    delay = NETWORK_RETRY_DELAYS[attempt - 2] if connection_error else retry_base_delay * attempt
                     self._download_progress["paused"] = True
                     self._download_progress["pause_remaining"] = delay
-                    item["error"] = f"Retrying in {delay}s ({attempt}/{max_retries})"
+                    reason = "Connection lost. " if connection_error else ""
+                    item["error"] = f"{reason}Retrying in {delay}s ({attempt}/{max_retries})"
                     self.save_cart()
                     if getattr(self, 'log_service', None):
                         await getattr(self, 'log_service', None).log("cart", "warning",
@@ -1882,8 +1920,7 @@ class CartService:
                     remaining = delay
                     while remaining > 0:
                         if self._download_cancel_event.is_set():
-                            await self._settle_cancelled(item, temp_path)
-                            return
+                            raise _DownloadCancelled
                         await asyncio.sleep(min(1.0, remaining))
                         remaining -= 1
                         self._download_progress["pause_remaining"] = round(remaining, 1)
@@ -1891,200 +1928,221 @@ class CartService:
                     self._download_progress["pause_remaining"] = 0
                     item["error"] = None
                     if self.provider_gate is not None:
-                        await self.provider_gate.begin_transfer()
+                        async with self._stopped_by_cancel():
+                            await self.provider_gate.begin_transfer()
 
-                while not download_complete and not download_failed:
-                    request_headers = dict(player_headers)
-                    if downloaded > 0:
-                        request_headers["Range"] = f"bytes={downloaded}-"
-                    async with httpx.AsyncClient(headers=request_headers, timeout=timeout, follow_redirects=True) as client:
-                        async with client.stream("GET", upstream_url) as response:
-                            if response.status_code in RETRYABLE_CODES and attempt < max_retries:
-                                break
-                            if response.status_code >= 400:
-                                if not item.get("retried_once") and response.status_code not in RETRYABLE_CODES:
-                                    # Auto-retry once for non-retryable HTTP errors
-                                    item["retried_once"] = True
-                                    item["status"] = "queued"
-                                    item["error"] = f"Retrying: HTTP {response.status_code}"
-                                    self._discard_transient_item_metadata(item, include_episode_info=False)
-                                    self.save_cart()
-                                    if getattr(self, 'log_service', None):
-                                        await getattr(self, 'log_service', None).log("cart", "warning",
-                                            f"Auto-retry (HTTP {response.status_code}): {item.get('name', 'Unknown')}",
-                                            {"http_status": response.status_code})
-                                    download_failed = True
-                                    break
-                                else:
-                                    item["status"] = "failed"
-                                    item["error"] = f"HTTP {response.status_code}"
-                                    self._discard_transient_item_metadata(item)
-                                    self.save_cart()
-                                    if getattr(self, 'log_service', None):
-                                        await getattr(self, 'log_service', None).log("cart", "error",
-                                            f"Download failed: {item.get('name', 'Unknown')} — HTTP {response.status_code}",
-                                            {"http_status": response.status_code})
-                                    await self.notification_service.send_download_file_notification(item)
-                                    await self._emit_webhook("download.item.failed", self._webhook_item(item, include_error=True))
-                                    try:
-                                        if os.path.exists(temp_path):
-                                            os.remove(temp_path)
-                                    except OSError:
-                                        pass
-                                    download_failed = True
-                                    break
-                            item["error"] = None
-
-                            # When resuming (downloaded > 0), verify the server
-                            # actually honoured the Range request.  A 200 OK means
-                            # the server is re-sending the entire file; appending
-                            # that onto the existing partial temp file would produce
-                            # a corrupted (doubled) file.  Reset and start fresh.
-                            if downloaded > 0 and response.status_code == 200:
-                                logger.warning(
-                                    "[DOWNLOAD] Server returned 200 for Range request "
-                                    "(expected 206). Truncating temp file and restarting "
-                                    "download for '%s'.", item.get("name"),
-                                )
-                                try:
-                                    with open(temp_path, "wb"):
-                                        pass  # truncate
-                                except OSError:
-                                    pass
-                                downloaded = 0
-                                total = 0
-                                can_resume = False
-                            elif downloaded > 0 and response.status_code == 206:
-                                range_start = re.match(
-                                    r"bytes\s+(\d+)-", response.headers.get("content-range", "")
-                                )
-                                if range_start and int(range_start.group(1)) != downloaded:
-                                    logger.warning(
-                                        "[DOWNLOAD] Server resumed '%s' at byte %s instead of %d; starting again.",
-                                        item.get("name"), range_start.group(1), downloaded,
-                                    )
-                                    with open(temp_path, "wb"):
-                                        pass
-                                    downloaded = 0
-                                    total = 0
-                                    can_resume = False
-                                    continue
-
-                            if total == 0:
-                                content_range = response.headers.get("content-range", "")
-                                if content_range and "/" in content_range:
-                                    try:
-                                        total = int(content_range.split("/")[-1])
-                                    except (ValueError, IndexError):
-                                        pass
-                                if not total:
-                                    total = int(response.headers.get("content-length", 0))
-                                self._download_progress["total_bytes"] = total
-                                if total > 0:
-                                    item["expected_size"] = total
-
-                            segment_start_time = time.time()
-                            should_reconnect = False
-                            pause_requested = False
-                            cancelled = False
-                            with open(temp_path, "ab") as f:
-                                async for chunk in response.aiter_bytes(chunk_size=chunk_size):
-                                    if self._download_cancel_event.is_set():
-                                        cancelled = True
+                try:
+                    async with self._stopped_by_cancel():
+                        while not download_complete and not download_failed:
+                            request_headers = dict(player_headers)
+                            if downloaded > 0:
+                                request_headers["Range"] = f"bytes={downloaded}-"
+                            async with httpx.AsyncClient(headers=request_headers, timeout=timeout, follow_redirects=True) as client:
+                                async with client.stream("GET", upstream_url) as response:
+                                    if response.status_code in RETRYABLE_CODES and attempt < max_retries:
                                         break
-                                    if self._queue_paused:
-                                        pause_requested = True
-                                        break
-                                    f.write(chunk)
-                                    downloaded += len(chunk)
-                                    window_bytes += len(chunk)
-                                    now_speed = time.time()
-                                    speed_samples.append((now_speed, downloaded))
-                                    cutoff = now_speed - speed_window_duration
-                                    while speed_samples and speed_samples[0][0] < cutoff:
-                                        speed_samples.pop(0)
-                                    if len(speed_samples) >= 2:
-                                        dt = speed_samples[-1][0] - speed_samples[0][0]
-                                        db = speed_samples[-1][1] - speed_samples[0][1]
-                                        speed = db / dt if dt > 0 else 0
-                                    else:
-                                        elapsed = now_speed - start_time
-                                        speed = downloaded / elapsed if elapsed > 0 else 0
-                                    # ETA speed — longer window for stable remaining-time estimate
-                                    eta_speed_samples.append((now_speed, downloaded))
-                                    eta_cutoff = now_speed - eta_speed_window_duration
-                                    while eta_speed_samples and eta_speed_samples[0][0] < eta_cutoff:
-                                        eta_speed_samples.pop(0)
-                                    if len(eta_speed_samples) >= 2:
-                                        eta_dt = eta_speed_samples[-1][0] - eta_speed_samples[0][0]
-                                        eta_db = eta_speed_samples[-1][1] - eta_speed_samples[0][1]
-                                        eta_speed = eta_db / eta_dt if eta_dt > 0 else speed
-                                    else:
-                                        eta_speed = speed
-                                    self._download_progress["bytes_downloaded"] = downloaded
-                                    self._download_progress["speed"] = speed
-                                    self._download_progress["eta_speed"] = eta_speed
-                                    item["progress"] = round((downloaded / total) * 100, 1) if total > 0 else 0
-                                    if time.time() - last_save > 5:
-                                        self.save_cart()
-                                        last_save = time.time()
-                                    if bw_limit > 0:
-                                        now = time.time()
-                                        window_elapsed = now - window_start
-                                        if window_bytes >= bw_limit:
-                                            sleep_time = max(0, 1.0 - window_elapsed)
-                                            if sleep_time > 0:
-                                                await asyncio.sleep(sleep_time)
-                                            window_start = time.time()
-                                            window_bytes = 0
-                                        elif window_elapsed >= 1.0:
-                                            window_start = now
-                                            window_bytes = 0
-                                    if pause_interval > 0 and pause_duration > 0:
-                                        now = time.time()
-                                        if now - last_pause_time >= pause_interval:
-                                            self._download_progress["paused"] = True
-                                            self._download_progress["pause_remaining"] = pause_duration
-                                            remaining = pause_duration
-                                            while remaining > 0:
-                                                if self._download_cancel_event.is_set():
-                                                    break
-                                                await asyncio.sleep(min(1.0, remaining))
-                                                remaining -= 1
-                                                self._download_progress["pause_remaining"] = round(remaining, 1)
-                                            self._download_progress["paused"] = False
-                                            self._download_progress["pause_remaining"] = 0
-                                            last_pause_time = time.time()
-                                            window_start = time.time()
-                                            window_bytes = 0
-                                    if can_resume and burst_reconnect > 0 and (time.time() - segment_start_time) >= burst_reconnect:
-                                        if total == 0 or downloaded < total:
-                                            should_reconnect = True
+                                    if response.status_code >= 400:
+                                        if not item.get("retried_once") and response.status_code not in RETRYABLE_CODES:
+                                            # Auto-retry once for non-retryable HTTP errors
+                                            item["retried_once"] = True
+                                            item["status"] = "queued"
+                                            item["error"] = f"Retrying: HTTP {response.status_code}"
+                                            self._discard_transient_item_metadata(item, include_episode_info=False)
+                                            self.save_cart()
+                                            if getattr(self, 'log_service', None):
+                                                await getattr(self, 'log_service', None).log("cart", "warning",
+                                                    f"Auto-retry (HTTP {response.status_code}): {item.get('name', 'Unknown')}",
+                                                    {"http_status": response.status_code})
+                                            download_failed = True
                                             break
-                            if cancelled:
-                                await self._settle_cancelled(item, temp_path)
-                                return
-                            if pause_requested:
-                                self._download_progress["speed"] = 0
-                                self._download_progress["eta_speed"] = 0
-                                self.save_cart()
-                                if self.provider_gate is not None:
-                                    # Queue is user-paused: no bytes flow, let
-                                    # background refresh work use the upstream.
-                                    self.provider_gate.end_transfer()
-                                if not await self._wait_for_queue_resume():
-                                    await self._settle_cancelled(item, temp_path)
-                                    return
-                                if self.provider_gate is not None:
-                                    await self.provider_gate.begin_transfer()
-                                continue
-                            if should_reconnect:
-                                reconnect_count += 1
-                                speed_samples.clear()
-                                continue
-                            download_complete = True
-                if download_complete:
-                    break
+                                        else:
+                                            item["status"] = "failed"
+                                            item["error"] = f"HTTP {response.status_code}"
+                                            self._discard_transient_item_metadata(item)
+                                            self.save_cart()
+                                            if getattr(self, 'log_service', None):
+                                                await getattr(self, 'log_service', None).log("cart", "error",
+                                                    f"Download failed: {item.get('name', 'Unknown')} — HTTP {response.status_code}",
+                                                    {"http_status": response.status_code})
+                                            await self.notification_service.send_download_file_notification(item)
+                                            await self._emit_webhook("download.item.failed", self._webhook_item(item, include_error=True))
+                                            try:
+                                                if os.path.exists(temp_path):
+                                                    os.remove(temp_path)
+                                            except OSError:
+                                                pass
+                                            download_failed = True
+                                            break
+                                    item["error"] = None
+
+                                    # When resuming (downloaded > 0), verify the server
+                                    # actually honoured the Range request.  A 200 OK means
+                                    # the server is re-sending the entire file; appending
+                                    # that onto the existing partial temp file would produce
+                                    # a corrupted (doubled) file.  Reset and start fresh.
+                                    if downloaded > 0 and response.status_code == 200:
+                                        logger.warning(
+                                            "[DOWNLOAD] Server returned 200 for Range request "
+                                            "(expected 206). Truncating temp file and restarting "
+                                            "download for '%s'.", item.get("name"),
+                                        )
+                                        try:
+                                            with open(temp_path, "wb"):
+                                                pass  # truncate
+                                        except OSError:
+                                            pass
+                                        downloaded = 0
+                                        total = 0
+                                        can_resume = False
+                                    elif downloaded > 0 and response.status_code == 206:
+                                        range_start = re.match(
+                                            r"bytes\s+(\d+)-", response.headers.get("content-range", "")
+                                        )
+                                        if range_start and int(range_start.group(1)) != downloaded:
+                                            logger.warning(
+                                                "[DOWNLOAD] Server resumed '%s' at byte %s instead of %d; starting again.",
+                                                item.get("name"), range_start.group(1), downloaded,
+                                            )
+                                            with open(temp_path, "wb"):
+                                                pass
+                                            downloaded = 0
+                                            total = 0
+                                            can_resume = False
+                                            continue
+
+                                    if total == 0:
+                                        content_range = response.headers.get("content-range", "")
+                                        if content_range and "/" in content_range:
+                                            try:
+                                                total = int(content_range.split("/")[-1])
+                                            except (ValueError, IndexError):
+                                                pass
+                                        if not total:
+                                            total = int(response.headers.get("content-length", 0))
+                                        self._download_progress["total_bytes"] = total
+                                        if total > 0:
+                                            item["expected_size"] = total
+
+                                    segment_start_time = time.time()
+                                    should_reconnect = False
+                                    pause_requested = False
+                                    cancelled = False
+                                    with open(temp_path, "ab") as f:
+                                        async for chunk in response.aiter_bytes(chunk_size=chunk_size):
+                                            if self._download_cancel_event.is_set():
+                                                cancelled = True
+                                                break
+                                            if self._queue_paused:
+                                                pause_requested = True
+                                                break
+                                            f.write(chunk)
+                                            downloaded += len(chunk)
+                                            window_bytes += len(chunk)
+                                            now_speed = time.time()
+                                            speed_samples.append((now_speed, downloaded))
+                                            cutoff = now_speed - speed_window_duration
+                                            while speed_samples and speed_samples[0][0] < cutoff:
+                                                speed_samples.pop(0)
+                                            if len(speed_samples) >= 2:
+                                                dt = speed_samples[-1][0] - speed_samples[0][0]
+                                                db = speed_samples[-1][1] - speed_samples[0][1]
+                                                speed = db / dt if dt > 0 else 0
+                                            else:
+                                                elapsed = now_speed - start_time
+                                                speed = downloaded / elapsed if elapsed > 0 else 0
+                                            # ETA speed — longer window for stable remaining-time estimate
+                                            eta_speed_samples.append((now_speed, downloaded))
+                                            eta_cutoff = now_speed - eta_speed_window_duration
+                                            while eta_speed_samples and eta_speed_samples[0][0] < eta_cutoff:
+                                                eta_speed_samples.pop(0)
+                                            if len(eta_speed_samples) >= 2:
+                                                eta_dt = eta_speed_samples[-1][0] - eta_speed_samples[0][0]
+                                                eta_db = eta_speed_samples[-1][1] - eta_speed_samples[0][1]
+                                                eta_speed = eta_db / eta_dt if eta_dt > 0 else speed
+                                            else:
+                                                eta_speed = speed
+                                            self._download_progress["bytes_downloaded"] = downloaded
+                                            self._download_progress["speed"] = speed
+                                            self._download_progress["eta_speed"] = eta_speed
+                                            item["progress"] = round((downloaded / total) * 100, 1) if total > 0 else 0
+                                            if time.time() - last_save > 5:
+                                                self.save_cart()
+                                                last_save = time.time()
+                                            if bw_limit > 0:
+                                                now = time.time()
+                                                window_elapsed = now - window_start
+                                                if window_bytes >= bw_limit:
+                                                    sleep_time = max(0, 1.0 - window_elapsed)
+                                                    if sleep_time > 0:
+                                                        await asyncio.sleep(sleep_time)
+                                                    window_start = time.time()
+                                                    window_bytes = 0
+                                                elif window_elapsed >= 1.0:
+                                                    window_start = now
+                                                    window_bytes = 0
+                                            if pause_interval > 0 and pause_duration > 0:
+                                                now = time.time()
+                                                if now - last_pause_time >= pause_interval:
+                                                    self._download_progress["paused"] = True
+                                                    self._download_progress["pause_remaining"] = pause_duration
+                                                    remaining = pause_duration
+                                                    while remaining > 0:
+                                                        if self._download_cancel_event.is_set():
+                                                            break
+                                                        await asyncio.sleep(min(1.0, remaining))
+                                                        remaining -= 1
+                                                        self._download_progress["pause_remaining"] = round(remaining, 1)
+                                                    self._download_progress["paused"] = False
+                                                    self._download_progress["pause_remaining"] = 0
+                                                    last_pause_time = time.time()
+                                                    window_start = time.time()
+                                                    window_bytes = 0
+                                            if can_resume and burst_reconnect > 0 and (time.time() - segment_start_time) >= burst_reconnect:
+                                                if total == 0 or downloaded < total:
+                                                    should_reconnect = True
+                                                    break
+                                    if cancelled:
+                                        raise _DownloadCancelled
+                                    if pause_requested:
+                                        self._download_progress["speed"] = 0
+                                        self._download_progress["eta_speed"] = 0
+                                        self.save_cart()
+                                        if self.provider_gate is not None:
+                                            # Queue is user-paused: no bytes flow, let
+                                            # background refresh work use the upstream.
+                                            self.provider_gate.end_transfer()
+                                        if not await self._wait_for_queue_resume():
+                                            raise _DownloadCancelled
+                                        if self.provider_gate is not None:
+                                            await self.provider_gate.begin_transfer()
+                                        continue
+                                    if should_reconnect:
+                                        reconnect_count += 1
+                                        speed_samples.clear()
+                                        continue
+                                    download_complete = True
+                except httpx.UnsupportedProtocol:
+                    raise
+                except httpx.TransportError as exc:
+                    if total and downloaded == total:
+                        download_complete = True  # everything had arrived
+                        continue
+                    if downloaded > furthest:
+                        # It is getting somewhere: allow the full number of tries again.
+                        furthest = downloaded
+                        attempt = 1
+                    elif attempt == max_retries:
+                        item["retried_once"] = True  # enough tries: do not start all over
+                        raise ConnectionError(
+                            f"The connection to the provider was lost {max_retries} times ({str(exc) or type(exc).__name__})"
+                        ) from exc
+                    connection_error = exc
+                    logger.warning(
+                        "[DOWNLOAD] Connection lost for '%s' at %d bytes: %s",
+                        item.get("name"), downloaded, str(exc) or type(exc).__name__,
+                    )
+                else:
+                    connection_error = None
 
             if item.get("status") == "downloading" and not download_failed:
                 # Verify download integrity — exact byte match, of what was
@@ -2245,21 +2303,25 @@ class CartService:
                 self._download_progress["paused"] = False
                 self._download_progress["pause_remaining"] = 0
 
+        except _DownloadCancelled:
+            await self._settle_cancelled(item, temp_path)
+
         except Exception as e:
-            logger.error(f"Download error for {item.get('name')}: {e}")
+            reason = str(e) or type(e).__name__
+            logger.error(f"Download error for {item.get('name')}: {reason}")
             if item.get("status") == "completed":
                 return  # the file is in place, only what follows it went wrong
             if not item.get("retried_once"):
                 # Auto-retry once
                 item["retried_once"] = True
                 item["status"] = "queued"
-                item["error"] = f"Retrying: {str(e)[:100]}"
+                item["error"] = f"Retrying: {reason[:100]}"
                 self._discard_transient_item_metadata(item, include_episode_info=False)
                 self.save_cart()
                 if getattr(self, 'log_service', None):
                     await getattr(self, 'log_service', None).log("cart", "warning",
-                        f"Auto-retry (error): {item.get('name', 'Unknown')} — {str(e)[:100]}",
-                        {"error": str(e)})
+                        f"Auto-retry (error): {item.get('name', 'Unknown')} — {reason[:100]}",
+                        {"error": reason})
                 try:
                     if os.path.exists(temp_path):
                         os.remove(temp_path)
@@ -2269,13 +2331,13 @@ class CartService:
             else:
                 # Already retried — mark as failed permanently
                 item["status"] = "failed"
-                item["error"] = str(e)
+                item["error"] = reason
                 self._discard_transient_item_metadata(item)
                 self.save_cart()
                 if getattr(self, 'log_service', None):
                     await getattr(self, 'log_service', None).log("cart", "error",
                         f"Download failed after retry: {item.get('name', 'Unknown')}",
-                        {"error": str(e)})
+                        {"error": reason})
                 await self.notification_service.send_download_file_notification(item)
                 await self._emit_webhook("download.item.failed", self._webhook_item(item, include_error=True))
                 try:

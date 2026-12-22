@@ -448,3 +448,99 @@ def test_unreadable_settings_are_copied_before_being_replaced(tmp_path):
     config.load()
     config.save()
     assert (tmp_path / "config.json.unreadable").read_text() == '{"sources": ['
+
+
+# ---------------------------------------------------------------------------
+# A provider that comes and goes
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def quick_retries(monkeypatch):
+    monkeypatch.setattr(cart_module, "NETWORK_RETRY_DELAYS", (0, 0, 0, 0))
+
+
+def _content(item: dict) -> bytes:
+    with open(item["file_path"], "rb") as f:
+        return f.read()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resumable", [True, False])
+async def test_download_goes_on_after_lost_connections(start, provider, quick_retries, resumable):
+    provider.file_size = BIG
+    provider.resumable = resumable
+    provider.cuts = [600_000] * 4 if resumable else [1_500_000] * 3
+    async with start() as (cart, api):
+        await api.post("/api/cart", json=_movie(1000))
+        await _until(lambda: _idle(cart))
+        assert cart.cart[0]["status"] == "completed", cart.cart[0]["error"]
+        assert _content(cart.cart[0]) == provider.media(0, BIG)
+        assert not cart.cart[0].get("retried_once")
+
+
+@pytest.mark.asyncio
+async def test_connection_always_cut_at_the_same_place_ends_in_a_failure(start, provider, quick_retries):
+    provider.file_size = BIG
+    provider.resumable = False
+    provider.cuts = [1_500_000] * 50
+    async with start() as (cart, api):
+        await api.post("/api/cart", json=_movie(1000))
+        await _until(lambda: _idle(cart))
+        assert cart.cart[0]["status"] == "failed"
+        assert "connection to the provider was lost" in cart.cart[0]["error"]
+        assert len(provider.cuts) > 40
+        assert os.listdir(cart.config_service.get_download_temp_path()) == []
+
+
+@pytest.mark.asyncio
+async def test_short_outage_does_not_fail_the_queue(start, provider, monkeypatch):
+    monkeypatch.setattr(cart_module, "NETWORK_RETRY_DELAYS", (1, 1, 1, 1))
+    async with start() as (cart, api):
+        connect = httpx.AsyncHTTPTransport.handle_async_request
+        down = True
+
+        async def unreachable(self, request):
+            if down:
+                raise httpx.ConnectError("All connection attempts failed")
+            return await connect(self, request)
+
+        monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", unreachable)
+        selections = [_movie(1000 + n, name=f"Movie {n}") for n in range(3)]
+        await api.post("/api/cart/batch", json={"selections": selections})
+        await _until(lambda: "Connection lost" in (cart.cart[0]["error"] or ""))
+        down = False
+        await _until(lambda: _idle(cart))
+        assert [item["status"] for item in cart.cart] == ["completed"] * 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait", ["stalled", "retry"])
+async def test_cancel_is_immediate_while_the_provider_is_silent(start, provider, wait):
+    provider.file_size = BIG
+    if wait == "stalled":
+        provider.stalled.set()
+    else:
+        provider.cuts = [600_000]
+    async with start() as (cart, api):
+        await api.post("/api/cart/batch", json={"selections": [_movie(1000), _movie(1001, name="Spring")]})
+        if wait == "stalled":
+            await _until(lambda: cart._download_progress["bytes_downloaded"] > 0)
+            await asyncio.sleep(0.2)
+        else:
+            await _until(lambda: "Connection lost" in (cart.cart[0]["error"] or ""))
+        assert (await api.post("/api/cart/cancel")).status_code == 200
+        await _until(lambda: cart.cart[0]["status"] == "cancelled", seconds=2)
+        provider.stalled.clear()
+        await _until(lambda: _idle(cart))
+        assert cart.cart[1]["status"] == "completed"
+        assert os.listdir(cart.config_service.get_download_temp_path()) == []
+
+
+def test_missing_names_still_give_a_file_name(tmp_path, provider):
+    _write_config(tmp_path, provider.url)
+    cart = cart_module.CartService(ConfigService(str(tmp_path)), None, None, None)
+    episode = {"content_type": "series", "name": "Pilot", "series_name": None, "season": "1", "episode_num": 2}
+    assert os.path.basename(cart.build_download_filepath(episode)) == "Pilot S01E02.mp4"
+    movie = {"content_type": "vod", "name": None, "container_extension": "mkv"}
+    assert os.path.basename(cart.build_download_filepath(movie)) == "untitled.mkv"

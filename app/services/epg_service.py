@@ -173,34 +173,69 @@ class EpgService:
     # Merge (runs in a thread: parsing takes seconds on a large guide)
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _parse_guide(data: bytes | None) -> etree._Element | None:
+        """The guide in *data*, or ``None`` when it holds no channel and no programme."""
+        if not data:
+            return None
+        try:
+            root = etree.parse(io.BytesIO(data), etree.XMLParser(recover=True)).getroot()
+        except etree.XMLSyntaxError:
+            return None
+        if root is None or (root.find("channel") is None and root.find("programme") is None):
+            return None
+        return root
+
+    def _read_guide_file(self) -> etree._Element:
+        try:
+            with open(self.epg_cache_file, "rb") as f:
+                root = self._parse_guide(f.read())
+        except OSError:
+            root = None
+        return root if root is not None else etree.Element("tv")
+
     def _merge_and_save(
         self, sources: list[dict], results: list[bytes | None], last_refresh: str
-    ) -> tuple[dict[str, int], int]:
-        """Merge the guides of *sources* into the cache file. Returns totals and its size."""
+    ) -> tuple[dict[str, int], int] | None:
+        """Merge the guides of *sources* into the cache file. Returns totals and its size.
+
+        Returns ``None``, and leaves the file alone, when no source sent a guide.
+        """
         merged_root = etree.Element("tv", attrib={"generator-info-name": "XtreamFilter Merged EPG"})
         totals = dict.fromkeys(
             ("channels_included", "channels_excluded", "programmes_included", "programmes_excluded"), 0
         )
+        previous: etree._Element | None = None
+        updated = 0
         for source, epg_data in zip(sources, results, strict=True):
-            if epg_data is None:
-                continue
             source_id = source.get("id", "unknown")
+            root = self._parse_guide(epg_data)
+            prefix = f"{source_id}_".lower()
+            is_new = root is not None
+            if root is None:
+                # No usable answer: keep what the last guide had for this source.
+                logger.warning(f"No guide received from source '{source.get('name', source_id)}', keeping its previous one")
+                if previous is None:
+                    previous = self._read_guide_file()
+                root = previous
+            updated += is_new
             valid_epg_ids = self._get_filtered_epg_ids_for_source(source)
-            try:
-                root = etree.parse(io.BytesIO(epg_data), etree.XMLParser(recover=True)).getroot()
-                for tag, id_field, label in (("channel", "id", "channels"), ("programme", "channel", "programmes")):
-                    for element in root.findall(tag):
-                        original_id = element.get(id_field, "")
-                        if original_id:
-                            new_id = f"{source_id}_{original_id}".lower()
-                            if valid_epg_ids is not None and new_id not in valid_epg_ids:
-                                totals[f"{label}_excluded"] += 1
-                                continue
-                            element.set(id_field, new_id)
-                        merged_root.append(element)
-                        totals[f"{label}_included"] += 1
-            except Exception as e:
-                logger.error(f"Error parsing EPG from source '{source.get('name', source_id)}': {e}")
+            for tag, id_field, label in (("channel", "id", "channels"), ("programme", "channel", "programmes")):
+                for element in root.findall(tag):
+                    new_id = element.get(id_field, "")
+                    if is_new and new_id:
+                        new_id = f"{prefix}{new_id}".lower()
+                    elif not is_new and not new_id.startswith(prefix):
+                        continue
+                    if new_id:
+                        if valid_epg_ids is not None and new_id not in valid_epg_ids:
+                            totals[f"{label}_excluded"] += 1
+                            continue
+                        element.set(id_field, new_id)
+                    merged_root.append(element)
+                    totals[f"{label}_included"] += 1
+        if not updated and os.path.exists(self.epg_cache_file):
+            return None
         merged_data = etree.tostring(merged_root, encoding="UTF-8", xml_declaration=True, pretty_print=False)
 
         # Written beside the current file, so that a reader never gets half a guide.
@@ -213,6 +248,8 @@ class EpgService:
         except OSError as write_err:
             logger.error(f"Failed to write EPG cache to disk: {write_err}")
 
+        if not updated:
+            return None
         conn = db_connect(self.db_path)
         try:
             conn.execute("INSERT OR REPLACE INTO epg_meta (id, last_refresh) VALUES (1, ?)", (last_refresh,))
@@ -243,7 +280,13 @@ class EpgService:
 
             results = await asyncio.gather(*(self._fetch_epg_from_source(s) for s in enabled_sources))
             last_refresh = datetime.now().isoformat()
-            total_stats, size = await asyncio.to_thread(self._merge_and_save, enabled_sources, results, last_refresh)
+            merged = await asyncio.to_thread(self._merge_and_save, enabled_sources, results, last_refresh)
+            if merged is None:
+                # The date stays as it was, so that the next check tries again.
+                self._epg_cache["data"] = True
+                logger.warning("EPG refresh failed: no source sent a guide")
+                return
+            total_stats, size = merged
 
             async with self._epg_cache_lock:
                 self._epg_cache["data"] = True  # sentinel — bytes live on disk only

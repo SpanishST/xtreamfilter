@@ -236,9 +236,14 @@ class XtreamService:
                 return []
             data = response.json()
             episodes: list[dict] = []
-            series_info = data.get("info", {})
-            series_name = series_info.get("name", "") or series_info.get("title", "")
-            for season_num, season_episodes in data.get("episodes", {}).items():
+            series_info = data.get("info")
+            if not isinstance(series_info, dict):
+                series_info = {}  # panels send [] for "nothing"
+            series_name = series_info.get("name") or series_info.get("title") or ""
+            seasons = data.get("episodes") or {}
+            if isinstance(seasons, list):
+                seasons = dict(enumerate(seasons))
+            for season_num, season_episodes in seasons.items():
                 season_size = len(season_episodes) if isinstance(season_episodes, list) else 0
                 for ep in season_episodes:
                     raw_ep_num = ep.get("episode_num", 0)
@@ -252,7 +257,7 @@ class XtreamService:
                             "season": parsed_season or str(season_num),
                             "episode_num": norm_ep_num,
                             "title": raw_title,
-                            "container_extension": ep.get("container_extension", "mp4"),
+                            "container_extension": ep.get("container_extension") or "mp4",
                             "info": compact_episode_info(ep.get("info", {})),
                             "series_name": series_name,
                         }

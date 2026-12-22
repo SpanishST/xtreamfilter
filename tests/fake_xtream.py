@@ -54,6 +54,7 @@ EPISODE_TITLES = ("First Light", "Crevasse", "The Replacement", "Thaw", "Open Wa
 VOD_GROUPS = ("FR| DRAMA", "FR| 4K | DOLBY", "ADULTS 18+")
 SERIES_GROUP = "FR| SERIES"
 FILLER_MOVIES = 130
+_BLOCK = os.urandom(100_003)
 
 
 class FakeXtream:
@@ -66,6 +67,12 @@ class FakeXtream:
         self.media_dir = Path(media_dir) if media_dir else None
         #: Media paths that answer with this HTTP status.
         self.failing: dict[str, int] = {}
+        #: The next media answers are cut after this many bytes, one entry each.
+        self.cuts: list[int] = []
+        #: While set, media answers stop halfway and the connection stays open.
+        self.stalled = threading.Event()
+        #: Whether a download can go on from where it stopped.
+        self.resumable = True
         #: Extra movies released while the tests run: (name, tmdb id).
         self.released: list[tuple[str, int]] = []
         #: Extra episodes added to the last season of every series.
@@ -233,6 +240,13 @@ class FakeXtream:
 
     # -- HTTP --------------------------------------------------------------
 
+    @staticmethod
+    def media(start: int, count: int) -> bytes:
+        """*count* bytes of the media file from *start*: the same on every request."""
+        offset = start % len(_BLOCK)
+        repeat = (offset + count) // len(_BLOCK) + 1
+        return (_BLOCK * repeat)[offset : offset + count]
+
     def _answer(self, handler: BaseHTTPRequestHandler, body: bool) -> None:
         url = urlsplit(handler.path)
         self.requests.append(handler.path)
@@ -279,7 +293,7 @@ class FakeXtream:
         content = sample.read_bytes() if sample and sample.is_file() and path.endswith(".mp4") else None
         size = len(content) if content else self.file_size
         start, end = 0, size - 1
-        match = re.match(r"bytes=(\d+)-(\d*)", handler.headers.get("Range", ""))
+        match = re.match(r"bytes=(\d+)-(\d*)", handler.headers.get("Range", "")) if self.resumable else None
         if match:
             start = int(match[1])
             end = min(int(match[2] or end), end)
@@ -293,12 +307,18 @@ class FakeXtream:
         if not body:
             return
         step = 64 * 1024
-        block = os.urandom(step)
+        left = self.cuts.pop(0) if self.cuts else size
         try:
             while start <= end:
-                count = min(step, end - start + 1)
-                handler.wfile.write(content[start : start + count] if content else block[:count])
+                if left <= 0:
+                    handler.close_connection = True
+                    return
+                while self.stalled.is_set() and start >= size // 2:
+                    time.sleep(0.05)
+                count = min(step, end - start + 1, left)
+                handler.wfile.write(content[start : start + count] if content else self.media(start, count))
                 start += count
+                left -= count
                 if self.speed:
                     time.sleep(count / self.speed)
         except (BrokenPipeError, ConnectionError):

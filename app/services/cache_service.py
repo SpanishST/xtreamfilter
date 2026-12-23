@@ -68,14 +68,16 @@ REFRESH_SOURCE_KEYS = tuple(step[0] for step in REFRESH_STEP_DEFINITIONS)
 # Share of each list in the progress of a refresh: the groups take no time next to the titles.
 _STEP_WEIGHTS = {"live_streams": 3, "vod_streams": 6, "series": 3}
 # The percentage once everything is fetched, then once it is saved.
-_FETCHED_PERCENT = 80
-_SAVED_PERCENT = 95
+_FETCHED_PERCENT = 60
+_SAVED_PERCENT = 85
+_PREPARED_PERCENT = 95
 # What the catalogue takes of the bar when the TV guide comes after it, and
 # what the downloads take of the rest.
 _SHARE_BEFORE_GUIDE = 0.75
 _GUIDE_DOWNLOAD_SHARE = 0.7
 # While a list arrives or is saved, the pages are told this often at most.
 _PROGRESS_PACE_SECONDS = 0.5
+_KIND_NAMES = {"live": "channels", "vod": "movies", "series": "series"}
 # Titles kept in memory for all the views together, at 8 bytes each.
 _MOST_LISTED_TITLES = 3_000_000
 _MOST_RECENT_VIEWS = 6
@@ -1119,8 +1121,12 @@ class CacheService:
         worker: BackgroundWorker,
         full_lists: dict[str, dict[str, SavedList]],
         on_progress: Callable[[str, float], None] | None = None,
+        on_prepare: Callable[[str, float], None] | None = None,
     ) -> None:
-        """Save the catalogue in the background. ``on_progress(source id, share done)`` is called along the way.
+        """Save the catalogue in the background, then prepare what Browse shows of it.
+
+        ``on_progress(source id, share done)`` is called along the first part,
+        and ``on_prepare(type of titles, share done)`` along the second.
 
         Memory only has the slim titles: the whole ones are in *full_lists*, by source.
         A save that is cancelled leaves valid titles. The next refresh completes it.
@@ -1143,7 +1149,7 @@ class CacheService:
             except BaseException:
                 self.invalidate_group_counts_cache()
                 raise
-        await self.prepare_browse(worker, replace=True)
+        await self.prepare_browse(worker, replace=True, on_progress=on_prepare)
 
     # ------------------------------------------------------------------
     # Source-info injection & stream index
@@ -1388,9 +1394,17 @@ class CacheService:
             recent = list(self._recent_views.values())
         return views + [view for view in recent if view[2].get("extra_where_params") in current]
 
-    def compute_views(self, views: list[list]) -> dict[str, Any]:
-        """Read each of *views*, and return all that is worth remembering. For the background process."""
-        for read, args, kwargs in views:
+    def compute_views(
+        self, views: list[list], on_progress: Callable[[str, float], None] | None = None
+    ) -> dict[str, Any]:
+        """Read each of *views*, and return all that is worth remembering. For the background process.
+
+        ``on_progress(type of titles, share done)`` is called before each one.
+        """
+        for number, (read, args, kwargs) in enumerate(views):
+            if on_progress is not None:
+                kinds = args[0] if args else ""
+                on_progress(kinds if isinstance(kinds, str) else kinds[0], number / len(views))
             getattr(self, read)(*args, **kwargs)
         return {
             name: getattr(self, name)
@@ -1399,18 +1413,27 @@ class CacheService:
             )
         }
 
-    async def prepare_browse(self, worker: BackgroundWorker, replace: bool = False) -> None:
+    async def prepare_browse(
+        self,
+        worker: BackgroundWorker,
+        replace: bool = False,
+        on_progress: Callable[[str, float], None] | None = None,
+    ) -> None:
         """Compute the usual views in the background, so that nobody waits for them.
 
         With *replace*, the catalogue has just changed: what was remembered
-        serves until the new views are there.
+        serves until the new views are there. *on_progress* is that of compute_views().
         """
         prepared = None
         generation = self._titles_generation
         try:
             path = worker.new_file()
             await worker.call(
-                "prepare_browse", config=self.config_service.config, views=self._usual_views(), path=path
+                "prepare_browse",
+                on_progress,
+                config=self.config_service.config,
+                views=self._usual_views(),
+                path=path,
             )
             with open(path, "rb") as file:
                 prepared = pickle.load(file)
@@ -2812,7 +2835,7 @@ class CacheService:
     async def _refresh_guide(self, progress: dict) -> None:
         """Bring the TV guide up to date, as the last part of a refresh. The catalogue is already in use."""
         guides = {result["source_id"]: result["guide"] for result in progress["source_results"]}
-        start = _SAVED_PERCENT * self._catalogue_share
+        start = _PREPARED_PERCENT * self._catalogue_share
 
         def tell(what: str, source_id: str, value: float) -> None:
             if what == "merged":
@@ -3128,6 +3151,19 @@ class CacheService:
                     )
                     self._show_progress(progress)
 
+                def prepared(kind: str, share: float) -> None:
+                    started = progress["phase"] == "browse"
+                    progress["phase"] = "browse"
+                    progress["current_source_name"] = _KIND_NAMES.get(kind, "")
+                    progress["current_step"] = "Preparing Browse"
+                    progress["percent"] = int(
+                        (_SAVED_PERCENT + share * (_PREPARED_PERCENT - _SAVED_PERCENT)) * self._catalogue_share
+                    )
+                    if started:
+                        self._show_progress(progress)
+                    else:
+                        self.save_refresh_progress(progress)
+
                 progress["phase"] = "saving"
                 progress["current_source_name"] = ""
                 progress["current_step"] = "Saving the catalogue"
@@ -3152,7 +3188,7 @@ class CacheService:
                 await self.rebuild_stream_source_map()
                 await asyncio.to_thread(self._rebuild_stream_index)
                 try:
-                    await self.save_cache_to_disk_async(worker, full_lists, saved)
+                    await self.save_cache_to_disk_async(worker, full_lists, saved, prepared)
                 except Exception:
                     persistence_failed = True
                     raise
@@ -3166,7 +3202,7 @@ class CacheService:
                     progress["current_source"] = total_sources
                     progress["current_source_name"] = "Browse categories"
                     progress["current_step"] = "Refreshing configured browse categories..."
-                    progress["percent"] = int(_SAVED_PERCENT * self._catalogue_share)
+                    progress["percent"] = int(_PREPARED_PERCENT * self._catalogue_share)
                     progress["summary"] = summary
                     await self.save_refresh_progress_async(progress, force=True)
                     await on_cache_refreshed()

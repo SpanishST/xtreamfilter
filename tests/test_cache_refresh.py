@@ -589,7 +589,9 @@ def test_progress_moves_while_lists_arrive_and_are_saved(tmp_path, monkeypatch):
     assert {movies(p)["received"] for p in first} == {0, 100, 200, 300, 400}
     assert {movies(p)["expected"] for p in first} == {0}
     saving = {p["percent"] for p in first if p["phase"] == "saving"}
-    assert min(saving) == 80 and max(saving) == 95 and len(saving) > 4
+    assert min(saving) == 60 and max(saving) == 85 and len(saving) > 4
+    preparing = {p["percent"] for p in first if p["phase"] == "browse"}
+    assert min(preparing) == 85 and max(preparing) < 95 and len(preparing) > 4
     assert {p["current_source_name"] for p in first if p["phase"] == "saving"} >= {"Primary"}
 
     # The second time, the size of each list is known: it counts while it arrives.
@@ -669,9 +671,12 @@ def test_the_guide_is_the_last_part_of_the_progress(tmp_path, monkeypatch):
         seen.clear()
         assert asyncio.run(cache.refresh_cache()) is True
         phases = list(dict.fromkeys(p["phase"] for p in seen))
-        assert phases == ["sources", "saving", "guide", "complete"]
+        assert phases == ["sources", "saving", "browse", "guide", "complete"]
         percents = [p["percent"] for p in seen]
         assert percents == sorted(percents) and percents[-1] == 100
+        browse = [p for p in seen if p["phase"] == "browse"]
+        assert {p["current_source_name"] for p in browse} >= {"", "movies", "series", "channels"}
+        assert browse[0]["percent"] == 63 and len({p["percent"] for p in browse}) >= 4
         during = [p for p in seen if p["phase"] == "guide"]
         assert 65 < during[0]["percent"] < 75 and during[-1]["percent"] == 99
         assert {p["source_results"][0]["guide"]["received"] for p in during} == {0, 100, 200, 400}

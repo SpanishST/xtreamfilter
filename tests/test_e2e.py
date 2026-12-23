@@ -1179,6 +1179,27 @@ def test_a_renamed_source_is_renamed_in_browse(page: Page):
 
 
 @requires_spa
+def test_browse_says_why_a_first_view_takes_time(page: Page):
+    held = []
+    page.route("**/api/browse?**", lambda route: held.append(route))
+    page.goto("/browse?type=vod")
+    results = page.get_by_role("region", name="Results")
+    expect(results.get_by_text("Sorting your titles")).to_be_visible()
+    expect(results.get_by_text("The first time takes a moment.")).to_be_visible()
+    held.pop().continue_()
+    expect(results.get_by_text(re.compile(r"^\d+ movies"))).to_be_visible()
+    expect(results.get_by_text("Sorting your titles")).to_have_count(0)
+
+    # Another order: the titles on screen stay there meanwhile.
+    page.get_by_label("Order").select_option(label="Name, A to Z")
+    expect(results.get_by_text("Sorting your titles")).to_be_visible()
+    expect(results.get_by_role("button").first).to_be_visible()
+    held.pop().continue_()
+    expect(results.get_by_text("from A to Z")).to_be_visible()
+    expect(results.get_by_text("Sorting your titles")).to_have_count(0)
+
+
+@requires_spa
 def test_settings_are_kept(page: Page):
     page.goto("/settings")
     page.get_by_label("Automatic refresh").select_option(label="Every 6 hours")

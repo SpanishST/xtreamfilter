@@ -98,9 +98,11 @@ def merge_guide(
     )
 
 
-def prepare_browse(data_dir: str, _send: Send, config: dict, views: list[list], path: str) -> None:
+def prepare_browse(data_dir: str, send: Send, config: dict, views: list[list], path: str) -> None:
     """Read what Browse shows first, and leave it in *path* for the web server."""
-    prepared = CacheService(_config(data_dir, config)).compute_views(views)
+    prepared = CacheService(_config(data_dir, config)).compute_views(
+        views, lambda kind, share: send("progress", [kind, share])
+    )
     with open(path, "wb") as file:
         pickle.dump(prepared, file, pickle.HIGHEST_PROTOCOL)
 

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Search, Settings2 } from "lucide-react";
+import { LoaderCircle, Search, Settings2 } from "lucide-react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
 import { useBrowse, useBrowseGroups, useCategoriesSummary } from "@/api/hooks/browse";
@@ -149,6 +149,9 @@ export default function BrowsePage() {
   const unit = oneType ? CONTENT_TYPES[oneType] : { one: "title", many: "titles" };
   const isId = /^tmdb:/i.test(settledSearch.trim());
   const found = browse.data?.total ?? 0;
+  // The server sorts a view the first time it is asked for, and remembers it.
+  const waiting = browse.isLoading || browse.isPlaceholderData;
+  const slow = useDebounced(waiting, 1000) && waiting;
   const sortText = live ? "" : (SORTS.find((sort) => sort.value === filters.sort)?.text ?? "");
   const filtersShown = !isPhone || filtersOpen;
 
@@ -324,7 +327,13 @@ export default function BrowsePage() {
       <section aria-label="Results" aria-busy={browse.isFetching} className="flex flex-col gap-4">
         <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-5 gap-y-2">
           <p aria-live="polite">
-            {browse.data && (
+            {browse.data && slow && (
+              <span className="flex items-center gap-2.5 text-muted-foreground">
+                <LoaderCircle className="size-[18px] animate-spin" aria-hidden />
+                Sorting your titles. The first time takes a moment.
+              </span>
+            )}
+            {browse.data && !slow && (
               <>
                 <strong className="font-semibold">
                   {isId ? plural(found, "title") : plural(found, unit.one, unit.many)}
@@ -375,7 +384,16 @@ export default function BrowsePage() {
         </div>
 
         {browse.isError && <Problem error={browse.error} onRetry={() => void browse.refetch()} />}
-        {browse.isLoading && <Loading label="Loading the catalogue" />}
+        {browse.isLoading && (
+          <div>
+            <Loading label={slow ? "Sorting your titles" : "Loading the catalogue"} className={cn(slow && "pb-1")} />
+            {slow && (
+              <p className="text-sm text-muted-foreground">
+                The first time takes a moment. After that, this list opens at once.
+              </p>
+            )}
+          </div>
+        )}
 
         {browse.data && titles.length === 0 && !browse.isPlaceholderData && (
           <Empty

@@ -22,7 +22,11 @@ const sizeOf = (steps: RefreshStepResult[]) => steps.reduce((sum, step) => sum +
 function describe(progress?: RefreshProgress): { label: string; sub: string } {
   const wait = "This takes a few minutes. You can keep using your current titles.";
   if (progress?.status === "waiting") return { label: "Waiting for the current download to finish", sub: wait };
-  if (progress?.phase === "categories") return { label: "Updating your categories", sub: "Almost done." };
+  if (progress?.phase === "categories") return { label: "Updating your categories", sub: "Looking for the titles that belong in each one." };
+  if (progress?.phase === "browse") {
+    const name = progress.current_source_name;
+    return { label: "Getting Browse ready", sub: `Sorting your ${name || "titles"}, so that they show at once.` };
+  }
   if (progress?.phase === "saving") {
     const name = progress.current_source_name;
     return { label: "Saving your catalogue", sub: name ? `Sorting the titles of ${name}.` : "Everything is fetched." };

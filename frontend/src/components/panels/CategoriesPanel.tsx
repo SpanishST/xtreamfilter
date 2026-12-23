@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Plus, RefreshCw, X } from "lucide-react";
+import { LoaderCircle, Plus, RefreshCw, X } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -149,8 +149,8 @@ function CategoryEditor({
     setRules(rules.map((rule, position) => (position === index ? { ...rule, ...patch } : rule)));
 
   const submit = () =>
-    save.mutate(
-      {
+    save
+      .mutateAsync({
         id: category?.id,
         payload: {
           name: name.trim(),
@@ -167,15 +167,15 @@ function CategoryEditor({
           notify_telegram: notify,
           recently_added_days: days,
         },
-      },
-      {
-        onSuccess: () => {
+      })
+      // Unlike the callbacks of mutate, these also run when the panel was closed meanwhile.
+      .then(
+        () => {
           toast.success("Category saved");
           onBack();
         },
-        onError: (error) => toast.error(errorText(error, "The category could not be saved.")),
-      },
-    );
+        (error: unknown) => toast.error(errorText(error, "The category could not be saved.")),
+      );
 
   return (
     <Panel
@@ -187,7 +187,7 @@ function CategoryEditor({
           {category && (
             <ConfirmInline
               className="mr-auto"
-              label="Delete"
+              label={remove.isPending ? "Deleting" : "Delete"}
               question="The titles themselves stay in your catalogue."
               busy={busy}
               onConfirm={() =>
@@ -198,11 +198,12 @@ function CategoryEditor({
               }
             />
           )}
-          <Button variant="outline" onClick={onBack}>
+          <Button variant="outline" disabled={busy} onClick={onBack}>
             All categories
           </Button>
-          <Button disabled={busy || problem !== null} onClick={submit}>
-            Save
+          <Button disabled={busy || problem !== null} aria-busy={save.isPending} onClick={submit}>
+            {save.isPending && <LoaderCircle className="animate-spin" aria-hidden />}
+            {!save.isPending ? "Save" : automatic ? "Finding titles" : "Saving"}
           </Button>
         </>
       }

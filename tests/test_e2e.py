@@ -383,6 +383,39 @@ def test_category_filled_by_rules(page: Page):
 
 
 @requires_spa
+@pytest.mark.parametrize(("filling", "busy"), [("Automatically", "Finding titles"), ("By hand", "Saving")])
+def test_a_new_category_is_there_when_the_wait_ends(page: Page, filling: str, busy: str):
+    """Counting titles is slow on a large catalogue: the wait shows, and ends with the category in Browse."""
+    page.add_init_script("""const real = window.fetch; window.fetch = async (...args) => {
+        const answer = await real(...args);
+        const slow = window.slow && String(args[0]).includes('/api/categories/summary');
+        if (slow) await new Promise((done) => setTimeout(done, 1500));
+        return answer; }""")
+    page.goto("/browse")
+    page.get_by_role("button", name="Edit categories").click()
+    panel = page.get_by_role("dialog")
+    panel.get_by_role("button", name="New category").click()
+    panel.get_by_label("Name", exact=True).fill("Slow reels")
+    panel.get_by_text(filling, exact=True).click()
+    if filling == "Automatically":
+        panel.get_by_role("button", name="Add a rule").click()
+        panel.get_by_label("Rule 1, text").fill("Archive Reel 00")
+    page.evaluate("window.slow = true")
+    panel.get_by_role("button", name="Save").click()
+    expect(panel.get_by_role("button", name=busy)).to_be_disabled()
+    expect(panel.get_by_role("button", name="Edit Slow reels")).to_be_visible()
+    # At once: the page behind must not need a reload, nor more time.
+    chips = page.locator("[aria-label='Your categories'] button")
+    assert any(text.startswith("Slow reels") for text in chips.all_inner_texts())
+    # A deleted one leaves both lists without waiting for the counts.
+    panel.get_by_role("button", name="Edit Slow reels").click()
+    panel.get_by_role("button", name="Delete").click()
+    panel.get_by_role("button", name=re.compile("^Delete")).click()
+    expect(panel.get_by_role("button", name="New category")).to_be_visible()
+    assert not any(text.startswith("Slow reels") for text in chips.all_inner_texts())
+
+
+@requires_spa
 def test_search_and_source_narrow_a_category(page: Page):
     rule = {"match": "contains", "value": "a", "case_sensitive": False}
     body = {"name": "With an a", "mode": "automatic", "content_types": ["vod"], "patterns": [rule]}

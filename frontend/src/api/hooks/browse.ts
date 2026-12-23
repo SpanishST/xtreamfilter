@@ -102,10 +102,11 @@ export function useKeptTotals(type: string, source: string) {
 
 function useCategoryInvalidation() {
   const queryClient = useQueryClient();
+  /** The promise ends once the lists of categories on screen are up to date. */
   return () => {
-    void queryClient.invalidateQueries({ queryKey: ["categories"] });
     void queryClient.invalidateQueries({ queryKey: ["browse"] });
     void queryClient.invalidateQueries({ queryKey: ["monitor", "custom-categories"] });
+    return queryClient.invalidateQueries({ queryKey: ["categories"] });
   };
 }
 
@@ -123,6 +124,7 @@ export function useCategoriesSummary(useSourceFilters = false) {
   });
 }
 
+/** Pending until the category shows in the lists: counting its titles can take seconds. */
 export function useSaveCategory() {
   const invalidate = useCategoryInvalidation();
   return useMutation({
@@ -130,16 +132,23 @@ export function useSaveCategory() {
       id
         ? apiSend<CategoryResponse>("PUT", `/api/categories/${encodeURIComponent(id)}`, payload)
         : apiSend<CategoryResponse>("POST", "/api/categories", payload),
-    onSuccess: invalidate,
+    onSuccess: () => invalidate(),
   });
 }
 
 export function useDeleteCategory() {
+  const queryClient = useQueryClient();
   const invalidate = useCategoryInvalidation();
   return useMutation({
     mutationFn: (id: string) =>
       apiSend<{ status: string }>("DELETE", `/api/categories/${encodeURIComponent(id)}`),
-    onSuccess: invalidate,
+    onSuccess: (_, id) => {
+      queryClient.setQueriesData<CategoriesSummaryResponse>(
+        { queryKey: ["categories", "summary"] },
+        (old) => old && { ...old, categories: old.categories.filter((category) => category.id !== id) },
+      );
+      void invalidate();
+    },
   });
 }
 
@@ -147,7 +156,7 @@ export function useRefreshCategories() {
   const invalidate = useCategoryInvalidation();
   return useMutation({
     mutationFn: () => apiSend<{ status: string }>("POST", "/api/categories/refresh"),
-    onSuccess: invalidate,
+    onSuccess: () => invalidate(),
   });
 }
 
@@ -170,7 +179,7 @@ export function useAddItemToCategory() {
         `/api/categories/${encodeURIComponent(categoryId)}/items`,
         { source_id: sourceId, id: String(itemId), content_type: contentType },
       ),
-    onSuccess: invalidate,
+    onSuccess: () => void invalidate(),
   });
 }
 
@@ -192,7 +201,7 @@ export function useRemoveItemFromCategory() {
         "DELETE",
         `/api/categories/${encodeURIComponent(categoryId)}/items/${encodeURIComponent(contentType)}/${encodeURIComponent(sourceId)}/${encodeURIComponent(itemId)}`,
       ),
-    onSuccess: invalidate,
+    onSuccess: () => void invalidate(),
   });
 }
 

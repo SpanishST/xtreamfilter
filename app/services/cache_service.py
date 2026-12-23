@@ -33,6 +33,7 @@ from app.database import (
 )
 from app.journal import CONSOLE_ONLY, journal
 from app.live import announce
+from app.search import anywhere_close, closeness
 from app.services.filter_service import has_rules, register_filter_functions, source_rules_predicate
 from app.services.http_client import save_body
 from app.services.provider_gate import maybe_background_fetch
@@ -50,11 +51,6 @@ if TYPE_CHECKING:
     from app.services.webhook_service import WebhookService
 
 logger = logging.getLogger(__name__)
-
-
-def _fts_literal_query(search: str) -> str:
-    """Build an FTS query that treats each user-supplied term literally."""
-    return " ".join(f'"{term.replace(chr(34), chr(34) * 2)}"' for term in search.split())
 
 
 REFRESH_STEP_DEFINITIONS: list[tuple[str, str, str]] = [
@@ -1993,7 +1989,7 @@ class CacheService:
         streams by primary key, so their cost scales with category
         size rather than catalog size. search_mode selects the
         two-phase strategy: 'fts' matches stream names via the FTS5
-        index, 'group' falls back to a group-name LIKE scan, ''
+        index (see app.search), 'group' falls back to a group-name LIKE scan, ''
         applies no search predicate. ``download`` comes from
         _download_condition(). ``start_from`` is for a few titles that are
         already known: "title" or "row", whatever the caller looks them up by.
@@ -2042,7 +2038,7 @@ class CacheService:
                 conditions.append(
                     "s.rowid IN (SELECT rowid FROM streams_fts WHERE streams_fts MATCH ?)"
                 )
-                params.append(_fts_literal_query(search))
+                params.append(anywhere_close(search))
             elif search_mode == "group":
                 conditions.append("lower(s.group_name) LIKE lower(?)")
                 params.append(f"%{search}%")
@@ -2231,12 +2227,16 @@ class CacheService:
             from_clause, where, params = self._scope_sql(
                 content_types, search_mode, by_title=True, start_from="title" if large else "", **scope
             )
+            first, first_params = "", []
+            if search_mode == "fts":
+                sql, first_params = closeness(scope["search"])
+                first = f"MIN({sql}), "
             rows.extend(
                 row[0]
                 for row in conn.execute(
                     f"SELECT MAX(s.rowid) FROM {from_clause} WHERE {where} "
-                    f"GROUP BY s.content_type, {TITLE_KEY} {having} ORDER BY {order}, s.content_type, {TITLE_KEY}",
-                    params + having_params,
+                    f"GROUP BY s.content_type, {TITLE_KEY} {having} ORDER BY {first}{order}, s.content_type, {TITLE_KEY}",
+                    params + having_params + first_params,
                 )
             )
             if rows:
@@ -2393,6 +2393,10 @@ class CacheService:
                     extra_where_sql=extra_where_sql, extra_where_params=extra_where_params,
                     download=download,
                 )
+                first, first_params = "", []
+                if search_mode == "fts":
+                    sql, first_params = closeness(search)
+                    first = f"{sql}, "
                 count_sql = f"SELECT COUNT(*) as cnt FROM {from_clause} WHERE {where_clause}"
                 data_sql = f"""
                     SELECT s.source_id, s.content_type, s.stream_id, s.name,
@@ -2401,10 +2405,10 @@ class CacheService:
                            COALESCE(NULLIF(s.group_name, ''), 'Unknown') as group_name
                     FROM {from_clause}
                     WHERE {where_clause}
-                    ORDER BY {order_clause}
+                    ORDER BY {first}{order_clause}
                     {limit_clause}
                 """
-                return count_sql, data_sql, params
+                return count_sql, data_sql, params, first_params
 
             # Baseline scopes (no narrowing filters, no injected predicates)
             # serve total + facets from the metadata cache; anything else
@@ -2426,11 +2430,11 @@ class CacheService:
                     category_mode=category_mode,
                     download_status=download_status,
                 )
-                _, data_sql, qparams = build_scope_queries("")
+                _, data_sql, qparams, _ = build_scope_queries("")
                 rows = conn.execute(data_sql, qparams + limit_params).fetchall()
             else:
                 initial_mode = "fts" if (search and tmdb_search_id is None) else ""
-                count_sql, data_sql, qparams = build_scope_queries(initial_mode)
+                count_sql, data_sql, qparams, first_params = build_scope_queries(initial_mode)
                 rule_key = None
                 if extra_where_sql and initial_mode == "" and not category_id:
                     rule_key = (
@@ -2450,19 +2454,19 @@ class CacheService:
                     generation_at_read = None
                 if cached_rule_total is not None and generation_at_read == self._group_counts_generation:
                     total = cached_rule_total
-                    _, data_sql, qparams = build_scope_queries("")
+                    _, data_sql, qparams, first_params = build_scope_queries("")
                 else:
                     total = conn.execute(count_sql, qparams).fetchone()["cnt"]
                     # Two-phase search: group-name matches only surface when no
                     # stream name matched the FTS query.
                     if initial_mode == "fts" and total == 0:
-                        count_sql, data_sql, qparams = build_scope_queries("group")
+                        count_sql, data_sql, qparams, first_params = build_scope_queries("group")
                         total = conn.execute(count_sql, qparams).fetchone()["cnt"]
                     if rule_key is not None:
                         with self._group_counts_lock:
                             if self._group_counts_generation == generation_at_read:
                                 self._rule_total_cache[rule_key] = total
-                rows = conn.execute(data_sql, qparams + limit_params).fetchall()
+                rows = conn.execute(data_sql, qparams + first_params + limit_params).fetchall()
                 # Facets never include source-rule predicates by design, so
                 # baseline scopes can reuse the shared metadata cache even
                 # when the item queries carry pushed-down rules.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -318,3 +319,44 @@ def test_browse_reads_only_the_index(browse):
     assert {step for step in reads if "COVERING" not in step} == {
         "SEARCH s USING INDEX idx_streams_title (content_type=? AND title_key=?)"
     }
+
+
+# ---------------------------------------------------------------------------
+# Search
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("typed", "found"), [
+    ("bat", ["Batman (1989)"]),
+    ("batm 198", ["Batman (1989)"]),
+    ("atman", []),
+    ("spiderman", ["Spider-Man (2002)"]),
+    ("spider-m", ["Spider-Man (2002)"]),
+    ("xmen", ["X-Men (2000)"]),
+    ("fast & fur", ["Fast & Furious (2009)"]),
+    ("meurt", ["L'Été meurtrier (1983)"]),
+    ("ete", ["L'Été meurtrier (1983)"]),
+    ("s.w.a", ["S.W.A.T (2003)"]),
+    ("it", ["It (2017)", "Take It Easy (2020)", "Italian Job (2003)"]),
+    ('"bat" OR (', []),
+    ("&", []),
+])
+def test_search(browse, typed, found):
+    names = [
+        "Batman (1989)", "Spider-Man (2002)", "X-Men (2000)", "Fast & Furious (2009)", "L'Été meurtrier (1983)",
+        "S.W.A.T (2003)", "Italian Job (2003)", "Take It Easy (2020)", "It (2017)",
+    ]
+    # From the newest to the oldest: the order of "it" does not come from the dates.
+    browse.save("a", [_movie(n, name, n) for n, name in enumerate(names, 1)])
+    answer = browse(f"type=vod&sort_by=added&search={quote(typed)}")
+    assert _names(answer) == found
+    assert answer["total"] == len(found)
+
+
+def test_channels_and_the_bot_are_searched_in_the_same_way(browse):
+    browse.save("a", [_movie(5, "It (2017)", 5), _movie(6, "Italian Job (2003)", 6)],
+                live=[_movie(1, "beIN Sports 10"), _movie(2, "beIN Sports 1"), _movie(3, "Arte")])
+    assert _names(browse("type=live&search=bei+1")) == ["beIN Sports 1", "beIN Sports 10"]
+    assert _names(browse("type=live&search=1&per_page=1&page=2")) == ["beIN Sports 10"]
+    found = browse.app.state.cache_service.browse_streams_db(["live", "vod", "series"], search="it", per_page=1)
+    assert ([item["name"] for item in found["items"]], found["total"]) == (["It (2017)"], 2)

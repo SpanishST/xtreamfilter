@@ -602,7 +602,16 @@ def test_browse_keeps_a_group_with_pipes_after_a_reload(page: Page):
 
 
 @requires_spa
-@pytest.mark.parametrize(("query", "title"), [("salt", "The Salt Road"), ("tmdb:900001", "Winter Hives")])
+@pytest.mark.parametrize(
+    ("query", "title"),
+    [
+        ("salt", "The Salt Road"),
+        ("tmdb:900001", "Winter Hives"),
+        ("kilom", "Kilometre Zero"),
+        ("saltroad", "The Salt Road"),
+        ("ardo", "Toits d'Ardoise"),
+    ],
+)
 def test_search(page: Page, query: str, title: str):
     _open_browse(page, "Movies")
     page.get_by_role("searchbox").fill(query)

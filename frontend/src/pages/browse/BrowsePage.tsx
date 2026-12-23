@@ -156,7 +156,9 @@ export default function BrowsePage() {
   // The server sorts a view the first time it is asked for, and remembers it.
   const waiting = browse.isLoading || browse.isPlaceholderData;
   const slow = useDebounced(waiting, 1000) && waiting;
-  const sortText = live ? "" : (SORTS.find((sort) => sort.value === filters.sort)?.text ?? "");
+  const byWords = settledSearch.trim() !== "" && !isId;
+  const sorted = live ? "" : (SORTS.find((sort) => sort.value === filters.sort)?.text ?? "");
+  const sortText = byWords ? "best matches first" : sorted;
   const filtersShown = !isPhone || filtersOpen;
 
   const select = (key: "rating" | "added" | "status", label: string, options: [string, string][]) => (

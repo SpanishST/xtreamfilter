@@ -122,10 +122,10 @@ class Options(BaseModel):
     download_movie_destination: str = "Films"
     download_series_destination: str = "Series"
     download_bandwidth_limit: int = 0
-    download_pause_interval: int = 0
-    download_pause_duration: int = 0
+    download_pause_interval: int = 10
+    download_pause_duration: int = 1
     download_player_profile: str = "tivimate"
-    download_burst_reconnect: int = 0
+    download_burst_reconnect: int = 20
     download_notify_file: bool = False
     download_notify_queue: bool = False
     download_clear_on_queue_complete: bool = False

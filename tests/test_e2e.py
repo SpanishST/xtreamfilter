@@ -875,7 +875,7 @@ def test_two_quick_changes_are_both_kept(page: Page):
     throttle = lambda: _get(page, "/api/options/download_throttle")  # noqa: E731
     _wait(lambda: throttle()["pause_interval"] == 30)
     assert throttle()["bandwidth_limit"] == 5000
-    page.request.post("/api/options/download_throttle", data={"bandwidth_limit": 0, "pause_interval": 0})
+    page.request.post("/api/options/download_throttle", data={"bandwidth_limit": 0, "pause_interval": 10})
 
 
 @requires_spa

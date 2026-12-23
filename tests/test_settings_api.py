@@ -24,6 +24,17 @@ def test_fields_left_out_keep_their_value(client, path, full, change):  # noqa: 
     assert {key: answer[key] for key in full} == {**full, **change}
 
 
+def test_downloads_look_like_a_player_until_told_otherwise(client):  # noqa: F811
+    url = "/api/options/download_throttle"
+    assert client.get(url).json() == {
+        "bandwidth_limit": 0, "pause_interval": 10, "pause_duration": 1, "player_profile": "tivimate", "burst_reconnect": 20,
+    }
+    off = {"pause_interval": 0, "pause_duration": 0, "burst_reconnect": 0}
+    client.post(url, json=off)
+    saved = client.get(url).json()
+    assert {key: saved[key] for key in off} == off
+
+
 def test_wrong_numbers_change_nothing(client):  # noqa: F811
     client.post("/api/options/download_throttle", json=THROTTLE)
     bad = {"bandwidth_limit": 1, "pause_interval": "often"}

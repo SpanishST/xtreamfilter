@@ -30,10 +30,10 @@ Pausing is session-only. The active stream stops after its current chunk, its pa
 
 Download options are configurable from the UI and API:
 
-- Bandwidth limit
-- Periodic pause interval and pause duration
-- Player-profile emulation
-- Burst reconnect behavior
+- Bandwidth limit (default: none)
+- Periodic pause interval and pause duration (default: 1 second every 10 seconds)
+- Player-profile emulation (default: TiviMate)
+- Burst reconnect behavior (default: every 20 seconds)
 - Per-day download schedule windows
 
 If a download schedule is enabled, automatic monitoring downloads wait until the configured window is open.

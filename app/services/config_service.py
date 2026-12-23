@@ -426,10 +426,10 @@ class ConfigService:
         opts = self._config.get("options", {})
         return {
             "bandwidth_limit": opts.get("download_bandwidth_limit", 0),
-            "pause_interval": opts.get("download_pause_interval", 0),
-            "pause_duration": opts.get("download_pause_duration", 0),
+            "pause_interval": opts.get("download_pause_interval", 10),
+            "pause_duration": opts.get("download_pause_duration", 1),
             "player_profile": opts.get("download_player_profile", "tivimate"),
-            "burst_reconnect": opts.get("download_burst_reconnect", 0),
+            "burst_reconnect": opts.get("download_burst_reconnect", 20),
         }
 
     download_throttle = property(get_download_throttle_settings)

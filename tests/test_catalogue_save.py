@@ -200,7 +200,7 @@ async def test_cancelled_save_stops_and_the_next_one_completes_it(cache, tmp_pat
         # The same worker starts a new process.
         await _save_in_background(cache, worker)
     assert cache.browse_streams_db("vod")["total"] == 20_000
-    assert cache._title_counts == {"": {"vod": 20_000}, "s1": {"vod": 20_000}}
+    assert cache.title_counts() == {"": {"vod": 20_000}, "s1": {"vod": 20_000}}
     assert not list(tmp_path.glob("work-*"))
 
 

@@ -233,7 +233,7 @@ async def lifespan(app: FastAPI):
     # --- load cache BEFORE yield so is_cache_valid() sees correct state ---
     # This uses aiosqlite which runs on thread pool, doesn't block event loop
     await cache.load_cache_from_disk_async()
-    cache.prepare_browse_soon()
+    await cache.load_browse_views()
 
     # --- load monitored series/movies AND cart BEFORE yield so API returns data immediately ---
     monitor.load_monitored()

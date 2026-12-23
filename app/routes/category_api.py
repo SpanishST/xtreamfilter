@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api/categories", tags=["categories"])
 
 @router.get("")
 async def get_categories(cat_svc: CategoryService = Depends(get_category_service)):
-    data = cat_svc.load_categories()
+    data = await asyncio.to_thread(cat_svc.load_categories)
     return {"categories": data.get("categories", [])}
 
 
@@ -77,25 +77,20 @@ async def create_category(request: Request, cat_svc: CategoryService = Depends(g
         "last_refresh": None,
     }
 
-    data = cat_svc.load_categories()
-    data["categories"].append(new_category)
-    cat_svc.save_categories(data)
+    cat_svc.save_category(new_category)
 
     if mode == "automatic":
         await asyncio.to_thread(cat_svc.refresh_single_pattern_category, new_category["id"])
-        data = cat_svc.load_categories()
-        for cat in data["categories"]:
-            if cat["id"] == new_category["id"]:
-                new_category = cat
-                break
+        new_category = await asyncio.to_thread(cat_svc.get_category_by_id, new_category["id"], False) or new_category
 
+    cat_svc.prepare_views()
     journal("settings", f"Category created: {name}", {"mode": mode, "content_types": content_types})
     return {"status": "created", "category": new_category}
 
 
 @router.get("/{category_id}")
 async def get_category(category_id: str, cat_svc: CategoryService = Depends(get_category_service)):
-    cat = cat_svc.get_category_by_id(category_id)
+    cat = await asyncio.to_thread(cat_svc.get_category_by_id, category_id)
     if cat is None:
         return JSONResponse({"error": "Category not found"}, status_code=404)
     return {"category": cat}
@@ -108,14 +103,9 @@ async def update_category(category_id: str, request: Request, cat_svc: CategoryS
     except Exception:
         return JSONResponse({"error": "Invalid JSON"}, status_code=400)
 
-    data = cat_svc.load_categories()
-    category = None
-    cat_index = -1
-    for i, cat in enumerate(data.get("categories", [])):
-        if cat.get("id") == category_id:
-            category = cat
-            cat_index = i
-            break
+    # Without waiting until it is saved: two changes at once must not undo each other.
+    categories = cat_svc.load_categories(cached=False)["categories"]
+    category = next((category for category in categories if category["id"] == category_id), None)
 
     if category is None:
         return JSONResponse({"error": "Category not found"}, status_code=404)
@@ -139,29 +129,25 @@ async def update_category(category_id: str, request: Request, cat_svc: CategoryS
         if k in body:
             category[k] = body[k]
 
-    data["categories"][cat_index] = category
-    cat_svc.save_categories(data)
+    cat_svc.save_category(category)
 
     if changes := differences(before, category, [field for field in body if field in category]):
         journal("settings", f"Category changed: {category['name']}", changes)
 
     if category.get("mode") == "automatic":
         await asyncio.to_thread(cat_svc.refresh_single_pattern_category, category_id)
-        data = cat_svc.load_categories()
-        category = data["categories"][cat_index]
+    category = await asyncio.to_thread(cat_svc.get_category_by_id, category_id, False) or category
+    cat_svc.prepare_views()
 
     return {"status": "updated", "category": category}
 
 
 @router.delete("/{category_id}")
 async def delete_category(category_id: str, cat_svc: CategoryService = Depends(get_category_service)):
-    data = cat_svc.load_categories()
-    original_count = len(data.get("categories", []))
-    name = next((c.get("name") for c in data.get("categories", []) if c.get("id") == category_id), "")
-    data["categories"] = [c for c in data.get("categories", []) if c.get("id") != category_id]
-    if len(data["categories"]) < original_count:
-        cat_svc.save_categories(data)
-        journal("settings", f"Category deleted: {name}")
+    category = cat_svc.get_category_definition_by_id(category_id)
+    if category is not None:
+        await asyncio.to_thread(cat_svc.delete_category, category_id)
+        journal("settings", f"Category deleted: {category['name']}")
         return {"status": "deleted"}
     return JSONResponse({"error": "Category not found"}, status_code=404)
 
@@ -181,14 +167,9 @@ async def add_item_to_category(category_id: str, request: Request, cat_svc: Cate
     if not item_id:
         return JSONResponse({"error": "Missing item id"}, status_code=400)
 
-    data = cat_svc.load_categories()
-    category = None
-    cat_index = -1
-    for i, cat in enumerate(data.get("categories", [])):
-        if cat.get("id") == category_id:
-            category = cat
-            cat_index = i
-            break
+    # Without waiting until it is saved: two changes at once must not undo each other.
+    categories = cat_svc.load_categories(cached=False)["categories"]
+    category = next((category for category in categories if category["id"] == category_id), None)
     if category is None:
         return JSONResponse({"error": "Category not found"}, status_code=404)
     if category.get("mode") != "manual":
@@ -206,8 +187,8 @@ async def add_item_to_category(category_id: str, request: Request, cat_svc: Cate
         "content_type": content_type,
         "added_at": now_iso(),
     })
-    data["categories"][cat_index] = category
-    cat_svc.save_categories(data)
+    cat_svc.save_category(category)
+    cat_svc.prepare_views()
     title = cat_svc.get_item_details_from_cache(item_id, source_id, content_type).get("name", item_id)
     journal("settings", f"Added to the category {category['name']}: {title}")
     return {"status": "added", "message": f"Added to {category['name']}"}
@@ -221,14 +202,9 @@ async def remove_item_from_category(
     if content_type not in ("vod", "series", "live"):
         return JSONResponse({"error": "Invalid content type"}, status_code=400)
 
-    data = cat_svc.load_categories()
-    category = None
-    cat_index = -1
-    for i, cat in enumerate(data.get("categories", [])):
-        if cat.get("id") == category_id:
-            category = cat
-            cat_index = i
-            break
+    # Without waiting until it is saved: two changes at once must not undo each other.
+    categories = cat_svc.load_categories(cached=False)["categories"]
+    category = next((category for category in categories if category["id"] == category_id), None)
     if category is None:
         return JSONResponse({"error": "Category not found"}, status_code=404)
     if category.get("mode") != "manual":
@@ -240,8 +216,8 @@ async def remove_item_from_category(
         if not (item.get("id") == item_id and item.get("source_id") == source_id and item.get("content_type") == content_type)
     ]
     if len(category["items"]) < original_count:
-        data["categories"][cat_index] = category
-        cat_svc.save_categories(data)
+        cat_svc.save_category(category)
+        cat_svc.prepare_views()
         title = cat_svc.get_item_details_from_cache(item_id, source_id, content_type).get("name", item_id)
         journal("settings", f"Removed from the category {category['name']}: {title}")
         return {"status": "removed", "message": f"Removed from {category['name']}"}
@@ -251,5 +227,6 @@ async def remove_item_from_category(
 @router.post("/refresh")
 async def refresh_categories(cat_svc: CategoryService = Depends(get_category_service)):
     await cat_svc.refresh_pattern_categories_async(notify=False)
+    cat_svc.prepare_views()
     journal("settings", "Automatic categories refreshed by hand")
     return {"status": "refreshed"}

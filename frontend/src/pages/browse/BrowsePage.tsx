@@ -5,6 +5,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useBrowse, useBrowseGroups, useCategoriesSummary } from "@/api/hooks/browse";
 import { useCacheStatusPanel } from "@/api/hooks/settings";
 import { useSources } from "@/api/hooks/sources";
+import { isCatalogueRefreshing } from "@/api/live";
 import type { ContentType } from "@/api/types";
 import { PageHeader } from "@/components/common/PageHeader";
 import { Pager } from "@/components/common/Pager";
@@ -134,6 +135,9 @@ export default function BrowsePage() {
 
   const counts = status.query.data?.titles;
   const total = counts ? counts.live_streams + counts.vod_streams + counts.series : 0;
+  const refreshing = isCatalogueRefreshing(status.query.data?.refresh_progress);
+  // Nothing to show meanwhile: the titles come all together at the end.
+  const firstRefresh = refreshing && counts !== undefined && total === 0;
   const active = activeCount(shownFilters);
   const dirty = active > 0 || search !== "";
   const hasRules = enabled.some((source) =>
@@ -324,7 +328,28 @@ export default function BrowsePage() {
         )}
       </div>
 
-      <section aria-label="Results" aria-busy={browse.isFetching} className="flex flex-col gap-4">
+      {firstRefresh && (
+        <Empty
+          title="Your catalogue is on its way"
+          sub="A refresh is running. Your titles show up here as soon as they are ready."
+        >
+          <Button variant="outline" asChild>
+            <Link to="/">See its progress</Link>
+          </Button>
+        </Empty>
+      )}
+      {refreshing && !firstRefresh && (
+        <p role="status" className="flex items-center gap-2.5 text-muted-foreground">
+          <LoaderCircle className="size-[18px] shrink-0 animate-spin" aria-hidden />
+          A refresh is running. You can keep browsing: the new titles show up here once they are ready.
+        </p>
+      )}
+
+      <section
+        aria-label="Results"
+        aria-busy={browse.isFetching}
+        className={cn("flex flex-col gap-4", firstRefresh && "hidden")}
+      >
         <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-5 gap-y-2">
           <p aria-live="polite">
             {browse.data && slow && (

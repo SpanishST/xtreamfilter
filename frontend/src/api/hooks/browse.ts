@@ -37,6 +37,8 @@ export function browseQueryString(params: BrowseParams): string {
   const query: Record<string, string | number> = {
     page: params.page ?? 1,
     per_page: params.perPage ?? 50,
+    // The groups have their own question: see useBrowseGroups().
+    facets: "false",
   };
   if (params.categoryId) {
     // Category view: the API derives the content type from the category.

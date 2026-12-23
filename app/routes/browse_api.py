@@ -220,6 +220,7 @@ async def api_browse(
     download_status: str = Query("all", pattern="^(all|downloaded|partial|not_downloaded)$"),
     page: int = Query(1),
     per_page: int = Query(50),
+    facets: bool = Query(True),
     cfg: ConfigService = Depends(get_config_service),
     cache: CacheService = Depends(get_cache_service),
     cat_svc: CategoryService = Depends(get_category_service),
@@ -293,6 +294,7 @@ async def api_browse(
         sort_by=sort_by,
         sort_order=sort_order,
         download_status=download_status,
+        facets=facets,
         **query,
     )
     paginated, total = result["items"], result["total"]

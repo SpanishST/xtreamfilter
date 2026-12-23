@@ -19,7 +19,17 @@ const QUERIES: Record<string, QueryKey[]> = {
   telegram: [["telegram-bot-status"]],
 };
 /** What may have changed while nobody listened. The status of the cart comes first in every new stream. */
-const NOT_HEARD: QueryKey[] = [["database-maintenance-status"], ...Object.values(QUERIES).flat()];
+const NOT_HEARD: QueryKey[] = [
+  ["database-maintenance-status"],
+  ["browse"],
+  ["categories"],
+  ...Object.values(QUERIES).flat(),
+];
+
+/** Whether Browse still shows the titles of before the refresh. Its last step, the TV guide, changes none of them. */
+export function isCatalogueRefreshing(progress?: RefreshProgress): boolean {
+  return Boolean(progress?.in_progress) && progress?.phase !== "guide";
+}
 
 function askAgain(queryClient: QueryClient, keys: QueryKey[]) {
   for (const queryKey of keys) {
@@ -67,6 +77,7 @@ function connect(queryClient: QueryClient): () => void {
     on("maintenance", (data) => void replace(queryClient, ["database-maintenance-status"], JSON.parse(data)));
     on("refresh", (data) => {
       const progress = JSON.parse(data) as RefreshProgress;
+      const before = queryClient.getQueryData<CacheStatusResponse>(["cache-status"])?.refresh_progress;
       queryClient.setQueryData<CacheStatusResponse>(
         ["cache-status"],
         (status) =>
@@ -78,6 +89,9 @@ function connect(queryClient: QueryClient): () => void {
             last_refresh_summary: progress.summary,
           },
       );
+      if (isCatalogueRefreshing(before) && !isCatalogueRefreshing(progress)) {
+        askAgain(queryClient, [["cache-status"], ["browse"], ["categories"]]);
+      }
     });
     // The browser connects again on its own, unless the server or a proxy answered with an error.
     stream.onerror = () => {

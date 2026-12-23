@@ -20,14 +20,15 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from app.background import in_background
+from app.browse_views import PREPARE_DELAY
 from app.clock import now_iso
 from app.database import DB_NAME, db_connect
 from app.models.xtream import CUSTOM_CAT_ID_BASE, ICON_EMOJI_MAP
 from app.services.filter_service import has_rules, register_filter_functions, rule_to_sql, source_rules_predicate
-from app.title_keys import TITLE_KEY
 
 if TYPE_CHECKING:
     from app.services.cache_service import CacheService
@@ -82,7 +83,7 @@ class CategoryService:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _row_to_category(self, conn, row) -> dict:
+    def _row_to_category(self, conn, row, cached: bool = True) -> dict:
         """Reconstruct the legacy category dict from DB row + related tables."""
         cat_id = row["id"]
         try:
@@ -115,7 +116,7 @@ class CategoryService:
             "SELECT stream_id, source_id, content_type FROM category_cached_items "
             "WHERE category_id = ? ORDER BY rowid",
             (cat_id,),
-        ).fetchall()
+        ) if cached else ()
         cached_items = [
             {"id": r["stream_id"], "source_id": r["source_id"], "content_type": r["content_type"]}
             for r in cached_rows
@@ -133,19 +134,26 @@ class CategoryService:
             "use_source_filters": bool(row["use_source_filters"]),
             "notify_telegram": bool(row["notify_telegram"]),
             "recently_added_days": row["recently_added_days"],
-            "cached_items": cached_items,
+            **({"cached_items": cached_items} if cached else {}),
             "last_refresh": row["last_refresh"],
         }
 
-    def _upsert_category(self, conn, cat: dict, idx: int = 0) -> None:
+    def _upsert_category(self, conn, cat: dict, idx: int | None = None) -> None:
+        """Without *idx*, the category keeps its place, or goes last. Without "cached_items", it keeps its titles."""
         cat_id = cat.get("id")
         if not cat_id:
             return
         conn.execute(
-            "INSERT OR REPLACE INTO custom_categories "
+            # Not REPLACE, which would delete its titles with it.
+            "INSERT INTO custom_categories "
             "(id, name, icon, mode, content_types, pattern_logic, "
             "use_source_filters, notify_telegram, recently_added_days, last_refresh, sort_order) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "VALUES (?,?,?,?,?,?,?,?,?,?,COALESCE(?, (SELECT MAX(sort_order) + 1 FROM custom_categories), 0)) "
+            "ON CONFLICT (id) DO UPDATE SET name=excluded.name, icon=excluded.icon, mode=excluded.mode, "
+            "content_types=excluded.content_types, pattern_logic=excluded.pattern_logic, "
+            "use_source_filters=excluded.use_source_filters, notify_telegram=excluded.notify_telegram, "
+            "recently_added_days=excluded.recently_added_days, last_refresh=excluded.last_refresh, "
+            "sort_order=COALESCE(?, sort_order)",
             (
                 cat_id, cat.get("name", ""), cat.get("icon", "📁"),
                 cat.get("mode", "manual"),
@@ -154,7 +162,7 @@ class CategoryService:
                 int(cat.get("use_source_filters", False)),
                 int(cat.get("notify_telegram", False)),
                 int(cat.get("recently_added_days", 0)),
-                cat.get("last_refresh"), idx,
+                cat.get("last_refresh"), idx, idx,
             ),
         )
         conn.execute("DELETE FROM category_patterns WHERE category_id = ?", (cat_id,))
@@ -174,6 +182,8 @@ class CategoryService:
                 (cat_id, item_id, item.get("source_id", ""), item.get("content_type", ""),
                  item.get("added_at", now_iso())),
             )
+        if "cached_items" not in cat:
+            return
         conn.execute("DELETE FROM category_cached_items WHERE category_id = ?", (cat_id,))
         cached_rows = [
             (cat_id, str(i.get("id", "")), i.get("source_id", ""), i.get("content_type", ""))
@@ -190,8 +200,10 @@ class CategoryService:
     # Persistence
     # ------------------------------------------------------------------
 
-    def load_categories(self) -> dict:
+    def load_categories(self, cached: bool = True) -> dict:
         """Return the full categories dict from SQLite (same shape as old JSON).
+
+        Without *cached*, the titles of the automatic categories are left out: there can be a great many.
 
         Uses batch queries to avoid the N+1 pattern: 3 queries total for
         patterns, manual items, and cached items instead of 3 per category.
@@ -249,7 +261,7 @@ class CategoryService:
             for r in conn.execute(
                 "SELECT category_id, stream_id, source_id, content_type "
                 "FROM category_cached_items ORDER BY rowid"
-            ).fetchall():
+            ) if cached else ():
                 all_cached.setdefault(r["category_id"], []).append(
                     {"id": r["stream_id"], "source_id": r["source_id"],
                      "content_type": r["content_type"]}
@@ -274,7 +286,7 @@ class CategoryService:
                     "use_source_filters": bool(row["use_source_filters"]),
                     "notify_telegram": bool(row["notify_telegram"]),
                     "recently_added_days": row["recently_added_days"],
-                    "cached_items": all_cached.get(cat_id, []),
+                    **({"cached_items": all_cached.get(cat_id, [])} if cached else {}),
                     "last_refresh": row["last_refresh"],
                 })
 
@@ -332,24 +344,10 @@ class CategoryService:
             ).fetchall():
                 cached_counts[r["category_id"]] = r["cnt"]
 
-            # Titles as Browse shows them: all the versions of a movie count once.
-            title_counts: dict[str, int] = {}
+            kinds = ["live", "vod", "series"]
             sources = self.config_service.config.get("sources", []) if use_source_filters else []
-            rules_sql, rules_params = "1", []
-            if has_rules(sources, ["live", "vod", "series"]):
-                register_filter_functions(conn)
-                rules_sql, rules_params = source_rules_predicate(
-                    {s.get("id"): s for s in sources}, ["live", "vod", "series"]
-                )
-            for mode, table in (("manual", "category_manual_items"), ("automatic", "category_cached_items")):
-                for r in conn.execute(
-                    f"SELECT ci.category_id, COUNT(DISTINCT s.content_type || {TITLE_KEY}) AS cnt "
-                    f"FROM custom_categories c JOIN {table} ci ON ci.category_id = c.id "
-                    "JOIN streams s ON s.source_id = ci.source_id AND s.content_type = ci.content_type "
-                    f"AND s.stream_id = ci.stream_id WHERE (c.mode = 'manual') = ? AND {rules_sql} GROUP BY ci.category_id",
-                    (mode == "manual", *rules_params),
-                ):
-                    title_counts[r["category_id"]] = r["cnt"]
+            rules = source_rules_predicate({s.get("id"): s for s in sources}, kinds) if has_rules(sources, kinds) else None
+            title_counts = self.cache_service.category_title_counts(rules)
 
             result = []
             for row in cat_rows:
@@ -386,6 +384,26 @@ class CategoryService:
         finally:
             conn.close()
 
+    def save_category(self, category: dict) -> None:
+        """Write one category, and leave the others alone."""
+        self.load_categories(cached=False)  # On a fresh install, the favorites come first.
+        self._change_category(category["id"], lambda conn: self._upsert_category(conn, category))
+
+    def delete_category(self, category_id: str) -> None:
+        self._change_category(
+            category_id, lambda conn: conn.execute("DELETE FROM custom_categories WHERE id = ?", (category_id,))
+        )
+
+    def _change_category(self, category_id: str, change: Callable) -> None:
+        conn = db_connect(self.db_path)
+        try:
+            change(conn)
+            conn.commit()
+        finally:
+            conn.close()
+        if self.cache_service is not None:
+            self.cache_service.invalidate_group_counts_cache(titles_changed=False, category_id=category_id)
+
     def save_categories(self, data: dict) -> None:
         """Write the full categories dict to SQLite (replaces JSON file write)."""
         categories = data.get("categories", [])
@@ -417,7 +435,8 @@ class CategoryService:
     # Lookups
     # ------------------------------------------------------------------
 
-    def get_category_by_id(self, category_id: str) -> dict | None:
+    def get_category_by_id(self, category_id: str, cached: bool = True) -> dict | None:
+        """See load_categories() for *cached*."""
         conn = db_connect(self.db_path)
         try:
             row = conn.execute(
@@ -428,7 +447,7 @@ class CategoryService:
             ).fetchone()
             if not row:
                 return None
-            return self._row_to_category(conn, row)
+            return self._row_to_category(conn, row, cached)
         except Exception as e:
             logger.error(f"Error fetching category {category_id}: {e}")
             return None
@@ -789,9 +808,14 @@ class CategoryService:
         finally:
             conn.close()
         if self.cache_service is not None:
-            self.cache_service.invalidate_group_counts_cache(titles_changed=False)
+            self.cache_service.invalidate_group_counts_cache(titles_changed=False, category_id=category_id)
 
         return notifications
+
+    def prepare_views(self) -> None:
+        """A category or a rule has changed: have it ready in Browse, also after a restart. The rest is kept."""
+        if self.cache_service is not None:
+            self.cache_service.prepare_browse_soon(delay=PREPARE_DELAY)
 
     async def refresh_pattern_categories_async(self, notify: bool = True) -> None:
         """Fill the automatic categories in the background: the rules look at every title."""
@@ -813,8 +837,7 @@ class CategoryService:
         """
         async with self._refresh_in_turn:
             await asyncio.to_thread(self._refresh_pattern_categories_internal, True)
-        if self.cache_service is not None:
-            self.cache_service.prepare_browse_soon()  # with the new rules
+        self.prepare_views()  # with the new rules
 
     async def refresh_single_pattern_category_async(self, category_id: str) -> None:
         notifications = await asyncio.to_thread(self._refresh_single_pattern_category_by_id, category_id)

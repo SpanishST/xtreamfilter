@@ -138,7 +138,9 @@ def _server(tmp_path_factory, provider):
     with httpx.Client(base_url=base, timeout=10) as api:
         sign_up(api)
         api.post("/api/cache/refresh")
-        _wait(lambda: api.get("/api/cache/status").json()["counts"]["vod_streams"] > 100)
+        # Until its end, there is nothing older to show, and another refresh is refused.
+        _wait(lambda: api.get("/api/cache/status").json()["titles"]["vod_streams"] > 100)
+        _wait(lambda: not api.get("/api/cache/status").json()["refresh_in_progress"])
         yield api
 
     server.should_exit = True
@@ -1231,6 +1233,55 @@ def test_browse_says_why_a_first_view_takes_time(page: Page):
     held.pop().continue_()
     expect(results.get_by_text("from A to Z")).to_be_visible()
     expect(results.get_by_text("Sorting your titles")).to_have_count(0)
+
+
+@requires_spa
+def test_browse_stays_open_during_a_refresh_and_shows_what_it_brings(page: Page, provider: FakeXtream):
+    page.goto("/browse?type=vod")
+    results = page.get_by_role("region", name="Results")
+    expect(results.get_by_text(re.compile(r"^\d+ movies"))).to_be_visible()
+    expect(page.get_by_text("A refresh is running.")).to_have_count(0)
+    provider.released.append(("Brand New Arrival", 990_001))
+    provider.list_seconds = 2
+    try:
+        assert page.request.post("/api/cache/refresh").ok
+        expect(page.get_by_text("A refresh is running. You can keep browsing")).to_be_visible()
+        # Another page of the same view, asked for in the middle.
+        page.reload()
+        expect(page.get_by_text("A refresh is running.")).to_be_visible()
+        expect(results.get_by_text(re.compile(r"^\d+ movies"))).to_be_visible()
+        expect(results.get_by_role("button").first).to_be_visible()
+        expect(results.get_by_text("Brand New Arrival")).to_have_count(0)
+        # Nobody touches the page: it comes by itself.
+        expect(results.get_by_text("Brand New Arrival").first).to_be_visible(timeout=40_000)
+        expect(page.get_by_text("A refresh is running.")).to_have_count(0)
+    finally:
+        provider.list_seconds = 0
+        provider.released.pop()
+        _wait(lambda: not _get(page, "/api/cache/status")["refresh_in_progress"], seconds=60)
+        page.request.post("/api/cache/refresh")
+        _wait(lambda: not _get(page, "/api/cache/status")["refresh_in_progress"], seconds=60)
+
+
+@requires_spa
+@pytest.mark.parametrize("size", [DESKTOP, PHONE], ids=["desktop", "phone"])
+def test_browse_says_that_the_first_catalogue_is_on_its_way(page: Page, size: dict):
+    page.set_viewport_size(size)
+
+    def first_refresh(route) -> None:
+        status = route.fetch().json()
+        status["titles"] = dict.fromkeys(status["titles"], 0)
+        status["refresh_in_progress"] = True
+        status["refresh_progress"].update(in_progress=True, phase="saving")
+        route.fulfill(json=status)
+
+    page.route("**/api/cache/status", first_refresh)
+    page.goto("/browse")
+    expect(page.get_by_role("heading", name="Your catalogue is on its way")).to_be_visible()
+    expect(page.get_by_role("region", name="Results")).to_be_hidden()
+    assert page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") <= 0
+    page.get_by_role("link", name="See its progress").click()
+    expect(page).to_have_url(re.compile("/$"))
 
 
 @requires_spa

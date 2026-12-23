@@ -277,10 +277,10 @@ def test_refresh_reports_browse_category_phase_before_completion(tmp_path):
         assert progress["in_progress"] is True
         assert progress["phase"] == "categories"
         assert progress["current_step"] == "Refreshing configured browse categories..."
-        assert progress["percent"] == 95
+        assert progress["percent"] == 85
         persisted_progress = await cache.load_refresh_progress_async()
         assert persisted_progress["phase"] == "categories"
-        assert persisted_progress["percent"] == 95
+        assert persisted_progress["percent"] == 85
 
         release_categories.set()
         assert await refresh_task is True

@@ -432,7 +432,8 @@ def source_rules_predicate(
             content_filters = all_filters.get(content_type) or {}
             group_pred = _field_predicate("s.group_name", content_filters.get("groups"))
             name_pred = _field_predicate("s.name", content_filters.get("channels"))
-            term = "(s.source_id = ? AND s.content_type = ?"
+            # The "+" keeps SQLite from searching each source on its own, which is slower.
+            term = "(+s.source_id = ? AND +s.content_type = ?"
             term_params: list = [source_id, content_type]
             if group_pred[0] != "1":
                 term += f" AND {group_pred[0]}"

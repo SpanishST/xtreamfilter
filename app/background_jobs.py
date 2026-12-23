@@ -9,7 +9,6 @@ import contextlib
 import json
 import logging
 import os
-import pickle
 import queue
 import sys
 import threading
@@ -98,13 +97,9 @@ def merge_guide(
     )
 
 
-def prepare_browse(data_dir: str, send: Send, config: dict, views: list[list], path: str) -> None:
-    """Read what Browse shows first, and leave it in *path* for the web server."""
-    prepared = CacheService(_config(data_dir, config)).compute_views(
-        views, lambda kind, share: send("progress", [kind, share])
-    )
-    with open(path, "wb") as file:
-        pickle.dump(prepared, file, pickle.HIGHEST_PROTOCOL)
+def prepare_browse(data_dir: str, send: Send, config: dict, recent: list[list]) -> None:
+    """Save what Browse shows first, for the web server. See :mod:`app.browse_views`."""
+    CacheService(_config(data_dir, config)).compute_views(recent, lambda kind, share: send("progress", [kind, share]))
 
 
 JOBS = {job.__name__: job for job in (read_list, save_catalogue, refresh_categories, merge_guide, prepare_browse)}

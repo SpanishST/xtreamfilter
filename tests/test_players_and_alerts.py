@@ -210,7 +210,7 @@ def test_unknown_api_address_is_not_a_channel(client):
 
 @pytest.mark.parametrize("path", ["/xmltv.php", "/merged/xmltv.php", "/merged/epg.xml", "/full/xmltv.php", "/full/epg.xml"])
 def test_guide_addresses_answer(app, client, path):
-    app.state.epg_service.get_epg_data = lambda: b"<tv/>"
+    app.state.epg_service.read_guide = lambda: iter([b"<tv/>"])
     answer = client.get(path)
     assert (answer.status_code, answer.text) == (200, "<tv/>")
 

@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import os
 
+from app.background import BackgroundWorker
 from app.database import DB_NAME, db_connect, init_db
 from app.services.cache_service import CacheService
 from app.services.config_service import ConfigService
 from app.services.http_client import HttpClientService
+from tests.fetched import fetched
 
 
 def _build_cache_service(tmp_path) -> CacheService:
@@ -141,8 +144,8 @@ def test_refresh_cache_preserves_stale_data_on_partial_failure(tmp_path):
     old_vod_streams, _ = _seed_existing_source(cache)
     responses = _partial_refresh_responses()
 
-    async def fake_fetch(_host, _username, _password, action, retries=2):
-        return responses[action]
+    async def fake_fetch(worker, _host, _username, _password, action, retries=2, on_received=None):
+        return fetched(worker, responses[action], action)
 
     cache.fetch_from_upstream = fake_fetch
 
@@ -178,7 +181,7 @@ def test_refresh_cache_preserves_stale_data_on_partial_failure(tmp_path):
 def test_refresh_cache_replaces_successful_steps_in_database(tmp_path):
     cache = _build_cache_service(tmp_path)
     _seed_existing_source(cache)
-    cache.save_cache_to_disk()
+    cache._save_cache_to_disk_sync()
 
     responses = _partial_refresh_responses()
     responses["get_vod_streams"] = {
@@ -191,8 +194,8 @@ def test_refresh_cache_replaces_successful_steps_in_database(tmp_path):
         "error": None,
     }
 
-    async def fake_fetch(_host, _username, _password, action, retries=2):
-        return responses[action]
+    async def fake_fetch(worker, _host, _username, _password, action, retries=2, on_received=None):
+        return fetched(worker, responses[action], action)
 
     cache.fetch_from_upstream = fake_fetch
     assert asyncio.run(cache.refresh_cache()) is True
@@ -240,8 +243,8 @@ def test_refresh_cache_dispatches_failure_notification(tmp_path):
 
     cache.notification_service = FakeNotificationService()
 
-    async def fake_fetch(_host, _username, _password, action, retries=2):
-        return responses[action]
+    async def fake_fetch(worker, _host, _username, _password, action, retries=2, on_received=None):
+        return fetched(worker, responses[action], action)
 
     cache.fetch_from_upstream = fake_fetch
 
@@ -257,8 +260,8 @@ def test_refresh_reports_browse_category_phase_before_completion(tmp_path):
     category_started = asyncio.Event()
     release_categories = asyncio.Event()
 
-    async def fake_fetch(_host, _username, _password, action, retries=2):
-        return responses[action]
+    async def fake_fetch(worker, _host, _username, _password, action, retries=2, on_received=None):
+        return fetched(worker, responses[action], action)
 
     async def refresh_categories():
         category_started.set()
@@ -303,10 +306,10 @@ def test_refresh_cache_slims_memory_cache_when_persistence_fails(tmp_path):
         }
     ]
 
-    async def fake_fetch(_host, _username, _password, action, retries=2):
-        return responses[action]
+    async def fake_fetch(worker, _host, _username, _password, action, retries=2, on_received=None):
+        return fetched(worker, responses[action], action)
 
-    async def failed_save():
+    async def failed_save(_worker, _full_lists, _on_progress):
         raise RuntimeError("database unavailable")
 
     cache.fetch_from_upstream = fake_fetch
@@ -374,7 +377,7 @@ def test_cancel_refresh_stops_task_and_persists_terminal_state(tmp_path):
     first_fetch_started = asyncio.Event()
     calls = []
 
-    async def blocked_fetch(_host, _username, _password, action, retries=2):
+    async def blocked_fetch(worker, _host, _username, _password, action, retries=2, on_received=None):
         calls.append(action)
         first_fetch_started.set()
         await asyncio.Event().wait()
@@ -416,18 +419,11 @@ def test_cancel_refresh_does_not_publish_partial_cache_or_run_callback(tmp_path)
     calls = []
     callback_calls = []
 
-    async def fetch_with_block(_host, _username, _password, action, retries=2):
+    async def fetch_with_block(worker, _host, _username, _password, action, retries=2, on_received=None):
         calls.append(action)
         if action == "get_live_categories":
-            return {
-                "ok": True,
-                "action": action,
-                "data": [{"category_id": "10", "category_name": "Fresh Live"}],
-                "status_code": 200,
-                "duration_ms": 1,
-                "attempts": 1,
-                "error": None,
-            }
+            result = {"ok": True, "data": [{"category_id": "10", "category_name": "Fresh Live"}], "duration_ms": 1}
+            return fetched(worker, result, action)
         second_fetch_started.set()
         await asyncio.Event().wait()
 
@@ -452,17 +448,19 @@ def test_cancel_refresh_does_not_publish_partial_cache_or_run_callback(tmp_path)
 class _StubResponse:
     status_code = 200
 
-    def json(self):
-        return [{"category_id": "1", "category_name": "A"}]
+    async def aiter_bytes(self):
+        yield b'[{"category_id": "1", '
+        yield b'"category_name": "A"}]'
 
 
 class _StubClient:
     def __init__(self):
         self.calls = 0
 
-    async def get(self, url, params=None):
+    @asynccontextmanager
+    async def stream(self, method, url, params=None):
         self.calls += 1
-        return _StubResponse()
+        yield _StubResponse()
 
 
 class _StubHttpClient:
@@ -483,15 +481,19 @@ def test_fetch_from_upstream_defers_to_active_transfer(tmp_path):
     cache.http_client = _StubHttpClient(client)
 
     async def exercise():
+        worker = BackgroundWorker(str(tmp_path))
         await gate.begin_transfer()
         task = asyncio.create_task(
-            cache.fetch_from_upstream("http://provider.test", "user", "pass", "get_live_categories")
+            cache.fetch_from_upstream(worker, "http://provider.test", "user", "pass", "get_live_categories")
         )
         await asyncio.sleep(0.05)
         assert client.calls == 0  # fetch is parked while the download streams
         assert not task.done()
         gate.end_transfer()
-        return await asyncio.wait_for(task, timeout=1)
+        try:
+            return await asyncio.wait_for(task, timeout=30)
+        finally:
+            await worker.close()
 
     result = asyncio.run(exercise())
 
@@ -513,16 +515,19 @@ def test_transfer_handshake_waits_for_inflight_fetch(tmp_path):
     release_fetch = asyncio.Event()
 
     class _BlockingClient(_StubClient):
-        async def get(self, url, params=None):
+        @asynccontextmanager
+        async def stream(self, method, url, params=None):
             fetch_started.set()
             await release_fetch.wait()
-            return await super().get(url, params=params)
+            async with super().stream(method, url, params=params) as response:
+                yield response
 
     cache.http_client = _StubHttpClient(_BlockingClient())
 
     async def exercise():
+        worker = BackgroundWorker(str(tmp_path))
         task = asyncio.create_task(
-            cache.fetch_from_upstream("http://provider.test", "user", "pass", "get_live_categories")
+            cache.fetch_from_upstream(worker, "http://provider.test", "user", "pass", "get_live_categories")
         )
         await fetch_started.wait()
         transfer = asyncio.create_task(gate.begin_transfer())
@@ -533,8 +538,168 @@ def test_transfer_handshake_waits_for_inflight_fetch(tmp_path):
         await asyncio.wait_for(transfer, timeout=1)
         assert gate.is_transferring()
         gate.end_transfer()
-        return await asyncio.wait_for(task, timeout=1)
+        try:
+            return await asyncio.wait_for(task, timeout=30)
+        finally:
+            await worker.close()
 
     result = asyncio.run(exercise())
 
     assert result["ok"] is True
+
+
+# ---------------------------------------------------------------------------
+# What the pages see while a refresh runs
+# ---------------------------------------------------------------------------
+
+
+def test_progress_moves_while_lists_arrive_and_are_saved(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.services.cache_service._PROGRESS_PACE_SECONDS", 0)
+    cache = _build_cache_service(tmp_path)
+    lists = {
+        "get_live_categories": [{"category_id": "1", "category_name": "Group"}],
+        "get_vod_categories": [{"category_id": "1", "category_name": "Group"}],
+        "get_series_categories": [{"category_id": "1", "category_name": "Group"}],
+        "get_live_streams": [{"stream_id": n, "name": f"Channel {n}"} for n in range(50)],
+        "get_vod_streams": [{"stream_id": n, "name": f"Movie {n}"} for n in range(5000)],
+        "get_series": [{"series_id": n, "name": f"Series {n}"} for n in range(50)],
+    }
+
+    async def fake_fetch(worker, _host, _username, _password, action, retries=2, on_received=None):
+        for size in (100, 200, 300, 400):
+            on_received(size)
+        return fetched(worker, {"ok": True, "data": lists[action], "duration_ms": 1}, action)
+
+    cache.fetch_from_upstream = fake_fetch
+    seen: list[dict] = []
+    monkeypatch.setattr(
+        "app.services.cache_service.announce",
+        lambda topic: seen.append(dict(cache._api_cache["refresh_progress"])) if topic == "refresh" else None,
+    )
+
+    def run() -> list[dict]:
+        seen.clear()
+        assert asyncio.run(cache.refresh_cache()) is True
+        return list(seen)
+
+    def movies(progress: dict) -> dict:
+        return next(step for step in progress["source_results"][0]["steps"] if step["key"] == "vod_streams")
+
+    first = run()
+    assert {movies(p)["received"] for p in first} == {0, 100, 200, 300, 400}
+    assert {movies(p)["expected"] for p in first} == {0}
+    saving = {p["percent"] for p in first if p["phase"] == "saving"}
+    assert min(saving) == 80 and max(saving) == 95 and len(saving) > 4
+    assert {p["current_source_name"] for p in first if p["phase"] == "saving"} >= {"Primary"}
+
+    # The second time, the size of each list is known: it counts while it arrives.
+    second = run()
+    assert {movies(p)["expected"] for p in second} == {400}
+    arriving = {p["percent"] for p in second if movies(p)["status"] == "running"}
+    assert len(arriving) >= 4
+    for progress in (first, second):
+        percents = [p["percent"] for p in progress]
+        assert percents == sorted(percents) and percents[-1] == 100
+
+
+def test_size_of_a_list_is_remembered_after_a_failure():
+    done = {"key": "series", "status": "success", "received": 70, "expected": 50}
+    cut = {"key": "vod_streams", "status": "failed", "received": 10, "expected": 90}
+    old = {"key": "live_streams", "status": "success"}  # saved by an earlier version
+    sizes = CacheService._expected_sizes([{"source_id": "s1", "steps": [done, cut, old]}])
+    assert sizes == {("s1", "series"): 70, ("s1", "vod_streams"): 90, ("s1", "live_streams"): 0}
+
+
+# ---------------------------------------------------------------------------
+# The TV guide, last part of a refresh
+# ---------------------------------------------------------------------------
+
+
+class _Guide:
+    """Stands for the EpgService."""
+
+    def __init__(self, due: bool = True):
+        self.due = due
+        self.started = asyncio.Event()
+        self.hold = False
+
+    def is_refresh_due(self) -> bool:
+        return self.due
+
+    async def refresh_epg_cache(self, on_progress) -> None:
+        self.started.set()
+        for size in (100, 200, 400):
+            on_progress("received", "src-1", size)
+        if self.hold:
+            await asyncio.Event().wait()
+        on_progress("fetched", "src-1", True)
+        for share in (0.5, 1):
+            on_progress("merged", "", share)
+
+
+def _cache_with_guide(tmp_path, monkeypatch, guide: _Guide) -> tuple[CacheService, list[dict]]:
+    monkeypatch.setattr("app.services.cache_service._PROGRESS_PACE_SECONDS", 0)
+    cache = _build_cache_service(tmp_path)
+    responses = _partial_refresh_responses()
+    responses["get_vod_streams"] = {"ok": True, "data": [{"stream_id": 1, "name": "Movie"}], "duration_ms": 1}
+
+    async def fake_fetch(worker, _host, _username, _password, action, retries=2, on_received=None):
+        return fetched(worker, responses[action], action)
+
+    cache.fetch_from_upstream = fake_fetch
+    cache.epg_service = guide
+    seen: list[dict] = []
+    monkeypatch.setattr(
+        "app.services.cache_service.announce",
+        lambda topic: seen.append(dict(cache._api_cache["refresh_progress"])) if topic == "refresh" else None,
+    )
+    return cache, seen
+
+
+def test_the_guide_is_the_last_part_of_the_progress(tmp_path, monkeypatch):
+    guide = _Guide()
+    cache, seen = _cache_with_guide(tmp_path, monkeypatch, guide)
+    monitored = []
+
+    async def after_refresh():
+        monitored.append(cache._api_cache["refresh_progress"]["phase"])
+
+    cache.after_refresh = after_refresh
+    for expected in (0, 400):  # the size of the last guide is what the next one is measured with
+        seen.clear()
+        assert asyncio.run(cache.refresh_cache()) is True
+        phases = list(dict.fromkeys(p["phase"] for p in seen))
+        assert phases == ["sources", "saving", "guide", "complete"]
+        percents = [p["percent"] for p in seen]
+        assert percents == sorted(percents) and percents[-1] == 100
+        during = [p for p in seen if p["phase"] == "guide"]
+        assert 65 < during[0]["percent"] < 75 and during[-1]["percent"] == 99
+        assert {p["source_results"][0]["guide"]["received"] for p in during} == {0, 100, 200, 400}
+        assert {p["source_results"][0]["guide"]["expected"] for p in during} == {expected}
+    # New episodes do not wait for the guide, and are looked for once.
+    assert monitored == ["guide", "guide"]
+
+    guide.due = False
+    seen.clear()
+    assert asyncio.run(cache.refresh_cache()) is True
+    assert "guide" not in {p["phase"] for p in seen}
+    assert cache.load_refresh_progress()["source_results"][0]["guide"] == {
+        "status": "skipped", "received": 0, "expected": 400
+    }
+
+
+def test_stopping_the_guide_keeps_the_refresh_complete(tmp_path, monkeypatch):
+    guide = _Guide()
+    guide.hold = True
+    cache, _ = _cache_with_guide(tmp_path, monkeypatch, guide)
+
+    async def exercise():
+        assert cache.start_refresh() is True
+        await guide.started.wait()
+        assert await asyncio.wait_for(cache.cancel_refresh(), 10) is True
+        assert cache._refresh_task is None
+
+    asyncio.run(exercise())
+    progress = cache.load_refresh_progress()
+    assert (progress["status"], progress["phase"], progress["in_progress"]) == ("success", "complete", False)
+    assert cache.get_cached("vod_streams", "src-1")[0]["name"] == "Movie"

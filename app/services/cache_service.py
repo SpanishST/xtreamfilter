@@ -12,10 +12,12 @@ import threading
 import time
 from datetime import datetime, timezone
 from collections.abc import Awaitable, Callable
+from itertools import batched
 from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from app.background import BackgroundWorker, SavedList
 from app.database import (
     DB_NAME,
     _row_to_dict,
@@ -27,12 +29,14 @@ from app.database import (
 from app.journal import CONSOLE_ONLY, journal
 from app.live import announce
 from app.services.filter_service import register_filter_functions
+from app.services.http_client import save_body
 from app.services.provider_gate import maybe_background_fetch
 from app.title_keys import SAVE_KEYS_SQL, TITLE_KEY, fill_title_keys, first_keys, title_key_changes, tmdb_number
 
 if TYPE_CHECKING:
     from app.services.cart_service import CartService
     from app.services.config_service import ConfigService
+    from app.services.epg_service import EpgService
     from app.services.http_client import HttpClientService
     from app.services.log_service import LogService
     from app.services.notification_service import NotificationService
@@ -57,12 +61,25 @@ REFRESH_STEP_DEFINITIONS: list[tuple[str, str, str]] = [
 ]
 REFRESH_SOURCE_KEYS = tuple(step[0] for step in REFRESH_STEP_DEFINITIONS)
 
+# Share of each list in the progress of a refresh: the groups take no time next to the titles.
+_STEP_WEIGHTS = {"live_streams": 3, "vod_streams": 6, "series": 3}
+# The percentage once everything is fetched, then once it is saved.
+_FETCHED_PERCENT = 80
+_SAVED_PERCENT = 95
+# What the catalogue takes of the bar when the TV guide comes after it, and
+# what the downloads take of the rest.
+_SHARE_BEFORE_GUIDE = 0.75
+_GUIDE_DOWNLOAD_SHARE = 0.7
+# While a list arrives or is saved, the pages are told this often at most.
+_PROGRESS_PACE_SECONDS = 0.5
+
 # (key in the in-memory cache, content type, id field)
 _STREAM_LISTS = (
     ("live_streams", "live", "stream_id"),
     ("vod_streams", "vod", "stream_id"),
     ("series", "series", "series_id"),
 )
+STREAM_TYPES = {key: content_type for key, content_type, _ in _STREAM_LISTS}
 _CATEGORY_LISTS = (("live_categories", "live"), ("vod_categories", "vod"), ("series_categories", "series"))
 
 # Kept out of the saved JSON: "num" lives in stream_order, the others are ours.
@@ -74,12 +91,12 @@ _STREAM_COLUMNS = (
 
 # The catalogue is written in short transactions, so that a click in the UI
 # never waits long for its own write. SQLite retries a locked database every
-# 25 to 50 ms at first: the break lets one of those tries through.
+# 100 ms at most: a longer break always lets one of those tries through.
 _WRITE_TARGET_SECONDS = 0.1
-_WRITE_BREAK_SECONDS = 0.05
+_WRITE_BREAK_SECONDS = 0.12
 
 
-def _clean_items(items: list, cache_key: str) -> list[dict]:
+def clean_items(items: list, cache_key: str) -> list[dict]:
     """Entries of a provider's list that can be used, each with a name.
 
     Providers do send ``null`` or a number as a name, which breaks sorting,
@@ -95,10 +112,6 @@ def _clean_items(items: list, cache_key: str) -> list[dict]:
             item[field] = unnamed if name is None or isinstance(name, str) else str(name)
         cleaned.append(item)
     return cleaned
-
-
-class _SaveStopped(Exception):
-    """The refresh was cancelled while its catalogue was being saved."""
 
 
 def _stream_values(stream: dict, content_type: str, group_names: dict[str, str]) -> tuple:
@@ -156,6 +169,11 @@ class CacheService:
         self.notification_service = notification_service
         self.webhook_service = webhook_service
         self.cart_service: "CartService | None" = None
+        #: Its guide is the last part of a refresh, when it is due.
+        self.epg_service: "EpgService | None" = None
+        self._guide_task: asyncio.Task | None = None
+        self._catalogue_share = 1.0
+        self._after_refresh_started = False
         self.log_service: "LogService | None" = None  # set after init via attribute binding
         self.data_dir = config_service.data_dir
         self.db_path = os.path.join(self.data_dir, DB_NAME)
@@ -208,6 +226,7 @@ class CacheService:
         self._db_write_lock = asyncio.Lock()
         self._last_progress_save = 0.0
         self._progress_save_interval = 2.0  # seconds
+        self._last_progress_shown = 0.0
         self._pending_progress_saves: list[asyncio.Task] = []
 
     async def _log_activity(self, level: str, message: str, details: dict | None = None) -> None:
@@ -327,7 +346,37 @@ class CacheService:
         progress["summary"] = default_summary
         return progress
 
-    def _build_source_result(self, source_id: str, source_name: str, last_refresh: str | None) -> dict[str, Any]:
+    @staticmethod
+    def _expected_sizes(source_results: list[dict]) -> dict[tuple[str, str], int]:
+        """Size of each list in the last refresh, by source and step: the best guess for the next one."""
+        return {
+            (result.get("source_id", ""), step.get("key", "")): int(
+                (step.get("received") if step.get("status") == "success" else step.get("expected")) or 0
+            )
+            for result in source_results
+            for step in result.get("steps", [])
+        }
+
+    def _fetch_percent(self, source_results: list[dict]) -> int:
+        """How far the lists are, with the part already received of those that are arriving."""
+        done = total = 0.0
+        for result in source_results:
+            for step in result.get("steps", []):
+                weight = _STEP_WEIGHTS.get(step["key"], 1)
+                total += weight
+                if step["status"] in ("success", "failed"):
+                    done += weight
+                elif step["status"] == "running" and step["expected"]:
+                    done += weight * min(0.95, step["received"] / step["expected"])
+        return int(done / max(total, 1) * _FETCHED_PERCENT * self._catalogue_share)
+
+    def _build_source_result(
+        self,
+        source_id: str,
+        source_name: str,
+        last_refresh: str | None,
+        expected: dict[tuple[str, str], int] | None = None,
+    ) -> dict[str, Any]:
         return {
             "source_id": source_id,
             "source_name": source_name,
@@ -341,6 +390,9 @@ class CacheService:
                     "label": label,
                     "status": "pending",
                     "count": 0,
+                    # In bytes. Nothing is expected the first time.
+                    "received": 0,
+                    "expected": (expected or {}).get((source_id, key), 0),
                     "duration_ms": None,
                     "preserved_existing": False,
                     "error": None,
@@ -422,13 +474,23 @@ class CacheService:
             except RuntimeError:
                 self._save_refresh_progress_sync(progress_data)
                 return
-            task = loop.create_task(self.save_refresh_progress_async(progress_data))
+            # Only written: by the time it runs, the pages may have been told something newer.
+            task = loop.create_task(self._persist_progress(progress_data))
             self._pending_progress_saves.append(task)
             task.add_done_callback(
                 lambda t: self._pending_progress_saves.remove(t) if t in self._pending_progress_saves else None
             )
         else:
             self._save_refresh_progress_sync(progress_data)
+
+    def _show_progress(self, progress: dict) -> None:
+        """Tell the pages about a small step forward, without saving it. Skipped when the last one is recent."""
+        now = time.monotonic()
+        if now - self._last_progress_shown < _PROGRESS_PACE_SECONDS:
+            return
+        self._last_progress_shown = now
+        self._api_cache["refresh_progress"] = self._normalise_refresh_progress(progress)
+        announce("refresh")
 
     @staticmethod
     def _announce_progress(progress_data: dict) -> None:
@@ -617,6 +679,9 @@ class CacheService:
         # Always update in-memory state so the UI sees the latest progress
         self._api_cache["refresh_progress"] = progress_data
         self._announce_progress(progress_data)
+        await self._persist_progress(progress_data, force)
+
+    async def _persist_progress(self, progress_data: dict, force: bool = False) -> None:
         async with self._progress_save_lock:
             now = time.time()
             if not force and now - self._last_progress_save < self._progress_save_interval:
@@ -686,7 +751,7 @@ class CacheService:
                         category = json.loads(row["data"])
                     except (json.JSONDecodeError, TypeError):
                         continue
-                    sources.setdefault(row["source_id"], self._empty_source_cache())[key] += _clean_items([category], key)
+                    sources.setdefault(row["source_id"], self._empty_source_cache())[key] += clean_items([category], key)
 
             stream_keys = {ct: key for key, ct, _ in _STREAM_LISTS}
             for source_id, content_type in conn.execute(
@@ -715,6 +780,17 @@ class CacheService:
             logger.error(f"Failed to load cache from DB: {e}")
         finally:
             conn.close()
+
+    def load_live_channels(self, conn, source_id: str) -> None:
+        """Load only the channels of one source, and their groups."""
+        groups = conn.execute(
+            "SELECT data FROM source_categories WHERE source_id=? AND content_type='live' ORDER BY rowid", (source_id,)
+        )
+        self._api_cache["sources"][source_id] = {
+            **self._empty_source_cache(),
+            "live_categories": clean_items([json.loads(row["data"]) for row in groups], "live_categories"),
+            "live_streams": self._load_streams(conn, source_id, "live"),
+        }
 
     def _load_streams(self, conn, source_id: str, content_type: str) -> list[dict]:
         """Slim titles of one catalogue, in the provider's order."""
@@ -760,22 +836,29 @@ class CacheService:
     # -- Saving: only what changed, in short transactions ----------------
 
     def _catalogue_snapshot(self) -> dict[str, dict]:
-        """The lists to save. Holding them keeps a later slimming out of the save."""
+        """The lists to save."""
         return {
             source_id: {**source_cache, "_preserved_steps": set(source_cache.get("_preserved_steps", ()))}
             for source_id, source_cache in self._api_cache.get("sources", {}).items()
         }
 
-    def _write_in_batches(self, conn, statement: str, prefix: tuple, rowids: list, stop: threading.Event | None) -> None:
+    def _write_in_batches(
+        self,
+        conn,
+        statement: str,
+        prefix: tuple,
+        rowids: list,
+        advance: Callable[[int], None] | None = None,
+    ) -> None:
         """Run *statement* over *rowids* (or rows), given as a JSON list in its last parameter."""
         size, at = 500, 0
         while at < len(rowids):
-            if stop is not None and stop.is_set():
-                raise _SaveStopped
             started = time.perf_counter()
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(statement, (*prefix, json.dumps(rowids[at : at + size])))
             conn.commit()
+            if advance is not None:
+                advance(min(size, len(rowids) - at))
             at += size
             elapsed = time.perf_counter() - started
             if elapsed > _WRITE_TARGET_SECONDS:
@@ -783,11 +866,12 @@ class CacheService:
             elif elapsed < _WRITE_TARGET_SECONDS / 2:
                 size = min(10_000, size * 2)
             if at < len(rowids):
-                time.sleep(_WRITE_BREAK_SECONDS)
+                # On a busy computer a write lasts, and so does what waits for it.
+                time.sleep(min(1.0, max(_WRITE_BREAK_SECONDS, elapsed / 2)))
 
-    def _delete_streams(self, conn, rowids: list[int], stop: threading.Event | None) -> None:
+    def _delete_streams(self, conn, rowids: list[int]) -> None:
         self._write_in_batches(
-            conn, "DELETE FROM streams WHERE rowid IN (SELECT value FROM json_each(?))", (), rowids, stop
+            conn, "DELETE FROM streams WHERE rowid IN (SELECT value FROM json_each(?))", (), rowids
         )
 
     def _save_categories(self, conn, source_id: str, content_type: str, categories: list[dict]) -> None:
@@ -820,12 +904,16 @@ class CacheService:
         conn,
         source_id: str,
         content_type: str,
-        streams: list[dict],
+        streams: list[dict] | SavedList,
         id_field: str,
         group_names: dict[str, str],
-        stop: threading.Event | None,
+        advance: Callable[[int], None],
     ) -> int:
-        """Bring one saved catalogue in line with *streams*. Returns how many titles changed."""
+        """Bring one saved catalogue in line with *streams*. Returns how many titles changed.
+
+        ``advance(n)`` is called along the way, for twice as many titles in all:
+        each one is compared, then written if it changed.
+        """
         key = (source_id, content_type)
         columns = ", ".join(_STREAM_COLUMNS)
         # The new list goes to a temporary table: comparing it there takes
@@ -834,15 +922,16 @@ class CacheService:
         conn.commit()
         marks = ",".join("?" * (len(_STREAM_COLUMNS) + 1))
         ids: dict[str, object] = {}
-        for start in range(0, len(streams), 2000):
+        for batch in batched(streams, 2000):
             rows = []
-            for stream in streams[start : start + 2000]:
+            for stream in batch:
                 stream_id = str(stream.get(id_field, ""))
                 if stream_id and stream_id not in ids:
                     ids[stream_id] = stream.get("num")
                     rows.append((stream_id, *_stream_values(stream, content_type, group_names)))
             conn.executemany(f"INSERT INTO temp.incoming (stream_id, {columns}) VALUES ({marks})", rows)
             conn.commit()
+            advance(len(batch))
 
         differs = " OR ".join(f"s.{column} IS NOT i.{column}" for column in _STREAM_COLUMNS)
         changed = [
@@ -854,6 +943,7 @@ class CacheService:
                 key,
             )
         ]
+        advance(len(streams) - len(changed))
         if content_type != "live":
             for start in range(0, len(changed), 2000):
                 rows = conn.execute(
@@ -888,9 +978,9 @@ class CacheService:
             ),
             key,
             changed,
-            stop,
+            advance,
         )
-        self._delete_streams(conn, gone, stop)
+        self._delete_streams(conn, gone)
 
         nums = list(ids.values())
         order = {"ids": list(ids), "nums": nums if any(num is not None for num in nums) else None}
@@ -902,7 +992,7 @@ class CacheService:
             conn.commit()
         return len(changed) + len(gone)
 
-    def _delete_other_sources(self, conn, source_ids, stop: threading.Event | None) -> int:
+    def _delete_other_sources(self, conn, source_ids) -> int:
         """Delete what belongs to no source of *source_ids*. Returns how many titles went."""
         known = json.dumps(list(source_ids))
         for table in ("stream_order", "source_categories", "source_last_refresh", "series_episode_totals"):
@@ -914,24 +1004,41 @@ class CacheService:
                 "SELECT rowid FROM streams WHERE source_id NOT IN (SELECT value FROM json_each(?))", (known,)
             )
         ]
-        self._delete_streams(conn, rowids, stop)
+        self._delete_streams(conn, rowids)
         return len(rowids)
 
     def _delete_other_sources_in_db(self, source_ids: set[str]) -> None:
         conn = db_connect(self.db_path)
         try:
-            self._delete_other_sources(conn, source_ids, None)
+            self._delete_other_sources(conn, source_ids)
         finally:
             conn.close()
 
     def _save_cache_to_disk_sync(
-        self, snapshot: dict[str, dict] | None = None, stop: threading.Event | None = None
+        self,
+        snapshot: dict[str, dict] | None = None,
+        on_progress: Callable[[str, float], None] | None = None,
     ) -> None:
-        """Save the catalogue. Runs in a thread whenever an event loop is running."""
+        """Save the catalogue: slow, so it runs in a process of its own. See app.background_jobs."""
         last_refresh = self._api_cache.get("last_refresh")
         snapshot = self._catalogue_snapshot() if snapshot is None else snapshot
         started = time.perf_counter()
         changed = 0
+        to_do = 2 * sum(
+            len(source_cache.get(list_key, ()))
+            for source_cache in snapshot.values()
+            for list_key, _, _ in _STREAM_LISTS
+            if list_key not in source_cache["_preserved_steps"]
+        )
+        done = 0
+        saving = ""
+
+        def advance(titles: int) -> None:
+            nonlocal done
+            done += titles
+            if on_progress is not None:
+                on_progress(saving, done / max(to_do, 1))
+
         conn = db_connect(self.db_path)
         try:
             # Same column types as streams, or a name sent as a number would never compare equal.
@@ -940,9 +1047,10 @@ class CacheService:
                 "added INTEGER, data TEXT, group_name TEXT, rating REAL, icon TEXT, tmdb_id TEXT, container_ext TEXT, "
                 "name_key TEXT, title_key TEXT)"
             )
-            changed += self._delete_other_sources(conn, snapshot, stop)
+            changed += self._delete_other_sources(conn, snapshot)
 
             for source_id, source_cache in snapshot.items():
+                saving = source_id
                 preserved = source_cache["_preserved_steps"]
                 group_names: dict[str, dict[str, str]] = {}
                 for list_key, content_type in _CATEGORY_LISTS:
@@ -958,7 +1066,7 @@ class CacheService:
                     if list_key in source_cache and list_key not in preserved:
                         changed += self._save_streams(
                             conn, source_id, content_type, source_cache[list_key], id_field,
-                            group_names[content_type], stop,
+                            group_names[content_type], advance,
                         )
 
                 if source_cache.get("last_refresh"):
@@ -969,7 +1077,7 @@ class CacheService:
                     conn.commit()
 
             # Last: a title is recognised among the versions of every source.
-            self._write_in_batches(conn, SAVE_KEYS_SQL, (), title_key_changes(conn), stop)
+            self._write_in_batches(conn, SAVE_KEYS_SQL, (), title_key_changes(conn))
 
             if last_refresh:
                 conn.execute(
@@ -983,34 +1091,37 @@ class CacheService:
             conn.close()
             self.invalidate_group_counts_cache()
 
-    async def save_cache_to_disk_async(self) -> None:
-        async with self._db_write_lock:
-            stop = threading.Event()
-            work = asyncio.ensure_future(
-                asyncio.to_thread(self._save_cache_to_disk_sync, self._catalogue_snapshot(), stop)
-            )
-            try:
-                await asyncio.shield(work)
-            except asyncio.CancelledError:
-                # What is already written is valid. The next refresh completes it.
-                stop.set()
-                await asyncio.wait([work])
-                if not work.cancelled() and (error := work.exception()) and not isinstance(error, _SaveStopped):
-                    logger.error(f"Catalogue save failed while it was being cancelled: {error}")
-                raise
+    async def save_cache_to_disk_async(
+        self,
+        worker: BackgroundWorker,
+        full_lists: dict[str, dict[str, SavedList]],
+        on_progress: Callable[[str, float], None] | None = None,
+    ) -> None:
+        """Save the catalogue in the background. ``on_progress(source id, share done)`` is called along the way.
 
-    def save_cache_to_disk(self) -> None:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            self._save_cache_to_disk_sync()
-            return
-        task = loop.create_task(self.save_cache_to_disk_async())
-        task.add_done_callback(
-            lambda t: logger.error(f"Async cache save failed: {t.exception()}")
-            if not t.cancelled() and t.exception()
-            else None
-        )
+        Memory only has the slim titles: the whole ones are in *full_lists*, by source.
+        A save that is cancelled leaves valid titles. The next refresh completes it.
+        """
+        sources = {}
+        for source_id, source_cache in self._api_cache.get("sources", {}).items():
+            preserved = source_cache.get("_preserved_steps", [])
+            sources[source_id] = {
+                "lists": {key: (full.path, len(full)) for key, full in full_lists.get(source_id, {}).items()},
+                "preserved": preserved,
+                # The titles are saved with the name of their group.
+                "categories": {key: source_cache.get(key, []) for key, _ in _CATEGORY_LISTS if key in preserved},
+                "last_refresh": source_cache.get("last_refresh"),
+            }
+        async with self._db_write_lock:
+            counts = None
+            try:
+                counts = await worker.call(
+                    "save_catalogue", on_progress, sources=sources, last_refresh=self._api_cache.get("last_refresh")
+                )
+            finally:
+                self.invalidate_group_counts_cache()
+                with self._group_counts_lock:
+                    self._title_counts = counts
 
     # ------------------------------------------------------------------
     # Source-info injection & stream index
@@ -1065,24 +1176,6 @@ class CacheService:
             slim["imdb_id"] = stream.get("imdb_id", "")
             slim["imdb"] = stream.get("imdb", "")
         return slim
-
-    def _slim_cache_in_memory(self) -> None:
-        """Replace full stream dicts in the in-memory cache with slim versions.
-
-        Call this AFTER the full data has been persisted to SQLite. The slim
-        dicts contain only the fields needed for routing, M3U, monitoring,
-        and display — the full upstream JSON blob stays in the DB only.
-        """
-        STREAM_KEYS = {
-            "live_streams": "live",
-            "vod_streams": "vod",
-            "series": "series",
-        }
-        sources = self._api_cache.get("sources", {})
-        for _src_id, src_cache in sources.items():
-            for list_key, ct in STREAM_KEYS.items():
-                slim_list = [self._slim_stream(item, ct) for item in src_cache.get(list_key, [])]
-                src_cache[list_key] = slim_list
 
     def get_streams_full_data_batch(self, content_type: str, source_id: str, stream_ids: list[str]) -> dict[str, dict]:
         """Fetch multiple full stream JSON blobs from SQLite in one query.
@@ -1231,14 +1324,15 @@ class CacheService:
         finally:
             conn.close()
 
-    def invalidate_group_counts_cache(self) -> None:
+    def invalidate_group_counts_cache(self, titles_changed: bool = True) -> None:
         """Drop cached browse group metadata after catalog data changes."""
         with self._group_counts_lock:
             self._group_counts_generation += 1
             self._group_counts_cache.clear()
             self._rule_total_cache.clear()
             self._kept_counts_cache.clear()
-            self._title_counts = None
+            if titles_changed:
+                self._title_counts = None
 
     # ------------------------------------------------------------------
     # What is downloaded
@@ -2171,12 +2265,20 @@ class CacheService:
 
     async def fetch_from_upstream(
         self,
+        worker: BackgroundWorker,
         host: str,
         username: str,
         password: str,
         action: str,
         retries: int = 2,
+        on_received: Callable[[int], None] | None = None,
     ) -> dict[str, Any]:
+        """Ask a source for one list. ``on_received(bytes so far)`` is called while it arrives.
+
+        The answer goes straight to a file, which *worker* reads: a list of
+        100,000 titles would freeze every page. The result has the ``full``
+        list and the ``slim`` one.
+        """
         url = f"{host}/player_api.php"
         params = {"username": username, "password": password, "action": action}
         last_error: dict[str, Any] | None = None
@@ -2188,36 +2290,22 @@ class CacheService:
                     raise RuntimeError("HTTP client is not configured")
                 client = await http_client.get_client()
                 async with maybe_background_fetch(self.provider_gate):
-                    response = await client.get(url, params=params)
+                    async with client.stream("GET", url, params=params) as response:
+                        path = worker.new_file()
+                        await save_body(response, path, on_received)
                 elapsed_ms = int((time.time() - start_time) * 1000)
                 if response.status_code == 200:
-                    try:
-                        data = response.json()
-                    except ValueError as exc:
+                    key = next(key for key, _, name in REFRESH_STEP_DEFINITIONS if name == action)
+                    read = await worker.call("read_list", path=path, key=key)
+                    if read.get("error"):
                         last_error = {
-                            "type": "parse_error",
-                            "message": str(exc),
+                            **read["error"],
                             "status_code": 200,
                             "attempt": attempt + 1,
                             "duration_ms": elapsed_ms,
                         }
                         logger.error(
-                            f"Invalid JSON for {action}: {exc} (attempt {attempt + 1}/{retries + 1})", extra=CONSOLE_ONLY
-                        )
-                        if attempt < retries:
-                            await asyncio.sleep(2**attempt)
-                        continue
-
-                    if not isinstance(data, list):
-                        last_error = {
-                            "type": "invalid_payload",
-                            "message": f"Expected a list response for {action}",
-                            "status_code": 200,
-                            "attempt": attempt + 1,
-                            "duration_ms": elapsed_ms,
-                        }
-                        logger.error(
-                            f"Unexpected payload for {action}: {type(data).__name__} "
+                            f"Unusable answer for {action}: {last_error['message']} "
                             f"(attempt {attempt + 1}/{retries + 1})",
                             extra=CONSOLE_ONLY,
                         )
@@ -2225,11 +2313,12 @@ class CacheService:
                             await asyncio.sleep(2**attempt)
                         continue
 
-                    logger.debug(f"Fetched {action}: {len(data)} items in {elapsed_ms / 1000:.1f}s")
+                    logger.debug(f"Fetched {action}: {read['count']} items in {elapsed_ms / 1000:.1f}s")
                     return {
                         "ok": True,
                         "action": action,
-                        "data": data,
+                        "full": SavedList(read["full"], read["count"]),
+                        "slim": SavedList(read["slim"], read["count"]),
                         "status_code": 200,
                         "duration_ms": elapsed_ms,
                         "attempts": attempt + 1,
@@ -2297,7 +2386,6 @@ class CacheService:
         return {
             "ok": False,
             "action": action,
-            "data": None,
             "status_code": (last_error or {}).get("status_code"),
             "duration_ms": (last_error or {}).get("duration_ms"),
             "attempts": retries + 1,
@@ -2320,7 +2408,10 @@ class CacheService:
         existing_sources_ref: dict[str, dict],
         total_sources: int,
         progress: dict,
+        worker: BackgroundWorker,
+        full_lists: dict[str, dict[str, SavedList]],
     ) -> tuple[str, dict, bool]:
+        """Fetch the six lists of a source. The whole titles go to *full_lists*, the slim ones are returned."""
         source_id = source.get("id", "default")
         source_name = source.get("name", source_id)
         host = source.get("host", "").rstrip("/")
@@ -2350,26 +2441,28 @@ class CacheService:
             step_result["error"] = None
             step_result["duration_ms"] = None
             step_result["preserved_existing"] = False
+
+            def received(size: int, step: dict = step_result) -> None:
+                step["received"] = size
+                progress["percent"] = max(progress["percent"], self._fetch_percent(progress["source_results"]))
+                self._show_progress(progress)
+
             progress["current_step"] = f"{source_name}: {label}"
             progress["summary"] = self._build_refresh_summary(progress["source_results"], total_sources)
-            progress["percent"] = min(
-                95,
-                int(
-                    (progress["summary"].get("processed_steps", 0) / max(progress["summary"].get("total_steps", 1), 1))
-                    * 100
-                ),
-            )
+            progress["percent"] = max(progress["percent"], self._fetch_percent(progress["source_results"]))
             self.save_refresh_progress(progress)
             logger.info(
                 f"[{source_name}] Step {step_idx + 1}/{len(REFRESH_STEP_DEFINITIONS)}: {label} "
                 f"(progress: {progress['percent']}%)"
             )
 
-            fetch_result = await self.fetch_from_upstream(host, username, password, action)
+            fetch_result = await self.fetch_from_upstream(
+                worker, host, username, password, action, on_received=received
+            )
             step_result["duration_ms"] = fetch_result.get("duration_ms")
             if fetch_result.get("ok"):
-                data = _clean_items(fetch_result.get("data") or [], cache_key)
-                if not data and existing_source.get(cache_key):
+                full = fetch_result["full"]
+                if not full and existing_source.get(cache_key):
                     # Seen when a provider is in trouble: it answers "200 OK"
                     # with an empty list. Taking it would wipe the catalogue.
                     fetch_result = {
@@ -2380,9 +2473,10 @@ class CacheService:
                         },
                     }
             if fetch_result.get("ok"):
-                source_cache[cache_key] = data
+                full_lists.setdefault(source_id, {})[cache_key] = full
+                source_cache[cache_key] = await asyncio.to_thread(list, fetch_result["slim"])
                 step_result["status"] = "success"
-                step_result["count"] = len(data)
+                step_result["count"] = len(full)
                 source_updated = True
             else:
                 # Selective rollback: shallow-copy only this step's existing list
@@ -2406,13 +2500,7 @@ class CacheService:
             source_result["counts"] = self._build_source_counts(source_cache)
             source_result["status"] = self._derive_source_status(source_result)
             progress["summary"] = self._build_refresh_summary(progress["source_results"], total_sources)
-            progress["percent"] = min(
-                95,
-                int(
-                    (progress["summary"].get("processed_steps", 0) / max(progress["summary"].get("total_steps", 1), 1))
-                    * 100
-                ),
-            )
+            progress["percent"] = max(progress["percent"], self._fetch_percent(progress["source_results"]))
             self.save_refresh_progress(progress)
 
         if source_updated:
@@ -2504,6 +2592,11 @@ class CacheService:
     async def cancel_refresh(self, reason: str = "Cancelled by user") -> bool:
         """Cancel the active refresh and wait until no refresh work remains."""
         task = self._refresh_task
+        if task is not None and not task.done() and self._guide_task is not None:
+            self._guide_task.cancel()
+            await asyncio.wait([task])
+            journal("cache", "TV guide refresh stopped", {"reason": reason}, "warning")
+            return True
         if task is not None and not task.done():
             self._refresh_cancel_requested = True
             self._refresh_cancel_reason = reason
@@ -2535,12 +2628,57 @@ class CacheService:
             return False
         async with self._refresh_lock:
             refreshed = await self._refresh_cache_locked(on_cache_refreshed)
-        if refreshed and self.after_refresh is not None:
-            # Not awaited: it may have to wait for downloads.
-            task = asyncio.create_task(self.after_refresh())
-            self.after_refresh_tasks.add(task)
-            task.add_done_callback(self.after_refresh_tasks.discard)
+        if refreshed and not self._after_refresh_started:
+            self._start_after_refresh()
+        self._after_refresh_started = False
         return refreshed
+
+    def _start_after_refresh(self) -> None:
+        if self.after_refresh is None:
+            return
+        self._after_refresh_started = True
+        # Not awaited: it may have to wait for downloads.
+        task = asyncio.create_task(self.after_refresh())
+        self.after_refresh_tasks.add(task)
+        task.add_done_callback(self.after_refresh_tasks.discard)
+
+    async def _refresh_guide(self, progress: dict) -> None:
+        """Bring the TV guide up to date, as the last part of a refresh. The catalogue is already in use."""
+        guides = {result["source_id"]: result["guide"] for result in progress["source_results"]}
+        start = _SAVED_PERCENT * self._catalogue_share
+
+        def tell(what: str, source_id: str, value: float) -> None:
+            if what == "merged":
+                share = _GUIDE_DOWNLOAD_SHARE + (1 - _GUIDE_DOWNLOAD_SHARE) * value
+            else:
+                guide = guides.get(source_id, {})
+                if what == "received":
+                    guide.update(status="running", received=int(value))
+                else:
+                    guide["status"] = "success" if value else "failed"
+                share = _GUIDE_DOWNLOAD_SHARE * sum(
+                    1 if guide["status"] in ("success", "failed")
+                    else min(0.95, guide["received"] / guide["expected"]) if guide["expected"]
+                    else 0
+                    for guide in guides.values()
+                ) / max(len(guides), 1)
+            progress["percent"] = max(progress["percent"], int(start + share * (99 - start)))
+            self._show_progress(progress)
+
+        progress["phase"] = "guide"
+        progress["current_source_name"] = ""
+        progress["current_step"] = "Updating the TV guide"
+        progress["percent"] = max(progress["percent"], int(start))
+        self.save_refresh_progress(progress)
+        announce("cache")  # the new titles are there
+        # A task of its own: stopping it leaves the refresh as it is, complete.
+        self._guide_task = asyncio.create_task(self.epg_service.refresh_epg_cache(tell))
+        try:
+            await asyncio.wait([self._guide_task])
+        finally:
+            self._guide_task.cancel()
+            await asyncio.wait([self._guide_task])
+            self._guide_task = None
 
     async def _refresh_cache_locked(self, on_cache_refreshed=None) -> bool:
         """Refresh all cached data from all configured sources.
@@ -2731,14 +2869,27 @@ class CacheService:
             sid: src.get("last_refresh") for sid, src in raw_sources.items()
         }
 
+        expected = self._expected_sizes(existing_progress.get("source_results", []))
         source_results = [
             self._build_source_result(
                 source.get("id", "default"),
                 source.get("name", source.get("id", "default")),
                 existing_last_refresh.get(source.get("id", "default")),
+                expected,
             )
             for source in enabled_sources
         ]
+        guide_is_due = self.epg_service is not None and self.epg_service.is_refresh_due()
+        self._catalogue_share = _SHARE_BEFORE_GUIDE if guide_is_due else 1.0
+        self._after_refresh_started = False
+        for result in source_results:
+            before = next((r for r in existing_progress["source_results"] if r.get("source_id") == result["source_id"]), {})
+            guide = before.get("guide") or {}
+            result["guide"] = {
+                "status": "pending" if guide_is_due else "skipped",
+                "received": 0,
+                "expected": (guide.get("received") if guide.get("status") == "success" else guide.get("expected")) or 0,
+            }
         progress = self._normalise_refresh_progress(
             {
                 "in_progress": True,
@@ -2769,6 +2920,8 @@ class CacheService:
         any_source_updated = False
         persistence_failed = False
         final_status = "failed"
+        worker = BackgroundWorker(self.data_dir)
+        full_lists: dict[str, dict[str, SavedList]] = {}
 
         try:
             tasks = [
@@ -2779,6 +2932,8 @@ class CacheService:
                     raw_sources,
                     total_sources,
                     progress,
+                    worker,
+                    full_lists,
                 )
                 for source_idx, source in enumerate(enabled_sources)
             ]
@@ -2797,6 +2952,20 @@ class CacheService:
             partial_sources = summary.get("partial_sources", 0)
 
             if new_sources_cache or existing_source_ids:
+                names = {source.get("id", "default"): source.get("name", "") for source in enabled_sources}
+
+                def saved(source_id: str, share: float) -> None:
+                    progress["current_source_name"] = names.get(source_id, "")
+                    progress["percent"] = int(
+                        (_FETCHED_PERCENT + share * (_SAVED_PERCENT - _FETCHED_PERCENT)) * self._catalogue_share
+                    )
+                    self._show_progress(progress)
+
+                progress["phase"] = "saving"
+                progress["current_source_name"] = ""
+                progress["current_step"] = "Saving the catalogue"
+                progress["percent"] = int(_FETCHED_PERCENT * self._catalogue_share)
+                self.save_refresh_progress(progress)
                 async with self._cache_lock:
                     if uses_source_list:
                         # A source may have been deleted while its lists were loading.
@@ -2816,16 +2985,10 @@ class CacheService:
                 await self.rebuild_stream_source_map()
                 await asyncio.to_thread(self._rebuild_stream_index)
                 try:
-                    await self.save_cache_to_disk_async()
+                    await self.save_cache_to_disk_async(worker, full_lists, saved)
                 except Exception:
                     persistence_failed = True
                     raise
-                finally:
-                    # Persistence failures must not leave the full upstream
-                    # payload resident in the long-lived in-memory cache.
-                    await asyncio.to_thread(self._slim_cache_in_memory)
-                    await asyncio.to_thread(self._inject_source_info)
-                    await asyncio.to_thread(self._rebuild_stream_index)
 
                 if self._refresh_cancel_requested:
                     raise asyncio.CancelledError
@@ -2836,7 +2999,7 @@ class CacheService:
                     progress["current_source"] = total_sources
                     progress["current_source_name"] = "Browse categories"
                     progress["current_step"] = "Refreshing configured browse categories..."
-                    progress["percent"] = 95
+                    progress["percent"] = int(_SAVED_PERCENT * self._catalogue_share)
                     progress["summary"] = summary
                     await self.save_refresh_progress_async(progress, force=True)
                     await on_cache_refreshed()
@@ -2863,6 +3026,10 @@ class CacheService:
                 if failed_steps:
                     details["failed_steps"] = failed_steps
                 await self._log_activity(level, msg, details)
+                if guide_is_due:
+                    if final_status != "failed":
+                        self._start_after_refresh()
+                    await self._refresh_guide(progress)
             else:
                 logger.warning("Refresh completed but no data was fetched from any source")
                 await self._log_activity("error", "Cache refresh failed — no data fetched from any source")
@@ -2878,6 +3045,7 @@ class CacheService:
             async with self._cache_lock:
                 self._api_cache["refresh_in_progress"] = False
         finally:
+            await worker.close()
             current_task = asyncio.current_task()
             cancelled = self._refresh_cancel_requested or (current_task is not None and current_task.cancelling())
             async with self._cache_lock:

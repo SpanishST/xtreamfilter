@@ -22,6 +22,7 @@ import threading
 import time
 from typing import TYPE_CHECKING
 
+from app.background import in_background
 from app.clock import now_iso
 from app.database import DB_NAME, db_connect
 from app.models.xtream import CUSTOM_CAT_ID_BASE, ICON_EMOJI_MAP
@@ -74,6 +75,8 @@ class CategoryService:
         self.notification_service = notification_service
         self.db_path = os.path.join(config_service.data_dir, DB_NAME)
         self._refresh_lock = threading.Lock()
+        # The same rule between the background process and a thread: the last to start ends last.
+        self._refresh_in_turn = asyncio.Lock()
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -758,7 +761,7 @@ class CategoryService:
         finally:
             conn.close()
         if self.cache_service is not None:
-            self.cache_service.invalidate_group_counts_cache()
+            self.cache_service.invalidate_group_counts_cache(titles_changed=False)
 
         return notifications_to_send
 
@@ -788,8 +791,16 @@ class CategoryService:
 
         return notifications
 
-    async def refresh_pattern_categories_async(self) -> None:
-        notifications = await asyncio.to_thread(self._refresh_pattern_categories_internal)
+    async def refresh_pattern_categories_async(self, notify: bool = True) -> None:
+        """Fill the automatic categories in the background: the rules look at every title."""
+        async with self._refresh_in_turn:
+            notifications = await in_background(
+                self.config_service.data_dir, "refresh_categories", config=self.config_service.config
+            )
+        if self.cache_service is not None:
+            self.cache_service.invalidate_group_counts_cache(titles_changed=False)
+        if not notify:
+            return
         for category_name, new_items in notifications:
             await self.notification_service.send_category_notification(category_name, new_items)
 
@@ -798,10 +809,8 @@ class CategoryService:
 
         Nobody is told: what a rule brings back is not new in the catalogue.
         """
-        await asyncio.to_thread(self._refresh_pattern_categories_internal, True)
-
-    def refresh_pattern_categories(self) -> None:
-        self._refresh_pattern_categories_internal()
+        async with self._refresh_in_turn:
+            await asyncio.to_thread(self._refresh_pattern_categories_internal, True)
 
     async def refresh_single_pattern_category_async(self, category_id: str) -> None:
         notifications = await asyncio.to_thread(self._refresh_single_pattern_category_by_id, category_id)

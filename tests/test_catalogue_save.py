@@ -4,8 +4,8 @@ import asyncio
 import gzip
 import json
 import os
-import threading
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -13,12 +13,13 @@ from fastapi import FastAPI
 from fastapi.responses import Response, StreamingResponse
 from lxml import etree
 
+from app.background import BackgroundWorker, SavedList
 from app.compression import TextGZipMiddleware
 from app.database import DB_NAME, db_connect, init_db
 from app.services.cache_service import CacheService
 from app.services.cart_service import CartService
 from app.services.config_service import ConfigService
-from app.services.epg_service import EpgService
+from app.services.epg_service import EpgService, _elements
 
 SOURCE = {"id": "s1", "name": "One", "host": "http://unused", "username": "u", "password": "p", "enabled": True}
 
@@ -54,6 +55,14 @@ def _fill(cache: CacheService, movies: list[dict], source_id: str = "s1") -> Non
         "vod_streams": [dict(movie) for movie in movies],
         "last_refresh": "2026-12-22T10:00:00+00:00",
     }
+
+
+async def _save_in_background(cache: CacheService, worker: BackgroundWorker) -> None:
+    lists = {
+        key: SavedList.write(worker.new_file(), cache._api_cache["sources"]["s1"][key])
+        for key in ("vod_categories", "vod_streams")
+    }
+    await cache.save_cache_to_disk_async(worker, {"s1": lists})
 
 
 def _save(cache: CacheService) -> dict[str, int]:
@@ -140,7 +149,7 @@ def test_removed_source_and_preserved_lists(cache):
     _save(cache)
     del cache._api_cache["sources"]["s2"]
     # The provider failed: memory only holds the slim title, the saved one stays whole.
-    cache._slim_cache_in_memory()
+    cache._api_cache["sources"]["s1"]["vod_streams"] = [cache._slim_stream(_movie(1), "vod")]
     cache._api_cache["sources"]["s1"]["_preserved_steps"] = ["vod_streams"]
     assert _save(cache) == {"delete": 1}
     assert cache.get_streams_full_data_batch("vod", "s1", ["1001"])["1001"]["plot"] == "A long story"
@@ -151,7 +160,8 @@ async def test_cart_is_saved_quickly_during_a_catalogue_save(cache, tmp_path):
     _fill(cache, [_movie(n) for n in range(30_000)])
     cart = CartService(cache.config_service, None, None, None)
     cart._closing = True  # nothing to download here
-    save = asyncio.create_task(cache.save_cache_to_disk_async())
+    worker = BackgroundWorker(str(tmp_path))
+    save = asyncio.create_task(_save_in_background(cache, worker))
     waits = []
     while not save.done():
         started = time.perf_counter()
@@ -161,22 +171,37 @@ async def test_cart_is_saved_quickly_during_a_catalogue_save(cache, tmp_path):
         waits.append(time.perf_counter() - started)
         await asyncio.sleep(0.05)
     await save
+    await worker.close()
     assert len(waits) > 3
     assert max(waits) < 2
     assert len(CartService(cache.config_service, None, None, None).load_cart()) == len(waits)
 
 
 @pytest.mark.asyncio
-async def test_cancelled_save_stops_and_the_next_one_completes_it(cache):
+async def test_cancelled_save_stops_and_the_next_one_completes_it(cache, tmp_path):
     _fill(cache, [_movie(n) for n in range(20_000)])
-    save = asyncio.create_task(cache.save_cache_to_disk_async())
-    await asyncio.sleep(0.4)
-    save.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await save
-    assert not cache._db_write_lock.locked()
-    await cache.save_cache_to_disk_async()
+
+    def saved() -> int:
+        conn = db_connect(cache.db_path)
+        try:
+            return conn.execute("SELECT COUNT(*) FROM streams").fetchone()[0]
+        finally:
+            conn.close()
+
+    async with BackgroundWorker(str(tmp_path)) as worker:
+        save = asyncio.create_task(_save_in_background(cache, worker))
+        while not saved():
+            await asyncio.sleep(0.02)
+        save.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await save
+        assert saved() < 20_000
+        assert not cache._db_write_lock.locked()
+        # The same worker starts a new process.
+        await _save_in_background(cache, worker)
     assert cache.browse_streams_db("vod")["total"] == 20_000
+    assert cache._title_counts == {"": {"vod": 20_000}, "s1": {"vod": 20_000}}
+    assert not list(tmp_path.glob("work-*"))
 
 
 def test_tmdb_search_uses_its_index(cache):
@@ -203,33 +228,63 @@ def test_tmdb_search_uses_its_index(cache):
 
 
 @pytest.mark.asyncio
-async def test_guide_is_merged_off_the_event_loop(cache, monkeypatch):
+async def test_guide_is_merged_in_the_background(cache, monkeypatch, tmp_path):
     epg = EpgService(cache.config_service, None, cache)
     guide = (
         b'<tv><channel id="A.fr"><display-name>A</display-name><icon src="x"/><url>u</url></channel>'
-        b'<programme start="1" channel="A.fr"><title>News</title></programme></tv>'
+        b'<channel id="B.fr"/><programme start="1" channel="A.fr"><title>News</title></programme></tv>'
     )
 
-    async def fetch(_source):
-        return guide
+    async def fetch(_source, path, _on_received):
+        Path(path).write_bytes(guide)
+        return True
 
-    threads = []
-    merge = epg._merge_and_save
-
-    def watched_merge(*args):
-        threads.append(threading.current_thread())
-        return merge(*args)
-
+    # The channels come from the saved catalogue: B is not one of them.
+    cache._api_cache["sources"]["s1"] = {
+        **cache._empty_source_cache(),
+        "live_streams": [{"stream_id": 1, "name": "A", "epg_channel_id": "A.fr", "category_id": "1"}],
+    }
+    cache._save_cache_to_disk_sync()
     monkeypatch.setattr(epg, "_fetch_epg_from_source", fetch)
-    monkeypatch.setattr(epg, "_merge_and_save", watched_merge)
+    monkeypatch.setattr(epg, "_merge_and_save", lambda *_: pytest.fail("Merged in the web server"))
     await epg.refresh_epg_cache()
-    assert threads and threads[0] is not threading.main_thread()
     assert epg.is_epg_cache_valid()
-    root = etree.fromstring(epg.get_source_epg_data(SOURCE))
-    assert root.find("channel").get("id") == "s1_a.fr"
+    root = etree.fromstring(b"".join(epg.read_source_guide(SOURCE)))
+    assert [channel.get("id") for channel in root.findall("channel")] == ["s1_a.fr"]
     assert [child.tag for child in root.find("channel")] == ["display-name", "icon", "url"]
     assert root.find("programme/title").text == "News"
-    assert not os.path.exists(f"{epg.epg_cache_file}.tmp")
+    assert b"".join(epg.read_guide()) == Path(epg.epg_cache_file).read_bytes()
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_guide_is_read_one_element_at_a_time(cache, tmp_path):
+    """Whole, a guide took ten times its size in memory: enough to make a small server swap."""
+    programme = '<programme start="1" channel="A.fr"><title>Été & co</title></programme>\n'.replace("&", "&amp;")
+    path = tmp_path / "guide"
+    # The format wants the channels first, but not every provider knows.
+    path.write_text(f'<tv>{programme * 3000}<url>x</url><channel id="A.fr"/><channel id="B.fr"/></tv>', "utf-8")
+    # The file is read in small blocks: only the last one is in memory.
+    assert max(len(element.getparent()) for element in _elements(str(path))) < 1000
+
+    cache._api_cache["sources"]["s1"] = {
+        **cache._empty_source_cache(),
+        "live_streams": [{"stream_id": 1, "name": "A", "epg_channel_id": "A.fr", "category_id": "1"}],
+    }
+    epg = EpgService(cache.config_service, None, cache)
+    totals, size = epg._merge_and_save([SOURCE], [str(path)], "2026-12-23T10:00:00+00:00")
+    assert totals == {
+        "channels_included": 1, "channels_excluded": 1, "programmes_included": 3000, "programmes_excluded": 0
+    }
+    assert size == os.path.getsize(epg.epg_cache_file)
+    root = etree.parse(epg.epg_cache_file).getroot()
+    assert [root[0].tag, root[1].tag, len(root)] == ["channel", "programme", 3001]
+    assert root[1].findtext("title") == "Été & co"
+
+    # Cut in the middle of the download: what came is good.
+    path.write_bytes(path.read_bytes()[:50_000])
+    totals, _ = epg._merge_and_save([SOURCE], [str(path)], "2026-12-23T11:00:00+00:00")
+    assert 500 < totals["programmes_included"] < 3000
+    etree.parse(epg.epg_cache_file)
 
 
 # ---------------------------------------------------------------------------

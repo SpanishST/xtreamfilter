@@ -15,6 +15,7 @@ from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 
 from app.access import AccountMiddleware
+from app.background import delete_old_folders
 from app.clock import convert_local_dates
 from app.compression import TextGZipMiddleware
 from app.database import DB_NAME, data_folder, init_db
@@ -79,21 +80,26 @@ async def background_refresh_loop(
     epg_svc: EpgService,
     cat: CategoryService | None = None,
 ) -> None:
-    """Periodically refresh cache and EPG. The cache starts the monitoring itself."""
+    """Periodically refresh cache and EPG. The cache starts the monitoring itself.
+
+    A refresh of the catalogue ends with the guide when it is due: only a guide
+    that is late on its own is left to do here.
+    """
     logger.info("Background refresh task started")
     await asyncio.sleep(10)
 
     while True:
         try:
+            refreshed = False
             if not cache.is_cache_valid():
                 logger.info("Cache expired, triggering refresh…")
                 category_callback = cat.refresh_pattern_categories_async if cat else None
                 if cache.start_refresh(on_cache_refreshed=category_callback):
-                    await cache.wait_for_refresh()
+                    refreshed = await cache.wait_for_refresh()
             else:
                 logger.info(f"Cache still valid. Last refresh: {cache._api_cache.get('last_refresh', 'Never')}")
 
-            if not epg_svc.is_epg_cache_valid():
+            if not refreshed and epg_svc.is_refresh_due():
                 logger.info("EPG cache expired, triggering refresh…")
                 asyncio.create_task(epg_svc.refresh_epg_cache())
 
@@ -145,6 +151,7 @@ async def lifespan(app: FastAPI):
     hide_secrets_in_logs()
     data_dir = data_folder()
     os.makedirs(data_dir, exist_ok=True)
+    delete_old_folders(data_dir)
 
     # --- initialise SQLite DB (schema + JSON migration) ---
     db_path = os.path.join(data_dir, DB_NAME)
@@ -198,6 +205,7 @@ async def lifespan(app: FastAPI):
     cache.provider_gate = gate
     cart.provider_gate = gate
     epg_svc.provider_gate = gate
+    cache.epg_service = epg_svc
     monitor.provider_gate = gate
 
     # --- attach to app.state for DI ---

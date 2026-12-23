@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from pathlib import Path
 
 import httpx
 import pytest
@@ -128,11 +129,11 @@ async def test_source_deleted_during_a_refresh_stays_deleted(app, monkeypatch):
     fetch = cache.fetch_from_upstream
     reached, go_on = asyncio.Event(), asyncio.Event()
 
-    async def slow_fetch(host, username, password, action, retries=2):
+    async def slow_fetch(worker, host, username, password, action, retries=2, on_received=None):
         if action == "get_series":
             reached.set()
             await go_on.wait()
-        return await fetch(host, username, password, action, retries)
+        return await fetch(worker, host, username, password, action, retries, on_received)
 
     monkeypatch.setattr(cache, "fetch_from_upstream", slow_fetch)
     cache.start_refresh()
@@ -174,8 +175,11 @@ async def test_failed_guide_keeps_the_previous_one(app, monkeypatch, bad):
     epg = EpgService(app.state.config_service, None, app.state.cache_service)
     answers = {"strong": _guide("old strong"), "trex": _guide("old trex")}
 
-    async def fetch(source):
-        return answers[source["id"]]
+    async def fetch(source, path, _on_received):
+        if answers[source["id"]] is None:
+            return False
+        Path(path).write_bytes(answers[source["id"]])
+        return True
 
     monkeypatch.setattr(epg, "_fetch_epg_from_source", fetch)
     await epg.refresh_epg_cache()
@@ -204,8 +208,8 @@ async def test_failed_guide_keeps_the_previous_one(app, monkeypatch, bad):
 async def test_first_guide_failing_is_tried_again(app, monkeypatch):
     epg = EpgService(app.state.config_service, None, app.state.cache_service)
 
-    async def fetch(source):
-        return None
+    async def fetch(source, path, _on_received):
+        return False
 
     monkeypatch.setattr(epg, "_fetch_epg_from_source", fetch)
     await epg.refresh_epg_cache()

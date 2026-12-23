@@ -6,7 +6,7 @@ import logging
 
 import httpx
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from app.dependencies import (
     get_cache_service,
@@ -342,15 +342,11 @@ async def xmltv_source(
     if not source:
         return JSONResponse({"error": f"Source route '{source_route}' not found"}, status_code=404)
 
-    try:
-        content = await asyncio.to_thread(epg.get_source_epg_data, source)
-        note = "No EPG cache"
-    except Exception as e:
-        logger.error(f"Error processing EPG for source '{source_route}': {e}")
-        content, note = None, "EPG error"
-    if content is None:
-        content = f'<?xml version="1.0" encoding="UTF-8"?><tv generator-info-name="XtreamFilter"><!-- {note} --></tv>'
-    return Response(content=content, headers={"Content-Type": "application/xml; charset=utf-8"})
+    media_type = "application/xml; charset=utf-8"
+    if guide := epg.read_source_guide(source):
+        return StreamingResponse(guide, media_type=media_type)
+    empty = '<?xml version="1.0" encoding="UTF-8"?><tv generator-info-name="XtreamFilter"><!-- No EPG cache --></tv>'
+    return Response(content=empty, media_type=media_type)
 
 
 # ------------------------------------------------------------------

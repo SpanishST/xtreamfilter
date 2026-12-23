@@ -75,7 +75,7 @@ async def create_category(request: Request, cat_svc: CategoryService = Depends(g
     cat_svc.save_categories(data)
 
     if mode == "automatic":
-        cat_svc.refresh_single_pattern_category(new_category["id"])
+        await asyncio.to_thread(cat_svc.refresh_single_pattern_category, new_category["id"])
         data = cat_svc.load_categories()
         for cat in data["categories"]:
             if cat["id"] == new_category["id"]:
@@ -139,7 +139,7 @@ async def update_category(category_id: str, request: Request, cat_svc: CategoryS
         journal("settings", f"Category changed: {category['name']}", changes)
 
     if category.get("mode") == "automatic":
-        cat_svc.refresh_single_pattern_category(category_id)
+        await asyncio.to_thread(cat_svc.refresh_single_pattern_category, category_id)
         data = cat_svc.load_categories()
         category = data["categories"][cat_index]
 
@@ -243,6 +243,6 @@ async def remove_item_from_category(
 
 @router.post("/refresh")
 async def refresh_categories(cat_svc: CategoryService = Depends(get_category_service)):
-    cat_svc.refresh_pattern_categories()
+    await cat_svc.refresh_pattern_categories_async(notify=False)
     journal("settings", "Automatic categories refreshed by hand")
     return {"status": "refreshed"}

@@ -12,6 +12,7 @@ from app.dependencies import get_cache_service, get_category_service, get_config
 from app.services.cache_service import CacheService
 from app.services.category_service import CategoryService
 from app.services.config_service import ConfigService, public_source, route_problem
+from app.services.http_client import ONE_CALL_HEADERS, network_problem
 
 router = APIRouter(prefix="/api/sources", tags=["sources"])
 
@@ -93,13 +94,13 @@ async def test_source(request: Request, cfg: ConfigService = Depends(get_config_
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(10.0),
             follow_redirects=True,
-            headers={"Connection": "close"},
+            headers=ONE_CALL_HEADERS,
         ) as client:
             resp = await client.get(url, params=params)
     except httpx.HTTPError as e:
         return JSONResponse(
             status_code=502,
-            content={"status": "error", "message": f"Connection failed: {e}"},
+            content={"status": "error", "message": f"Connection failed: {network_problem(e)}"},
         )
 
     if resp.status_code != 200:
@@ -209,13 +210,13 @@ async def get_source_info(source_id: str, request: Request, cfg: ConfigService =
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(10.0),
             follow_redirects=True,
-            headers={"Connection": "close"},
+            headers=ONE_CALL_HEADERS,
         ) as client:
             resp = await client.get(url, params=params)
     except httpx.HTTPError as e:
         return JSONResponse(
             status_code=502,
-            content={"status": "error", "message": f"Connection failed: {e}"},
+            content={"status": "error", "message": f"Connection failed: {network_problem(e)}"},
         )
 
     if resp.status_code != 200:

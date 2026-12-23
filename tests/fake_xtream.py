@@ -251,6 +251,10 @@ class FakeXtream:
     def _answer(self, handler: BaseHTTPRequestHandler, body: bool) -> None:
         url = urlsplit(handler.path)
         self.requests.append(handler.path)
+        if "python" in handler.headers.get("User-Agent", "python"):
+            # Some real panels hang up on what does not look like a player or a browser.
+            handler.close_connection = True
+            return
         query = parse_qs(url.query)
         if url.path == "/player_api.php":
             account = query.get("username", [""])[0]

@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any
 import httpx
 from fastapi.responses import JSONResponse, Response
 
+from app.services.http_client import ONE_CALL_HEADERS, network_problem
+
 if TYPE_CHECKING:
     from app.services.cache_service import CacheService
     from app.services.config_service import ConfigService
@@ -181,7 +183,7 @@ class XtreamService:
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(10.0),
                 follow_redirects=True,
-                headers={"Connection": "close"},
+                headers=ONE_CALL_HEADERS,
             ) as client:
                 resp = await client.get(f"{host}/player_api.php", params=params)
                 if resp.status_code == 200:
@@ -195,7 +197,7 @@ class XtreamService:
                     result["has_free_slot"] = active < max_cons
                     result["allowed_output_formats"] = allowed
         except Exception as e:
-            logger.warning(f"Could not check provider info: {e}")
+            logger.warning(f"Could not check provider info: {network_problem(e)}")
         return result
 
     async def check_provider_connections(self, source: dict) -> bool:

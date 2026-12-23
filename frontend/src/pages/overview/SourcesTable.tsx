@@ -51,6 +51,9 @@ export function SourcesTable({
   const subscription = (source: Source): { label: string; detail: string; urgent: boolean } => {
     if (source.enabled === false) return { label: "Turned off", detail: "Its titles are hidden", urgent: false };
     if (subscriptionsPending) return { label: "Checking", detail: "Asking the provider", urgent: false };
+    if (subscriptions && !subscriptions[source.id]) {
+      return { label: "Not available", detail: "The source did not give its account", urgent: false };
+    }
     return (
       describeExpiry(subscriptions?.[source.id]?.user_info.exp_date) ?? {
         label: "Not reported",

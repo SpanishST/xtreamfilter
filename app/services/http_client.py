@@ -16,6 +16,18 @@ HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
     "Connection": "keep-alive",
 }
+# For a single question to a source. It must look like the other calls: some
+# panels hang up on what is not a browser or a player.
+ONE_CALL_HEADERS = {**HEADERS, "Connection": "close"}
+
+
+def network_problem(exc: Exception) -> str:
+    """Why a call failed, in words. Several httpx errors have no text of their own."""
+    if isinstance(exc, httpx.TimeoutException):
+        return "the source did not answer in time"
+    if isinstance(exc, (httpx.ReadError, httpx.RemoteProtocolError)):
+        return "the source closed the connection without answering"
+    return str(exc) or type(exc).__name__
 
 
 class HttpClientService:

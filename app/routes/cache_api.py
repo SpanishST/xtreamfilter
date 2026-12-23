@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Query
@@ -30,6 +31,17 @@ async def cache_status(cache: CacheService = Depends(get_cache_service)):
     vod_cats = sum(len(s.get("vod_categories", [])) for s in sources_cache.values())
     series_cats = sum(len(s.get("series_categories", [])) for s in sources_cache.values())
 
+    titles = await asyncio.to_thread(cache.title_counts)
+
+    def titles_of(source_id: str = "") -> dict[str, int]:
+        """Titles as Browse shows them: the versions of a movie or series count once."""
+        found = titles.get(source_id, {})
+        return {
+            "live_streams": found.get("live", 0),
+            "vod_streams": found.get("vod", 0),
+            "series": found.get("series", 0),
+        }
+
     cache_valid = cache.is_cache_valid()
     ttl = cache.config_service.get_cache_ttl()
 
@@ -49,6 +61,7 @@ async def cache_status(cache: CacheService = Depends(get_cache_service)):
             "live_streams": len(source_cache.get("live_streams", [])),
             "vod_streams": len(source_cache.get("vod_streams", [])),
             "series": len(source_cache.get("series", [])),
+            "titles": titles_of(source_id),
             "last_refresh": source_cache.get("last_refresh"),
         }
 
@@ -70,6 +83,7 @@ async def cache_status(cache: CacheService = Depends(get_cache_service)):
             "vod_streams": vod_streams,
             "series": series_count,
         },
+        "titles": titles_of(),
         "sources": sources_info,
     }
 

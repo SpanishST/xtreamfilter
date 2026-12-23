@@ -28,8 +28,12 @@ export function TitleCard({
   const facts = [title.year, title.rating && `rated ${title.rating.toFixed(1)}`].filter(Boolean).join(", ");
   let note = sourcesText(title.variants);
   if (title.downloaded) note = "Downloaded";
-  else if (title.downloadedEpisodes > 0) note = `${plural(title.downloadedEpisodes, "episode")} downloaded`;
-  const done = title.downloaded || title.downloadedEpisodes > 0;
+  else if (title.downloadedEpisodes > 0) {
+    note =
+      title.episodeTotal > 0
+        ? `${title.downloadedEpisodes} of ${title.episodeTotal} downloaded`
+        : `${plural(title.downloadedEpisodes, "episode")} downloaded`;
+  }
   return (
     <button
       type="button"
@@ -70,7 +74,7 @@ export function TitleCard({
       <span className="block truncate text-[13px] text-muted-foreground md:text-sm">
         {facts || (title.type === "vod" ? "Movie" : "Series")}
       </span>
-      <span className={cn("block truncate text-[13px] md:text-sm", done ? "text-success" : "text-muted-foreground")}>
+      <span className={cn("block truncate text-[13px] md:text-sm", title.downloaded ? "text-success" : "text-muted-foreground")}>
         {note}
       </span>
     </button>

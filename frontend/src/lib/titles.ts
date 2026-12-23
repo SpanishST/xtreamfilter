@@ -1,4 +1,4 @@
-import type { BrowseItem, ContentType, MonitoredMovie, MonitoredSeries, MonitorSourceRef } from "@/api/types";
+import type { BrowseItem, CartItem, ContentType, MonitoredMovie, MonitoredSeries, MonitorSourceRef, SeriesEpisode } from "@/api/types";
 import { plural } from "@/lib/format";
 
 /** One copy of a title on one source. */
@@ -22,8 +22,11 @@ export interface Title {
   rating?: number;
   tmdbId?: string;
   isNew: boolean;
+  /** The movie, or every episode of the series. */
   downloaded: boolean;
   downloadedEpisodes: number;
+  /** 0 when nobody opened the series yet. */
+  episodeTotal: number;
   variants: TitleVariant[];
 }
 
@@ -57,6 +60,8 @@ export function toTitle(item: BrowseItem, fallbackType: ContentType): Title {
   const variants = copies.map((copy) => toVariant(copy, type));
   const rating = Number(item.rating ?? copies[0].rating);
   const added = Number(item.added ?? copies[0].added) || 0;
+  const done = Number(item.downloaded_episode_count ?? copies[0].downloaded_episode_count) || 0;
+  const episodeTotal = Number(item.episode_total ?? copies[0].episode_total) || 0;
   const tmdb = String(item.tmdb_id ?? copies[0].tmdb_id ?? "").replace(/^tmdb:/, "");
   return {
     key: `${type}|${variants.map((variant) => `${variant.sourceId}:${variant.itemId}`).join(",")}`,
@@ -67,8 +72,10 @@ export function toTitle(item: BrowseItem, fallbackType: ContentType): Title {
     rating: Number.isFinite(rating) && rating > 0 ? rating : undefined,
     tmdbId: /^[1-9]\d*$/.test(tmdb) ? tmdb : undefined,
     isNew: added > 0 && Date.now() / 1000 - added <= NEW_DAYS * 86_400,
-    downloaded: Boolean(item.downloaded ?? copies[0].downloaded),
-    downloadedEpisodes: Number(item.downloaded_episode_count ?? copies[0].downloaded_episode_count) || 0,
+    downloaded:
+      type === "series" ? episodeTotal > 0 && done >= episodeTotal : Boolean(item.downloaded ?? copies[0].downloaded),
+    downloadedEpisodes: done,
+    episodeTotal,
     variants,
   };
 }
@@ -105,6 +112,21 @@ export function playTarget(title: Title, variant: TitleVariant): PlayTarget {
     itemId: variant.itemId,
     name: shortName(title.name),
     ext: variant.ext,
+  };
+}
+
+/** What the cart knows of the episodes of one source. */
+export function episodesInCart(items: CartItem[], sourceId: string) {
+  const ids = (...statuses: string[]) =>
+    new Set(
+      items
+        .filter((item) => item.source_id === sourceId && statuses.includes(item.status))
+        .map((item) => String(item.stream_id)),
+    );
+  const finished = ids("completed");
+  return {
+    waiting: ids("queued", "downloading"),
+    isDownloaded: (episode: SeriesEpisode) => Boolean(episode.downloaded) || finished.has(String(episode.stream_id)),
   };
 }
 
@@ -149,6 +171,7 @@ export function monitorToTitle(entry: MonitoredSeries, sources: MonitorSourceRef
     isNew: false,
     downloaded: false,
     downloadedEpisodes: entry.downloaded_total ?? 0,
+    episodeTotal: entry.episode_total ?? 0,
     variants: sources
       .filter((ref) => ref.series_ref)
       .map((ref) => ({

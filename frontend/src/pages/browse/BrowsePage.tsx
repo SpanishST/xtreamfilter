@@ -80,10 +80,13 @@ export default function BrowsePage() {
   // Nor must a source that was turned off or deleted.
   const enabled = (sources.data?.sources ?? []).filter((source) => source.enabled);
   const sourceLost = Boolean(filters.source && sources.data && !enabled.some(({ id }) => id === filters.source));
+  // Only a series can be downloaded in part.
+  const withSeries = category ? category.content_types.some((type) => type === "series") : filters.type === "series";
   const shownFilters = {
     ...filters,
     ...(categoryLost && { category: "" }),
     ...(sourceLost && { source: "", group: "" }),
+    ...(filters.status === "partial" && !withSeries && { status: "all" }),
   };
   const types = category?.content_types ?? [filters.type];
   const oneType = types.length === 1 ? types[0] : null;
@@ -127,7 +130,7 @@ export default function BrowsePage() {
     setSelection(new Map());
   };
 
-  const counts = status.query.data?.counts;
+  const counts = status.query.data?.titles;
   const total = counts ? counts.live_streams + counts.vod_streams + counts.series : 0;
   const active = activeCount(shownFilters);
   const dirty = active > 0 || search !== "";
@@ -151,7 +154,7 @@ export default function BrowsePage() {
     <NativeSelect
       aria-label={label}
       className="flex-[1_1_130px] wide:w-[168px] wide:flex-none"
-      value={filters[key]}
+      value={shownFilters[key]}
       onChange={(event) => change({ [key]: event.target.value })}
     >
       {options.map(([value, text]) => (
@@ -296,7 +299,7 @@ export default function BrowsePage() {
                 <>
                   {select("rating", "Rating", RATINGS)}
                   {select("added", "Added", ADDED)}
-                  {select("status", "Download status", STATUSES)}
+                  {select("status", "Download status", withSeries ? STATUSES : STATUSES.filter(([value]) => value !== "partial"))}
                   <NativeSelect
                     aria-label="Order"
                     className="flex-[1_1_130px] wide:w-[168px] wide:flex-none"

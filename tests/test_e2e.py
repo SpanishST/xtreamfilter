@@ -391,9 +391,14 @@ def test_download_chosen_episodes(page: Page):
     panel.get_by_label("Source").select_option(label="Strong, FR| SERIES")
     for title in ("Crevasse", "Thaw"):
         panel.get_by_text(title, exact=True).click()
-    panel.get_by_role("button", name="Add 2 episodes").click()
-    expect(panel.get_by_text("In the cart")).to_have_count(2)
-    items = _get(page, "/api/cart")["items"]
+    # Otherwise they may be downloaded before anyone sees them in the cart.
+    page.request.post("/api/cart/pause")
+    try:
+        panel.get_by_role("button", name="Add 2 episodes").click()
+        expect(panel.get_by_text("In the cart")).to_have_count(2)
+        items = _get(page, "/api/cart")["items"]
+    finally:
+        page.request.post("/api/cart/resume")
     assert sorted((i["source_id"], i["season"], i["episode_num"]) for i in items) == [
         ("strong", "1", 2),
         ("strong", "1", 4),
@@ -419,6 +424,75 @@ def test_a_series_keeps_its_folder(page: Page):
     assert {item["monitor_canonical"] for item in items()} == {"My Iron"}
     panel.get_by_role("button", name="Monitor series").click()
     expect(page.get_by_label("Series name, also used for the folder")).to_have_value("My Iron")
+
+
+@requires_spa
+def test_pages_count_titles_and_not_versions(page: Page):
+    titles = _get(page, "/api/cache/status")["titles"]
+    assert titles["vod_streams"] == _get(page, "/api/browse?type=vod")["total"]
+    page.goto("/settings")
+    expect(page.get_by_text(f"{titles['vod_streams']} movies", exact=True)).to_be_visible()
+    page.goto("/")
+    size = page.get_by_label("Catalogue size")
+    expect(size.get_by_text(str(titles["vod_streams"]), exact=True)).to_be_visible()
+
+
+@requires_spa
+def test_a_finished_download_shows_without_reloading(page: Page):
+    panel = _open_title(page, "Movies", "Low Orbit")
+    panel.get_by_role("button", name="Add to cart").click()
+    # The panel, then the card behind it, on the page as it was opened.
+    expect(panel.get_by_role("button", name="Download again")).to_be_visible(timeout=20_000)
+    page.keyboard.press("Escape")
+    card = page.get_by_role("button", name="Low Orbit")
+    expect(card.get_by_text("Downloaded")).to_be_visible(timeout=15_000)
+
+
+@requires_spa
+def test_several_series_get_their_missing_episodes(page: Page):
+    # Two seasons of eight episodes, on two sources.
+    panel = _open_title(page, "Series", "Valle Rojo")
+    panel.get_by_label("Source").select_option(label="Strong, FR| SERIES")
+    panel.get_by_text("Crevasse", exact=True).first.click()
+    panel.get_by_role("button", name="Add 1 episode").click()
+    expect(panel.get_by_text("1 of 16 episodes downloaded.")).to_be_visible(timeout=20_000)
+    page.keyboard.press("Escape")
+    card = page.get_by_role("button", name="Valle Rojo")
+    expect(card.get_by_text("1 of 16 downloaded")).to_be_visible(timeout=15_000)
+
+    status = page.get_by_label("Download status")
+    for value, count in (("Downloaded", 0), ("Not downloaded", 0), ("Partly downloaded", 1)):
+        status.select_option(label=value)
+        expect(card).to_have_count(count)
+    # Movies are never downloaded in part.
+    page.get_by_role("button", name="Movies", exact=True).click()
+    expect(status).to_have_value("all")
+    page.get_by_role("button", name="Series", exact=True).click()
+    status.select_option(label="Partly downloaded")
+
+    page.get_by_role("button", name="Select several").click()
+    card.click()
+    page.get_by_role("button", name="Review and add").click()
+    review = page.get_by_role("dialog")
+    # The other source: the episode is there already all the same.
+    review.get_by_label("Source of Valle Rojo").select_option(label="Smarters, FR| SERIES")
+    expect(review.get_by_role("button", name="Add 15 files")).to_be_enabled()
+    episodes = review.get_by_label("Episodes of Valle Rojo")
+    episodes.select_option(label="Every episode")
+    expect(review.get_by_role("button", name="Add 16 files")).to_be_enabled()
+    episodes.select_option(label="Some seasons")
+    review.get_by_text("Season 1 (7 missing)").click()
+    expect(review.get_by_role("button", name="Add 7 files")).to_be_enabled()
+    episodes.select_option(label="The 15 missing")
+    page.request.post("/api/cart/clear", data={"mode": "all"})
+    page.request.post("/api/cart/pause")
+    try:
+        review.get_by_role("button", name="Add 15 files").click()
+        _wait(lambda: len(_get(page, "/api/cart")["items"]) == 15)
+        assert ("1", 2) not in [(item["season"], item["episode_num"]) for item in _get(page, "/api/cart")["items"]]
+    finally:
+        page.request.post("/api/cart/clear", data={"mode": "all"})
+        page.request.post("/api/cart/resume")
 
 
 # ---------------------------------------------------------------------------
@@ -491,6 +565,23 @@ def test_editing_an_awaited_movie_keeps_a_source_that_is_off(page: Page):
     assert saved["canonical_name"] == "Tide"
     assert saved["monitor_sources"] == chosen
     page.request.delete(f"/api/monitor/movies/{movie['id']}")
+
+
+@requires_spa
+def test_a_movie_found_today_is_news(page: Page):
+    ids = []
+    for name in ("Winter Hives", "The Second Tide"):
+        body = {"movie_name": name, "action": "notify"}
+        ids.append(page.request.post("/api/monitor/movies", data=body).json()["entry"]["id"])
+    page.goto("/monitor")
+    expect(page.get_by_role("heading", name="Nothing new today")).to_be_visible()
+    expect(page.get_by_text("and 2 movies.")).to_be_visible()
+    page.get_by_role("button", name="Check now").click()
+    expect(page.get_by_role("heading", name="1 movie found today")).to_be_visible(timeout=15_000)
+    # The one that was found is not awaited any more.
+    expect(page.get_by_text("and 1 movie.")).to_be_visible()
+    for entry in ids:
+        page.request.delete(f"/api/monitor/movies/{entry}")
 
 
 @requires_spa

@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import { toast } from "sonner";
 
 import { seriesEpisodesQuery, useBatchCart } from "@/api/hooks/browse";
+import { useCart } from "@/api/hooks/cart";
 import type { BatchSelection } from "@/api/types";
 import { CheckRow } from "@/components/common/fields";
 import { Panel } from "@/components/common/Panel";
@@ -11,15 +12,17 @@ import { Poster } from "@/components/common/Poster";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/input";
 import { errorText, plural } from "@/lib/format";
-import { shortName, variantText, type Title } from "@/lib/titles";
+import { episodesInCart, shortName, variantText, type Title } from "@/lib/titles";
 
 interface Choice {
   copy: number;
-  /** null means every episode. */
-  seasons: string[] | null;
+  /** "missing" leaves out what is downloaded or in the cart. */
+  scope: "missing" | "all" | "seasons";
+  /** Seasons ticked, for "seasons". Only their missing episodes are added. */
+  seasons: string[];
 }
 
-const DEFAULT: Choice = { copy: 0, seasons: null };
+const DEFAULT: Choice = { copy: 0, scope: "missing", seasons: [] };
 
 export function BulkPanel({
   titles,
@@ -34,6 +37,7 @@ export function BulkPanel({
 }) {
   const [choices, setChoices] = useState<Record<string, Choice>>({});
   const batch = useBatchCart();
+  const cart = useCart();
   const choiceOf = (title: Title) => choices[title.key] ?? DEFAULT;
   const copyOf = (title: Title) => title.variants[choiceOf(title).copy] ?? title.variants[0];
   const change = (title: Title, patch: Partial<Choice>) =>
@@ -48,14 +52,28 @@ export function BulkPanel({
 
   const rows = titles.map((title, index) => {
     const choice = choiceOf(title);
-    const seasons = Object.entries(lists[index].data?.seasons ?? {});
-    const files =
-      title.type === "vod"
-        ? 1
-        : seasons
-            .filter(([number]) => choice.seasons === null || choice.seasons.includes(number))
-            .reduce((sum, [, episodes]) => sum + episodes.length, 0);
-    return { title, choice, copy: copyOf(title), list: lists[index], seasons, files };
+    const copy = copyOf(title);
+    const { waiting, isDownloaded } = episodesInCart(cart.data?.items ?? [], copy.sourceId);
+    const seasons = Object.entries(lists[index].data?.seasons ?? {}).map(([number, episodes]) => {
+      const free = episodes.map((episode) => ({ id: String(episode.stream_id), done: isDownloaded(episode) }))
+        .filter(({ id }) => !waiting.has(id));
+      return {
+        number,
+        total: episodes.length,
+        /** All that can be added, and what is not downloaded yet. */
+        free: free.map(({ id }) => id),
+        missing: free.filter(({ done }) => !done).map(({ id }) => id),
+      };
+    });
+    const missing = seasons.flatMap((season) => season.missing);
+    const partly = missing.length < seasons.reduce((sum, season) => sum + season.total, 0);
+    let episodes = missing;
+    if (choice.scope === "all") episodes = seasons.flatMap((season) => season.free);
+    if (choice.scope === "seasons") {
+      episodes = seasons.filter(({ number }) => choice.seasons.includes(number)).flatMap((season) => season.missing);
+    }
+    const files = title.type === "vod" ? 1 : episodes.length;
+    return { title, choice, copy, list: lists[index], seasons, missing: missing.length, partly, episodes, files };
   });
 
   const movies = titles.filter((title) => title.type === "vod").length;
@@ -64,11 +82,13 @@ export function BulkPanel({
     .filter(Boolean)
     .join(" and ");
   const total = rows.reduce((sum, row) => sum + row.files, 0);
-  const waiting = rows.some((row) => row.title.type === "series" && row.list.isLoading);
-  const incomplete = rows.some((row) => row.title.type === "series" && row.choice.seasons?.length === 0);
+  const waiting = cart.isLoading || rows.some((row) => row.title.type === "series" && row.list.isLoading);
+  const incomplete = rows.some(
+    (row) => row.title.type === "series" && row.choice.scope === "seasons" && row.choice.seasons.length === 0,
+  );
 
   const submit = () => {
-    const selections = rows.map(({ title, choice, copy }): BatchSelection => {
+    const selections = rows.filter((row) => row.files > 0).map(({ title, copy, episodes }): BatchSelection => {
       const base = {
         source_id: copy.sourceId,
         stream_id: copy.itemId,
@@ -83,7 +103,7 @@ export function BulkPanel({
         content_type: "series",
         series_id: copy.itemId,
         series_name: title.name,
-        scope: choice.seasons ? { mode: "seasons", seasons: choice.seasons } : { mode: "all" },
+        scope: { mode: "episodes", episode_ids: episodes },
       };
     });
     batch.mutate(selections, {
@@ -123,10 +143,12 @@ export function BulkPanel({
       }
     >
       <ul className="border-b">
-        {rows.map(({ title, choice, copy, list, seasons, files }) => {
+        {rows.map(({ title, choice, copy, list, seasons, missing, partly, files }) => {
           const name = shortName(title.name);
           const several = title.variants.length > 1;
-          let sub = title.type === "vod" ? "Movie" : list.isLoading ? "Series" : plural(files, "episode");
+          let sub = "Series";
+          if (title.type === "vod") sub = title.downloaded ? "Movie, already downloaded" : "Movie";
+          else if (list.data) sub = missing === 0 && files === 0 ? "Nothing left to add" : plural(files, "episode");
           if (!several) sub += `, from ${copy.sourceName}`;
           return (
             <li key={title.key} className="flex gap-4 border-t py-4">
@@ -155,7 +177,7 @@ export function BulkPanel({
                         className="flex-[1_1_160px]"
                         value={choice.copy}
                         onChange={(event) =>
-                          change(title, { copy: Number(event.target.value), seasons: choice.seasons && [] })
+                          change(title, { copy: Number(event.target.value), seasons: [] })
                         }
                       >
                         {title.variants.map((variant, index) => (
@@ -169,28 +191,32 @@ export function BulkPanel({
                       <NativeSelect
                         aria-label={`Episodes of ${name}`}
                         className="flex-[1_1_160px]"
-                        value={choice.seasons ? "seasons" : "all"}
-                        onChange={(event) => change(title, { seasons: event.target.value === "all" ? null : [] })}
+                        value={!partly && choice.scope === "all" ? "missing" : choice.scope}
+                        onChange={(event) => change(title, { scope: event.target.value as Choice["scope"], seasons: [] })}
                       >
-                        <option value="all">Every episode</option>
+                        <option value="missing">
+                          {!partly ? "Every episode" : missing > 0 ? `The ${missing} missing` : "None missing"}
+                        </option>
+                        {partly && <option value="all">Every episode</option>}
                         <option value="seasons">Some seasons</option>
                       </NativeSelect>
                     )}
                   </div>
                 )}
-                {choice.seasons && (
+                {choice.scope === "seasons" && (
                   <div className="mt-2 flex flex-wrap gap-x-4.5">
-                    {seasons.map(([number, episodes]) => (
+                    {seasons.map(({ number, total: size, missing: left }) => (
                       <CheckRow
                         key={number}
                         bordered={false}
-                        title={`Season ${number} (${episodes.length})`}
-                        checked={choice.seasons?.includes(number) ?? false}
+                        title={`Season ${number} (${left.length < size ? `${left.length} missing` : size})`}
+                        checked={choice.seasons.includes(number)}
+                        disabled={left.length === 0}
                         onChange={(on) =>
                           change(title, {
                             seasons: on
-                              ? [...(choice.seasons ?? []), number]
-                              : (choice.seasons ?? []).filter((item) => item !== number),
+                              ? [...choice.seasons, number]
+                              : choice.seasons.filter((item) => item !== number),
                           })
                         }
                       />

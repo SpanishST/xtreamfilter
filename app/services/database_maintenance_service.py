@@ -495,7 +495,8 @@ class DatabaseMaintenanceService:
                 categories_cursor = conn.execute(
                     f"DELETE FROM source_categories WHERE source_id NOT IN ({placeholders})", params
                 )
-                conn.execute(f"DELETE FROM stream_order WHERE source_id NOT IN ({placeholders})", params)
+                for table in ("stream_order", "series_episode_totals"):
+                    conn.execute(f"DELETE FROM {table} WHERE source_id NOT IN ({placeholders})", params)
                 source_refresh_cursor = conn.execute(
                     f"DELETE FROM source_last_refresh WHERE source_id NOT IN ({placeholders})", params
                 )
@@ -505,6 +506,7 @@ class DatabaseMaintenanceService:
             else:
                 streams_cursor = conn.execute("DELETE FROM streams")
                 conn.execute("DELETE FROM stream_order")
+                conn.execute("DELETE FROM series_episode_totals")
                 categories_cursor = conn.execute("DELETE FROM source_categories")
                 source_refresh_cursor = conn.execute("DELETE FROM source_last_refresh")
                 cached_items_cursor = conn.execute("DELETE FROM category_cached_items")

@@ -3,6 +3,7 @@
 import asyncio
 import os
 import tempfile
+from types import SimpleNamespace
 
 from app.database import DB_NAME, db_connect, init_db
 from app.services.monitor_service import _safe_episode_num
@@ -1789,7 +1790,8 @@ class TestFetchSeriesEpisodesNormalization:
                 return _Client()
 
         class _Cache:
-            pass
+            def save_episode_total(self, *_args):
+                pass
 
         xt = XtreamService.__new__(XtreamService)
         xt.config_service = _Cfg()
@@ -1920,7 +1922,7 @@ class TestCheckDoesNotNotifyForAlreadyKnownEpisodeWithMismatchedUpstreamNumberin
         xt = XtreamService.__new__(XtreamService)
         xt.config_service = _Cfg()
         xt.http_client = _Http()
-        xt.cache_service = None
+        xt.cache_service = SimpleNamespace(save_episode_total=lambda *_args: None)
 
         ms = MonitorService.__new__(MonitorService)
         ms._cfg = _Cfg()

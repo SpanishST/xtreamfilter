@@ -21,6 +21,7 @@ export const ADDED: [string, string][] = [
 export const STATUSES: [string, string][] = [
   ["all", "Any status"],
   ["not_downloaded", "Not downloaded"],
+  ["partial", "Partly downloaded"],
   ["downloaded", "Downloaded"],
 ];
 export const SORTS = [

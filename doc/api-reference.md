@@ -13,6 +13,7 @@
 | `/{source_route}/player_api.php` | Filtered Xtream API for one dedicated source |
 | `/{source_route}/full/player_api.php` | Unfiltered Xtream API for one dedicated source |
 | `/{source_route}/playlist.m3u` | Filtered M3U playlist for one source |
+| `/{source_route}/full/playlist.m3u` | Unfiltered M3U playlist for one source |
 | `/playlist.m3u` | Merged M3U playlist |
 | `/merged/xmltv.php`, `/merged/epg.xml` | Merged XMLTV/EPG output |
 
@@ -50,7 +51,7 @@
 
 | Endpoint | Method | Description |
 | --- | --- | --- |
-| `/api/cache/status` | `GET` | Cache status and counts |
+| `/api/cache/status` | `GET` | Cache status, `counts` of every version and `titles` as Browse counts them, in total and by source |
 | `/api/cache/refresh` | `POST` | Trigger a background refresh. With `?after_change=true`, a running refresh is followed by another one |
 | `/api/cache/cancel-refresh` | `POST` | Clear refresh state |
 | `/api/cache/clear` | `POST` | Clear the cached data |
@@ -61,7 +62,7 @@
 | --- | --- | --- |
 | `/groups` | `GET` | Lightweight group list for a content type and source |
 | `/channels` | `GET` | Lightweight channel/item list |
-| `/api/browse` | `GET` | Main browse/search endpoint. Movies and series are grouped by title: `total` and `page` count titles, `items[].items` lists the versions |
+| `/api/browse` | `GET` | Main browse/search endpoint. Movies and series are grouped by title: `total` and `page` count titles, `items[].items` lists the versions. `download_status` takes `all`, `not_downloaded`, `partial` (series with episodes left, or whose number of episodes is not known yet) or `downloaded` |
 | `/api/browse/groups` | `GET` | Group list with title counts for current source/type |
 
 ## Categories API
@@ -134,7 +135,7 @@
 | `/api/cart/cancel` | `POST` | Request cancellation of the active download |
 | `/api/cart/pause` | `POST` | Pause the queue without cancelling the active download |
 | `/api/cart/resume` | `POST` | Resume a paused queue |
-| `/api/cart/status` | `GET` | Queue and active-download status |
+| `/api/cart/status` | `GET` | Queue and active-download status; `downloads` counts the files downloaded since the server started |
 | `/api/cart/active-source-downloads` | `GET` | Count active downloads by source |
 | `/api/cart/series-folder/{source_id}/{series_id}` | `GET` | Folder name the series already has, or `null` |
 | `/api/cart/series-episodes/{source_id}/{series_id}` | `GET` | Fetch season/episode structure for a series |

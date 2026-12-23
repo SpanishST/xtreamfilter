@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { Ellipsis } from "lucide-react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 
-import { useCartStatus } from "@/api/hooks/system";
+import { useCartStatus, useFollowDownloads } from "@/api/hooks/system";
 import { cn } from "@/lib/utils";
 
 import { Logo } from "./Logo";
@@ -85,6 +85,7 @@ function PhoneTabs({ cartCount }: { cartCount: number }) {
 export function AppShell() {
   const { pathname } = useLocation();
   const cartCount = useCartCount();
+  useFollowDownloads();
 
   useEffect(() => {
     // Keep the braces: recent browsers return a promise here, and React would

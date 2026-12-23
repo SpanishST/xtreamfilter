@@ -314,8 +314,10 @@ export default function MonitorPage() {
   const lastCheck = Math.max(0, ...checks);
   const fresh = series.reduce((sum, entry) => sum + newToday(entry), 0);
 
-  // A movie that was found is not looked for any more.
-  const active = [...series, ...movies.filter((movie) => movie.status === "watching")].filter((item) => item.enabled);
+  // A movie that was found is not looked for any more: its last check is the day it was found.
+  const awaited = movies.filter((movie) => movie.status === "watching" && movie.enabled);
+  const foundToday = movies.filter((movie) => movie.status !== "watching" && isToday(movie.last_checked)).length;
+  const active = [...series.filter((entry) => entry.enabled), ...awaited];
   // The check runs on the server; it is over once every active entry has a new date.
   const waiting = before !== null && active.some((item) => before.get(item.id) === (item.last_checked ?? ""));
   useEffect(() => {
@@ -344,7 +346,8 @@ export default function MonitorPage() {
   const loaded = seriesQuery.data && moviesQuery.data;
   let title = "Monitor";
   if (loaded && active.length + series.length + movies.length > 0) {
-    title = fresh > 0 ? `${plural(fresh, "new episode")} today` : "Nothing new today";
+    const news = [fresh > 0 && plural(fresh, "new episode"), foundToday > 0 && `${plural(foundToday, "movie")} found`];
+    title = fresh + foundToday > 0 ? `${news.filter(Boolean).join(" and ")} today` : "Nothing new today";
   }
   const busy = check.isPending || waiting;
   const sub = busy && cartStatus.data?.is_running
@@ -352,7 +355,7 @@ export default function MonitorPage() {
     : loaded
     ? series.length + movies.length > 0
       ? `Monitoring ${plural(series.filter((entry) => entry.enabled).length, "series", "series")} and ${plural(
-          movies.filter((movie) => movie.enabled).length,
+          awaited.length,
           "movie",
         )}. ${lastCheck > 0 ? `Checked ${formatAgo(lastCheck)}.` : "Not checked yet."}`
       : "New episodes and awaited movies go to your cart by themselves."

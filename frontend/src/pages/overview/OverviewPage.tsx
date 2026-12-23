@@ -38,8 +38,8 @@ const STEP_NAMES: Record<string, string> = {
 };
 
 function CatalogueSize({ status, sourceCount }: { status: CacheStatusResponse; sourceCount: number }) {
-  const total = PARTS.reduce((sum, part) => sum + (status.counts[part.key] ?? 0), 0);
-  const present = PARTS.filter((part) => (status.counts[part.key] ?? 0) > 0);
+  const total = PARTS.reduce((sum, part) => sum + status.titles[part.key], 0);
+  const present = PARTS.filter((part) => status.titles[part.key] > 0);
   return (
     <section aria-label="Catalogue size">
       <p className="flex flex-wrap items-baseline gap-x-3.5">
@@ -53,7 +53,7 @@ function CatalogueSize({ status, sourceCount }: { status: CacheStatusResponse; s
           <span
             key={part.key}
             className={cn("min-w-2 rounded-[3px] first:rounded-l-xl last:rounded-r-xl", part.bar)}
-            style={{ flex: `${status.counts[part.key]} 1 0` }}
+            style={{ flex: `${status.titles[part.key]} 1 0` }}
           />
         ))}
       </div>
@@ -67,7 +67,7 @@ function CatalogueSize({ status, sourceCount }: { status: CacheStatusResponse; s
             </dt>
             <dd className="flex items-center gap-[11px] text-[17px] font-semibold tabular-nums md:text-xl">
               <span aria-hidden className={cn("hidden size-3 rounded-[3px] md:block", part.bar)} />
-              {formatCount(status.counts[part.key])}
+              {formatCount(status.titles[part.key])}
             </dd>
           </div>
         ))}
@@ -205,7 +205,7 @@ export default function OverviewPage() {
     : status
       ? headline(status, failing, active.length, now)
       : { title: "Your catalogue", sub: "" };
-  const hasTitles = PARTS.some((part) => (status?.counts[part.key] ?? 0) > 0);
+  const hasTitles = PARTS.some((part) => (status?.titles[part.key] ?? 0) > 0);
   const failed = failing[0];
   const problem = Boolean(failed) || (!refreshing && status?.last_refresh_outcome === "failed");
 

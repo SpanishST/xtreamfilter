@@ -96,7 +96,7 @@ function MaintenanceRow() {
 
 export default function SettingsPage() {
   const cache = useCacheStatusPanel();
-  const counts = cache.query.data?.counts;
+  const titles = cache.query.data?.titles;
   const interval = useRefreshInterval();
   const setInterval = useSetRefreshInterval();
   const setup = useSetup();
@@ -114,7 +114,7 @@ export default function SettingsPage() {
   const intervals = REFRESH_INTERVALS.includes(seconds)
     ? REFRESH_INTERVALS
     : [...REFRESH_INTERVALS, seconds].sort((a, b) => a - b);
-  const total = counts ? (counts.live_streams ?? 0) + (counts.vod_streams ?? 0) + (counts.series ?? 0) : 0;
+  const total = titles ? titles.live_streams + titles.vod_streams + titles.series : 0;
 
   const toggleType = (type: ContentType, on: boolean) => {
     saveSetup.mutate({ content_types: { [type]: on } }, { onError: failed("The setting could not be saved.") });
@@ -176,7 +176,7 @@ export default function SettingsPage() {
               sub={
                 setup.data?.content_types[type] === false
                   ? "Not sent to your players"
-                  : plural(counts?.[COUNT_KEYS[type]] ?? 0, CONTENT_TYPES[type].one, CONTENT_TYPES[type].many)
+                  : plural(titles?.[COUNT_KEYS[type]] ?? 0, CONTENT_TYPES[type].one, CONTENT_TYPES[type].many)
               }
               checked={setup.data?.content_types[type] ?? true}
               disabled={!setup.data || saveSetup.isPending}

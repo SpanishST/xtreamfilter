@@ -69,6 +69,20 @@ async def _annotate_download_history(
     return downloaded_movies, downloaded_episodes
 
 
+async def _annotate_episode_totals(
+    titles: list[dict], versions: list[dict], cache: CacheService, default_type: str
+) -> None:
+    """Add how many episodes each series has, where it is known."""
+    series = [item for item in versions if item.get("content_type", default_type) == "series"]
+    totals = await asyncio.to_thread(cache.episode_totals, [(item["source_id"], item["id"]) for item in series])
+    for item in series:
+        item["episode_total"] = totals.get((item["source_id"], item["id"]))
+    for title in titles:
+        known = [item["episode_total"] for item in title.get("items", []) if item.get("episode_total")]
+        if known:
+            title["episode_total"] = max(known)
+
+
 def _annotate_download_history_groups(
     groups: list[dict],
     downloaded_movies: set[tuple[str, str, str]],
@@ -199,7 +213,7 @@ async def api_browse(
     sort_order: str = Query("desc"),
     min_rating: float = Query(0),
     max_added_days: int = Query(0),
-    download_status: str = Query("all", pattern="^(all|downloaded|not_downloaded)$"),
+    download_status: str = Query("all", pattern="^(all|downloaded|partial|not_downloaded)$"),
     page: int = Query(1),
     per_page: int = Query(50),
     cfg: ConfigService = Depends(get_config_service),
@@ -278,6 +292,7 @@ async def api_browse(
     paginated, total = result["items"], result["total"]
     versions = [version for title in paginated for version in title["items"]] if grouped else paginated
     downloaded_movies, downloaded_episodes = await _annotate_download_history(versions, cart, type)
+    await _annotate_episode_totals(paginated, versions, cache, type)
     if grouped:
         _annotate_download_history_groups(paginated, downloaded_movies, downloaded_episodes, type)
 

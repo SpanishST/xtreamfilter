@@ -292,12 +292,34 @@ async def playlist_source(
     source = cfg.get_source_by_route(source_route)
     if not source:
         return JSONResponse({"error": f"Source route '{source_route}' not found"}, status_code=404)
+    return await _playlist_answer(m3u, request, source, source_route, f"{source_route}_playlist.m3u")
+
+
+@router.get("/{source_route}/full/playlist.m3u")
+@router.get("/{source_route}/full/get.php")
+async def playlist_source_full(
+    source_route: str,
+    request: Request,
+    cfg: ConfigService = Depends(get_config_service),
+    m3u: M3uService = Depends(get_m3u_service),
+):
+    """The playlist of one source, without its filters."""
+    if source_route in RESERVED_ROUTES:
+        return Response(content="Not found", status_code=404)
+    source = cfg.get_source_by_route(source_route)
+    if not source:
+        return JSONResponse({"error": f"Source route '{source_route}' not found"}, status_code=404)
+    unfiltered = {**source, "filters": {}}
+    return await _playlist_answer(m3u, request, unfiltered, f"{source_route}/full", f"{source_route}_full.m3u")
+
+
+async def _playlist_answer(m3u: M3uService, request: Request, source: dict, route: str, filename: str) -> Response:
     server_url = str(request.base_url).rstrip("/")
-    m3u_content = m3u.generate_m3u_for_source(source, server_url, source_route)
+    content = await asyncio.to_thread(m3u.generate_m3u_for_source, source, server_url, route)
     return Response(
-        content=m3u_content,
+        content=content,
         media_type="audio/x-mpegurl",
-        headers={"Content-Disposition": f'attachment; filename="{source_route}_playlist.m3u"', "Cache-Control": "no-cache"},
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-cache"},
     )
 
 

@@ -15,6 +15,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input, NativeSelect } from "@/components/ui/input";
 import { errorText, plural } from "@/lib/format";
 import {
+  episodesInCart,
   findMonitor,
   monitorName,
   playTarget,
@@ -60,14 +61,10 @@ export function EpisodesPanel({
   const seasons = Object.entries(episodes.data?.seasons ?? {});
   const all = seasons.flatMap(([, list]) => list);
 
-  const waiting = new Set(
-    (cart.data?.items ?? [])
-      .filter((item) => item.source_id === variant.sourceId && ["queued", "downloading"].includes(item.status))
-      .map((item) => String(item.stream_id)),
-  );
+  const { waiting, isDownloaded } = episodesInCart(cart.data?.items ?? [], variant.sourceId);
   const known = new Set((monitor?.known_episodes ?? []).map((item) => `${item.season}|${item.episode_num}`));
   const stateOf = (season: string, episode: SeriesEpisode): EpisodeState => {
-    if (episode.downloaded) return "downloaded";
+    if (isDownloaded(episode)) return "downloaded";
     if (waiting.has(String(episode.stream_id))) return "cart";
     // Without a reference list, nothing can be called new.
     return known.size > 0 && !known.has(`${season}|${episode.episode_num}`) ? "new" : "";
@@ -80,10 +77,10 @@ export function EpisodesPanel({
   const shown = episodes.data?.seasons[season] ?? [];
   const selectable = shown.filter((episode) => !waiting.has(String(episode.stream_id)));
   const wholeSeason = selectable.length > 0 && selectable.every((episode) => picked.has(String(episode.stream_id)));
-  const downloaded = all.filter((episode) => episode.downloaded).length;
+  const downloaded = all.filter(isDownloaded).length;
 
   const missing = all
-    .filter((episode) => !episode.downloaded && !waiting.has(String(episode.stream_id)))
+    .filter((episode) => !isDownloaded(episode) && !waiting.has(String(episode.stream_id)))
     .map((episode) => String(episode.stream_id));
   const partly = missing.length < all.length;
   let addLabel = "Add every episode";

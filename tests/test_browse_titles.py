@@ -244,7 +244,9 @@ def test_downloaded_title_with_other_versions(browse, tmp_path):
     rest = browse("type=vod&download_status=not_downloaded&per_page=0")
     assert rest["total"] == len(rest["items"]) == 599
     assert "Movie 1 (2020)" not in _names(rest)
-    assert browse("type=series&download_status=downloaded")["total"] == 1
+    # Nobody knows yet how many episodes this series has.
+    assert browse("type=series&download_status=downloaded")["total"] == 0
+    assert browse("type=series&download_status=partial")["total"] == 1
     assert browse("type=series&download_status=not_downloaded")["total"] == 0
 
 

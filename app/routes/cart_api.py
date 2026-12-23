@@ -366,6 +366,8 @@ async def cart_status(cart: CartService = Depends(get_cart_service)):
         "queue_paused": cart.queue_paused,
         "schedule_enabled": schedule_active,
         "in_download_window": in_window,
+        # Lets a page that shows titles notice what was just downloaded.
+        "downloads": {"count": cart.downloads_recorded, "last": list(cart.last_downloads)},
     }
 
 
@@ -385,10 +387,7 @@ async def get_series_episodes_api(
     episodes = await xtream.fetch_series_episodes(source_id, series_id)
     if not episodes:
         return JSONResponse(status_code=400, content={"error": "Could not fetch episodes"})
-    history = await asyncio.to_thread(
-        cart.get_download_history_for_browse, [(source_id, "series", series_id)]
-    )
-    downloaded = {(str(row["season"]), str(row["episode_num"])) for row in history}
+    downloaded = await asyncio.to_thread(cart.downloaded_episodes, source_id, series_id)
     seasons: dict[str, list] = {}
     for ep in episodes:
         s = ep["season"]

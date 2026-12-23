@@ -388,6 +388,14 @@ CREATE INDEX IF NOT EXISTS idx_download_history_series
 CREATE INDEX IF NOT EXISTS idx_download_history_completed_at
     ON download_history (completed_at DESC);
 
+-- How many episodes a source has of a series, as last seen.
+CREATE TABLE IF NOT EXISTS series_episode_totals (
+    source_id TEXT NOT NULL,
+    series_id TEXT NOT NULL,
+    total     INTEGER NOT NULL,
+    PRIMARY KEY (source_id, series_id)
+) WITHOUT ROWID;
+
 -- ── Monitored series ──────────────────────────────────────────────────────
 
 CREATE TABLE IF NOT EXISTS monitored_series (

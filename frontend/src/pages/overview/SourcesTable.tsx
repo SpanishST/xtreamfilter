@@ -70,7 +70,7 @@ export function SourcesTable({
     return (
       <ul className="border-b">
         {sources.map((source) => {
-          const counts = status?.sources[source.id];
+          const counts = status?.sources[source.id]?.titles;
           const total = COLUMNS.reduce((sum, column) => sum + (counts?.[column.key] ?? 0), 0);
           const state = subscription(source);
           const failed = source.id in failures;
@@ -117,14 +117,15 @@ export function SourcesTable({
         </thead>
         <tbody>
           {sources.map((source) => {
-            const counts = status?.sources[source.id];
+            const counts = status?.sources[source.id]?.titles;
+            const lastRefresh = status?.sources[source.id]?.last_refresh;
             const failed = source.id in failures;
             const state = subscription(source);
             return (
               <tr key={source.id} className={cn("border-t", source.enabled === false && "text-muted-foreground")}>
                 <th scope="row" className="py-3.5 pl-3 font-normal">
                   <span className="flex items-center gap-3">
-                    <StateIcon source={source} failed={failed} loaded={Boolean(status?.sources[source.id]?.last_refresh)} />
+                    <StateIcon source={source} failed={failed} loaded={Boolean(lastRefresh)} />
                     <span className="min-w-0">
                       <span className="block font-semibold">{source.name}</span>
                       <span className="block max-w-[32ch] text-sm text-muted-foreground">
@@ -134,8 +135,8 @@ export function SourcesTable({
                             : "No address of its own"
                           : failed
                             ? failureReason(failures[source.id])
-                            : counts?.last_refresh
-                              ? `Refreshed ${whenRefreshed(counts.last_refresh)}`
+                            : lastRefresh
+                              ? `Refreshed ${whenRefreshed(lastRefresh)}`
                               : "Not refreshed yet"}
                       </span>
                     </span>

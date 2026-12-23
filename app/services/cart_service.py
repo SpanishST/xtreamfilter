@@ -14,6 +14,7 @@ import subprocess
 import time
 import unicodedata
 import uuid
+from collections import deque
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Optional
 from xml.dom import minidom
@@ -512,6 +513,9 @@ class CartService:
             "paused": False,
             "pause_remaining": 0,
         }
+        #: Files downloaded since the start, and the last ones.
+        self.downloads_recorded = 0
+        self.last_downloads: deque[dict] = deque(maxlen=10)
         # A paused queue stays paused across a restart, until the user resumes it.
         self._queue_paused = bool(config_service.config.get("options", {}).get("download_queue_paused", False))
         self._download_resume_event = asyncio.Event()
@@ -882,6 +886,10 @@ class CartService:
                 ),
             )
             conn.commit()
+            self.downloads_recorded += 1
+            self.last_downloads.append(
+                {key: item.get(key) for key in ("content_type", "source_id", "stream_id", "series_id")}
+            )
         except Exception as exc:
             logger.error("Error recording download history for %s: %s", item.get("id"), exc)
         finally:
@@ -1192,6 +1200,28 @@ class CartService:
             path = f"{root} - Version {version}{ext}"
         return path
 
+    @staticmethod
+    def _series_copies(conn, source_id: str, series_id: str) -> set[tuple[str, str]]:
+        """This series on every source, as (source, series)."""
+        return {(source_id, str(series_id))} | {
+            (row[0], str(row[1]))
+            for row in conn.execute(
+                "SELECT source_id, stream_id FROM streams WHERE content_type = 'series' AND title_key = "
+                "(SELECT title_key FROM streams WHERE source_id = ? AND content_type = 'series' AND stream_id = ?)",
+                (source_id, str(series_id)),
+            )
+        }
+
+    def downloaded_episodes(self, source_id: str, series_id: str) -> set[tuple[str, str]]:
+        """(season, episode) of what was downloaded of a series, whichever source it came from."""
+        conn = db_connect(self.db_path)
+        try:
+            copies = sorted(self._series_copies(conn, source_id, series_id))
+        finally:
+            conn.close()
+        rows = self.get_download_history_for_browse([(source, "series", series) for source, series in copies])
+        return {(str(row["season"]), str(row["episode_num"])) for row in rows}
+
     def series_folder(self, source_id: str, series_id: str) -> str | None:
         """Folder name this series already has, whichever source its episodes came from.
 
@@ -1203,14 +1233,7 @@ class CartService:
         used: list[tuple[str, str]] = []
         conn = db_connect(self.db_path)
         try:
-            copies = {(source_id, str(series_id))} | {
-                (row[0], str(row[1]))
-                for row in conn.execute(
-                    "SELECT source_id, stream_id FROM streams WHERE content_type = 'series' AND title_key = "
-                    "(SELECT title_key FROM streams WHERE source_id = ? AND content_type = 'series' AND stream_id = ?)",
-                    (source_id, str(series_id)),
-                )
-            }
+            copies = self._series_copies(conn, source_id, series_id)
             for copy in copies:
                 used += (
                     (row[0], row[1])

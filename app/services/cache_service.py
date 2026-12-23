@@ -122,6 +122,19 @@ def _stream_values(stream: dict, content_type: str, group_names: dict[str, str])
         str(stream.get("container_extension") or "mp4") if content_type == "vod" else "",
     )
 
+# Whether a movie, or an episode of a series, was downloaded. One lookup per
+# type: with an OR or an IN, SQLite reads every download again for each title.
+_ON_DISK = """CASE s.content_type
+    WHEN 'vod' THEN EXISTS (
+        SELECT 1 FROM download_history dh
+        WHERE dh.source_id = s.source_id AND dh.content_type = 'vod' AND dh.stream_id = s.stream_id)
+    WHEN 'series' THEN EXISTS (
+        SELECT 1 FROM download_history dh
+        WHERE dh.source_id = s.source_id AND dh.content_type = 'series' AND dh.series_id = s.stream_id)
+    ELSE 0 END"""
+# A version in a JSON list of "source:series".
+_IN_LIST = "(s.source_id || ':' || s.stream_id) IN (SELECT value FROM json_each(?))"
+
 
 class CacheService:
     """Manages the in-memory API cache, disk persistence, and stream-source mapping."""
@@ -169,6 +182,9 @@ class CacheService:
         # resulting totals keyed by predicate hash under the same generation.
         self._rule_total_cache: dict[tuple, int] = {}
         self._kept_counts_cache: dict[tuple, tuple[dict[str, int], dict[str, int]]] = {}
+        self._title_counts: dict[str, dict[str, int]] | None = None
+        #: Grows when a series gets more or fewer episodes.
+        self._episode_totals_version = 0
         self._denormalized_checked = False
         #: Started after every successful refresh, whoever asked for it.
         self.after_refresh: Callable[[], Awaitable[None]] | None = None
@@ -876,7 +892,7 @@ class CacheService:
     def _delete_other_sources(self, conn, source_ids, stop: threading.Event | None) -> int:
         """Delete what belongs to no source of *source_ids*. Returns how many titles went."""
         known = json.dumps(list(source_ids))
-        for table in ("stream_order", "source_categories", "source_last_refresh"):
+        for table in ("stream_order", "source_categories", "source_last_refresh", "series_episode_totals"):
             conn.execute(f"DELETE FROM {table} WHERE source_id NOT IN (SELECT value FROM json_each(?))", (known,))
         conn.commit()
         rowids = [
@@ -1208,6 +1224,131 @@ class CacheService:
             self._group_counts_cache.clear()
             self._rule_total_cache.clear()
             self._kept_counts_cache.clear()
+            self._title_counts = None
+
+    # ------------------------------------------------------------------
+    # What is downloaded
+    # ------------------------------------------------------------------
+
+    def save_episode_total(self, source_id: str, series_id: str, total: int) -> None:
+        """Remember how many episodes a source has of a series."""
+        key = (str(source_id), str(series_id))
+        try:
+            conn = db_connect(self.db_path)
+            try:
+                known = conn.execute(
+                    "SELECT total FROM series_episode_totals WHERE source_id = ? AND series_id = ?", key
+                ).fetchone()
+                if known and known["total"] == total:
+                    return
+                conn.execute(
+                    "INSERT OR REPLACE INTO series_episode_totals (source_id, series_id, total) VALUES (?, ?, ?)",
+                    (*key, total),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        except sqlite3.Error as exc:
+            logger.warning("The number of episodes of series %s was not saved: %s", series_id, exc)
+            return
+        with self._group_counts_lock:
+            self._episode_totals_version += 1
+
+    def episode_totals(self, keys: list[tuple[str, str]]) -> dict[tuple[str, str], int]:
+        """Number of episodes by (source, series), for the series already opened once."""
+        if not keys:
+            return {}
+        conn = db_connect(self.db_path)
+        try:
+            return {
+                (row["source_id"], row["series_id"]): row["total"]
+                for row in conn.execute(
+                    "SELECT t.* FROM json_each(?) k JOIN series_episode_totals t "
+                    "ON t.source_id = json_extract(k.value, '$[0]') AND t.series_id = json_extract(k.value, '$[1]')",
+                    (json.dumps(keys),),
+                )
+            }
+        finally:
+            conn.close()
+
+    def _complete_series(self, conn, source: str = "") -> list[str]:
+        """Every version, as "source:series", of the series whose episodes are all downloaded.
+
+        The episodes of all the versions add up, as on the card of the series.
+        """
+        only, extra = ("AND s.source_id = ?", [source]) if source else ("", [])
+        episodes: dict[str, set[tuple[str, str]]] = {}
+        for row in conn.execute(
+            f"""SELECT DISTINCT {TITLE_KEY} AS title, h.season, h.episode_num
+                FROM download_history h JOIN streams s
+                  ON s.source_id = h.source_id AND s.content_type = 'series' AND s.stream_id = h.series_id
+                WHERE h.content_type = 'series' {only}""",
+            extra,
+        ):
+            episodes.setdefault(row["title"], set()).add((str(row["season"]), str(row["episode_num"])))
+        versions: dict[str, list[str]] = {}
+        totals: dict[str, int] = {}
+        titles = json.dumps(list(episodes))
+        for row in conn.execute(
+            f"""SELECT {TITLE_KEY} AS title, s.source_id || ':' || s.stream_id AS version, t.total
+                FROM streams s LEFT JOIN series_episode_totals t
+                  ON t.source_id = s.source_id AND t.series_id = s.stream_id
+                WHERE s.content_type = 'series' {only}
+                  AND (s.title_key IN (SELECT value FROM json_each(?))
+                       OR (s.title_key IS NULL AND {TITLE_KEY} IN (SELECT value FROM json_each(?))))""",
+            [*extra, titles, titles],
+        ):
+            versions.setdefault(row["title"], []).append(row["version"])
+            totals[row["title"]] = max(totals.get(row["title"], 0), row["total"] or 0)
+        return [
+            version
+            for title, found in versions.items()
+            if 0 < totals[title] <= len(episodes[title])
+            for version in found
+        ]
+
+    def _download_condition(self, conn, download_status: str, source: str = "") -> tuple[str, list]:
+        """SQL that keeps the versions with this status.
+
+        A series is "downloaded" once it has all its episodes, "partial" before
+        that, also when nobody knows how many it has.
+        """
+        if download_status == "not_downloaded":
+            return f"(s.content_type IN ('vod', 'series') AND NOT {_ON_DISK})", []
+        complete = [json.dumps(self._complete_series(conn, source))]
+        if download_status == "partial":
+            return f"(s.content_type = 'series' AND {_ON_DISK} AND NOT {_IN_LIST})", complete
+        return f"((s.content_type = 'vod' AND {_ON_DISK}) OR (s.content_type = 'series' AND {_IN_LIST}))", complete
+
+    def _download_status_key(self, conn, download_status: str) -> str:
+        """The status as part of a cache key: every new download makes the counts old."""
+        if download_status == "all":
+            return download_status
+        last = conn.execute("SELECT MAX(id) FROM download_history").fetchone()[0] or 0
+        return f"{download_status}:{last}:{self._episode_totals_version}"
+
+    def title_counts(self) -> dict[str, dict[str, int]]:
+        """Titles of each type by source, and under "" those of all sources, as Browse counts them."""
+        with self._group_counts_lock:
+            counts, generation = self._title_counts, self._group_counts_generation
+        if counts is not None:
+            return counts
+        counts = {}
+        conn = db_connect(self.db_path)
+        try:
+            self._ensure_denormalized(conn)
+            for source, grouping in (("''", ""), ("s.source_id", ", s.source_id")):
+                for row in conn.execute(
+                    f"SELECT {source} AS source, s.content_type, COUNT(DISTINCT {TITLE_KEY}) AS cnt "
+                    f"FROM streams s GROUP BY s.content_type{grouping}"
+                ):
+                    counts.setdefault(row["source"], {})[row["content_type"]] = row["cnt"]
+        finally:
+            conn.close()
+        with self._group_counts_lock:
+            if self._group_counts_generation == generation:
+                self._title_counts = counts
+        return counts
 
     def _query_group_counts(
         self,
@@ -1261,18 +1402,10 @@ class CacheService:
         if tmdb_search_id is not None:
             conditions.append("s.title_key = ?")
             params.append(tmdb_number(tmdb_search_id) or "")
-        if download_status in ("downloaded", "not_downloaded"):
-            conditions.append("s.content_type IN ('vod', 'series')")
-            exists = "EXISTS" if download_status == "downloaded" else "NOT EXISTS"
-            conditions.append(
-                f"""{exists} (
-                    SELECT 1 FROM download_history dh
-                    WHERE dh.source_id = s.source_id
-                      AND dh.content_type = s.content_type
-                      AND ((s.content_type = 'vod' AND dh.stream_id = s.stream_id)
-                           OR (s.content_type = 'series' AND dh.series_id = s.stream_id))
-                )"""
-            )
+        if download_status != "all":
+            sql, extra = self._download_condition(conn, download_status, source)
+            conditions.append(sql)
+            params.extend(extra)
 
         if rules is not None:
             register_filter_functions(conn)
@@ -1353,16 +1486,10 @@ class CacheService:
         if group:
             sql += " AND s.group_name = ?"
             params.append(group)
-        if download_status in ("downloaded", "not_downloaded"):
-            sql += " AND s.content_type IN ('vod', 'series')"
-            exists = "EXISTS" if download_status == "downloaded" else "NOT EXISTS"
-            sql += f""" AND {exists} (
-                SELECT 1 FROM download_history dh
-                WHERE dh.source_id = s.source_id
-                  AND dh.content_type = s.content_type
-                  AND ((s.content_type = 'vod' AND dh.stream_id = s.stream_id)
-                       OR (s.content_type = 'series' AND dh.series_id = s.stream_id))
-            )"""
+        if download_status != "all":
+            condition, extra = self._download_condition(conn, download_status, source)
+            sql += f" AND {condition}"
+            params.extend(extra)
         return conn.execute(sql, params).fetchone()["cnt"]
 
     def _get_scope_metadata(
@@ -1384,15 +1511,14 @@ class CacheService:
         types_key = tuple(sorted(content_types))
         category_key = f"{category_mode}:{category_id}" if category_id else ""
         # Keep category_key as the final component for existing cache tooling.
-        key = (types_key, source, group, download_status, category_key)
-        with self._group_counts_lock:
-            entry = self._group_counts_cache.get(key)
-            generation = self._group_counts_generation
-        if entry is not None:
-            return entry["total"], entry["group_counts"], entry["source_set"], entry["title_counts"]
-
         conn = db_connect(self.db_path)
         try:
+            key = (types_key, source, group, self._download_status_key(conn, download_status), category_key)
+            with self._group_counts_lock:
+                entry = self._group_counts_cache.get(key)
+                generation = self._group_counts_generation
+            if entry is not None:
+                return entry["total"], entry["group_counts"], entry["source_set"], entry["title_counts"]
             total = self._scope_count(
                 conn, content_types,
                 source=source, group=group,
@@ -1492,7 +1618,7 @@ class CacheService:
         category_mode: str = "manual",
         extra_where_sql: str = "",
         extra_where_params: list | None = None,
-        download_status: str = "all",
+        download: tuple[str, list] | None = None,
     ) -> tuple[str, str, list]:
         """The (FROM, WHERE, params) of what Browse is asked to show.
 
@@ -1501,7 +1627,8 @@ class CacheService:
         size rather than catalog size. search_mode selects the
         two-phase strategy: 'fts' matches stream names via the FTS5
         index, 'group' falls back to a group-name LIKE scan, ''
-        applies no search predicate.
+        applies no search predicate. ``download`` comes from
+        _download_condition().
         """
         category_table = "category_cached_items" if category_mode == "automatic" else "category_manual_items"
         params: list = []
@@ -1552,18 +1679,9 @@ class CacheService:
         if min_rating > 0:
             conditions.append("s.rating >= ?")
             params.append(min_rating)
-        if download_status in ("downloaded", "not_downloaded"):
-            conditions.append("s.content_type IN ('vod', 'series')")
-            exists = "EXISTS" if download_status == "downloaded" else "NOT EXISTS"
-            conditions.append(
-                f"""{exists} (
-                    SELECT 1 FROM download_history dh
-                    WHERE dh.source_id = s.source_id
-                      AND dh.content_type = s.content_type
-                      AND ((s.content_type = 'vod' AND dh.stream_id = s.stream_id)
-                           OR (s.content_type = 'series' AND dh.series_id = s.stream_id))
-                )"""
-            )
+        if download:
+            conditions.append(download[0])
+            params.extend(download[1])
         if extra_where_sql:
             conditions.append(f"({extra_where_sql})")
             params.extend(extra_where_params or [])
@@ -1582,7 +1700,8 @@ class CacheService:
         """One page of titles, each with all its versions that match.
 
         Pages and total count titles. ``scope`` takes the filters of _scope_sql().
-        A title is downloaded as soon as one of its versions is.
+        A movie is downloaded as soon as one of its versions is. For a series, see
+        _download_condition().
         """
         if not content_types:
             return {"items": [], "total": 0, "group_counts": {}, "source_set": {}}
@@ -1598,19 +1717,26 @@ class CacheService:
             order = "MAX(s.added) DESC"
         else:
             order = f"MIN(lower(s.group_name)), {shown_name}"
-        having = ""
-        if download_status in ("downloaded", "not_downloaded"):
+        if download_status != "all":
             content_types = [kind for kind in content_types if kind != "live"]
-            having = f"""HAVING s.content_type != 'live' AND MAX((s.content_type, s.source_id, s.stream_id) IN (
-                SELECT content_type, source_id, CASE content_type WHEN 'series' THEN series_id ELSE stream_id END
-                FROM download_history WHERE content_type != 'series' OR series_id IS NOT NULL
-            )) = {int(download_status == "downloaded")}"""
         limit = f"LIMIT {int(per_page)} OFFSET {(page - 1) * int(per_page)}" if per_page > 0 else ""
 
         conn = db_connect(self.db_path)
         try:
             self._ensure_denormalized(conn)
             register_filter_functions(conn)
+            having, having_params = "", []
+            if download_status != "all":
+                some = f"MAX({_ON_DISK})"
+                if download_status == "not_downloaded":
+                    having = f"HAVING s.content_type != 'live' AND {some} = 0"
+                else:
+                    having_params = [json.dumps(self._complete_series(conn, scope.get("source", "")))]
+                    if download_status == "partial":
+                        having = f"HAVING s.content_type = 'series' AND {some} = 1 AND MAX({_IN_LIST}) = 0"
+                    else:
+                        having = f"""HAVING s.content_type != 'live'
+                            AND CASE s.content_type WHEN 'series' THEN MAX({_IN_LIST}) ELSE {some} END = 1"""
             searching = bool(scope.get("search")) and scope.get("tmdb_search_id") is None
             total, keys = 0, []
             # Groups are only searched when no title has the words in its name.
@@ -1620,12 +1746,14 @@ class CacheService:
                 keys = conn.execute(
                     f"SELECT s.content_type, s.title_key, MAX(s.rowid) AS version, COUNT(*) OVER () AS total "
                     f"{grouped} ORDER BY {order}, s.content_type, {TITLE_KEY} {limit}",
-                    params,
+                    params + having_params,
                 ).fetchall()
                 if keys:
                     total = keys[0]["total"]
                 elif page > 1:
-                    total = conn.execute(f"SELECT COUNT(*) FROM (SELECT 1 {grouped})", params).fetchone()[0]
+                    total = conn.execute(
+                        f"SELECT COUNT(*) FROM (SELECT 1 {grouped})", params + having_params
+                    ).fetchone()[0]
                 if total:
                     break
 
@@ -1778,6 +1906,10 @@ class CacheService:
                 limit_clause = ""
                 limit_params = []
 
+            download = (
+                self._download_condition(conn, download_status, source) if download_status != "all" else None
+            )
+
             def build_scope_queries(search_mode: str):
                 """Build count/page SQL for this scope."""
                 from_clause, where_clause, params = self._scope_sql(
@@ -1785,7 +1917,7 @@ class CacheService:
                     news_days=news_days, min_rating=min_rating, max_added_days=max_added_days,
                     tmdb_search_id=tmdb_search_id, category_id=category_id, category_mode=category_mode,
                     extra_where_sql=extra_where_sql, extra_where_params=extra_where_params,
-                    download_status=download_status,
+                    download=download,
                 )
                 count_sql = f"SELECT COUNT(*) as cnt FROM {from_clause} WHERE {where_clause}"
                 data_sql = f"""
@@ -1833,7 +1965,7 @@ class CacheService:
                         tuple(sorted(content_types)),
                         source,
                         group,
-                        download_status,
+                        self._download_status_key(conn, download_status),
                         hashlib.md5(
                             (extra_where_sql + "\x00" + repr(sorted(map(str, extra_where_params or [])))).encode()
                         ).hexdigest(),

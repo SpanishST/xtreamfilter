@@ -32,15 +32,14 @@ export function MoviePanel({
   const destinations = useDownloadDestinations();
   const history = useItemDownloadHistory(
     title.variants.map((copy) => ({ source_id: copy.sourceId, content_type: "vod", stream_id: copy.itemId })),
-    title.downloaded,
   );
 
   const variant = title.variants[Number(choice)] ?? title.variants[0];
-  const waiting = (cart.data?.items ?? []).some(
-    (item) =>
-      ["queued", "downloading"].includes(item.status) &&
-      title.variants.some((copy) => copy.sourceId === item.source_id && copy.itemId === String(item.stream_id)),
+  const files = (cart.data?.items ?? []).filter((item) =>
+    title.variants.some((copy) => copy.sourceId === item.source_id && copy.itemId === String(item.stream_id)),
   );
+  const waiting = files.some((item) => ["queued", "downloading"].includes(item.status));
+  const downloaded = (history.data?.items.length ?? 0) > 0 || files.some((item) => item.status === "completed");
   const facts = [["Movie", title.year].filter(Boolean).join(", ") + ".", title.rating && `Rated ${title.rating.toFixed(1)}.`];
   const link = tmdbUrl(title);
   const fileName = name.trim();
@@ -96,7 +95,7 @@ export function MoviePanel({
           )}
           <Button disabled={waiting || add.isPending || !fileName} onClick={submit}>
             <ShoppingCart aria-hidden />
-            {waiting ? "In the cart" : "Add to cart"}
+            {waiting ? "In the cart" : downloaded ? "Download again" : "Add to cart"}
           </Button>
         </>
       }

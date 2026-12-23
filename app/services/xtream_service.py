@@ -1,6 +1,7 @@
 """Xtream service — virtual ID encoding, source resolution, provider info."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import TYPE_CHECKING, Any
@@ -309,6 +310,9 @@ class XtreamService:
                             "series_name": series_name,
                         }
                     )
+            if episodes:
+                numbers = {(episode["season"], str(episode["episode_num"])) for episode in episodes}
+                await asyncio.to_thread(self.cache_service.save_episode_total, source_id, series_id, len(numbers))
             return episodes
         except Exception as e:
             logger.error(f"Error fetching series episodes: {e}")

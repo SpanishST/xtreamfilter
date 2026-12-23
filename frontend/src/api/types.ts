@@ -98,6 +98,11 @@ export interface CartStatus {
   queue_paused: boolean;
   schedule_enabled: boolean;
   in_download_window: boolean;
+  /** Files downloaded since the server started, and the last ones. */
+  downloads: {
+    count: number;
+    last: { content_type: string; source_id: string; stream_id: string; series_id?: string | null }[];
+  };
 }
 
 export type CartItemStatus =
@@ -454,6 +459,8 @@ export interface BrowseItem {
   downloaded?: boolean;
   /** Series: number of downloaded episodes. */
   downloaded_episode_count?: number;
+  /** Series: number of episodes, once somebody opened it. */
+  episode_total?: number | null;
 }
 
 export interface BrowseGroupFacet {
@@ -734,6 +741,12 @@ export interface CacheStatusCounts {
   series?: number;
 }
 
+export interface TitleCounts {
+  live_streams: number;
+  vod_streams: number;
+  series: number;
+}
+
 export interface CacheStatusResponse {
   last_refresh?: string | null;
   next_refresh?: string | null;
@@ -744,8 +757,14 @@ export interface CacheStatusResponse {
   refresh_progress?: RefreshProgress;
   ttl_seconds: number;
   sources_count: number;
+  /** Every version of every title. */
   counts: CacheStatusCounts;
-  sources: Record<string, { live_streams: number; vod_streams: number; series: number; last_refresh?: string | null }>;
+  /** Titles as Browse shows them, whatever their number of versions. */
+  titles: TitleCounts;
+  sources: Record<
+    string,
+    { live_streams: number; vod_streams: number; series: number; titles: TitleCounts; last_refresh?: string | null }
+  >;
 }
 
 /** Payload of GET /api/database/cleanup/status. */

@@ -1,0 +1,3 @@
+* text=auto
+# Read by bash in the image: Windows line endings would stop it from starting.
+*.sh text eol=lf

@@ -50,6 +50,18 @@ cd xtreamfilter
 docker compose up --build -d
 ```
 
+### Build and Publish the Image
+
+`scripts/docker-build.sh` builds the image, and publishes it only with `--publish`:
+
+```bash
+scripts/docker-build.sh                                    # spanishst/xtreamfilter:dev, on this computer only
+scripts/docker-build.sh --tag beta --publish               # publish a beta
+scripts/docker-build.sh --tag 0.6.0 --latest --publish     # publish a release
+```
+
+A published image is made for `linux/amd64` and `linux/arm64`; choose others with `--platform`. Publishing needs `docker login` first, a `--tag`, and no uncommitted change. Use `--dry-run` to see the commands, and `--help` for every option. On Windows, run it from WSL or Git Bash, wherever `docker` works.
+
 ## First Steps
 
 1. Open `http://localhost:8080`.

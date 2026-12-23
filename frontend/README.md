@@ -1,32 +1,23 @@
-# React + TypeScript + Vite
+# XtreamFilter Web UI
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+The React single-page app served by XtreamFilter. It uses React 19, TypeScript, Vite, Tailwind CSS 4, shadcn/ui components, and TanStack Query.
 
-Currently, two official plugins are available:
-
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+npm install
+npm run dev      # hot reload; the API is expected on http://127.0.0.1:5000
+npm run build    # type check, then build to dist/, which FastAPI serves
+npm run lint     # oxlint
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+| Folder | What it holds |
+| --- | --- |
+| `src/api` | Requests, their types, and the TanStack Query hooks |
+| `src/pages` | One folder per page |
+| `src/components/panels` | Side panels: a movie, a series, a source, a category |
+| `src/components/player` | The built-in video player |
+| `src/components/ui` | shadcn/ui components |
+| `src/lib` | Helpers shared by the pages |
+
+Colours are variables in `src/index.css`, with a value for the dark and for the light mode.
+
+See [Development and tests](../doc/installation.md#development-and-tests) to run the whole application and its tests.

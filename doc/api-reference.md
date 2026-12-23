@@ -12,21 +12,35 @@
 | `/full/player_api.php` | Merged Xtream API without the filters |
 | `/{source_route}/player_api.php` | Filtered Xtream API for one dedicated source |
 | `/{source_route}/full/player_api.php` | Unfiltered Xtream API for one dedicated source |
+| `/playlist.m3u` | Merged M3U playlist |
+| `/playlist_full.m3u`, `/full.m3u` | Merged M3U playlist without the filters |
 | `/{source_route}/playlist.m3u` | Filtered M3U playlist for one source |
 | `/{source_route}/full/playlist.m3u` | Unfiltered M3U playlist for one source |
-| `/playlist.m3u` | Merged M3U playlist |
-| `/merged/xmltv.php`, `/merged/epg.xml` | Merged XMLTV/EPG output |
+| `/get.php`, `/{source_route}/get.php`, `/{source_route}/full/get.php` | Same as the playlists, at the address that Xtream players expect |
+| `/merged/xmltv.php`, `/merged/epg.xml` | Merged XMLTV/EPG output, also at `/xmltv.php`, `/full/xmltv.php` and `/full/epg.xml` |
+| `/{source_route}/xmltv.php`, `/{source_route}/epg.xml` | XMLTV/EPG output of one source |
+
+Any username and password are accepted.
 
 ## Web UI Routes
 
 | Route | Description |
 | --- | --- |
-| `/` | Main configuration UI |
-| `/browse` | Catalog browser |
-| `/cart` | Download cart and queue UI |
-| `/monitor` | Series and movie monitoring UI |
+| `/` | Overview: catalogue, sources, and addresses for players |
+| `/browse` | Catalogue |
+| `/cart` | Download queue |
+| `/monitor` | Series and movie monitoring |
+| `/downloads` | Files already downloaded; `/history` leads there too |
+| `/filters` | Filter rules of each source |
+| `/settings` | Settings |
+| `/settings/downloads` | Folders, download hours, and speed |
+| `/settings/integrations` | Telegram, Jellyfin, and webhooks |
+| `/logs` | Activity log |
+| `/more` | Menu of the other pages, on a phone |
 
 ## Health and Version
+
+FastAPI also describes every endpoint at `/docs`, `/redoc`, and `/openapi.json`.
 
 | Route | Method | Description |
 | --- | --- | --- |
@@ -42,6 +56,8 @@
 | `/api/sources/{source_id}` | `GET` | Get one source |
 | `/api/sources/{source_id}` | `PUT` | Update one source; omit `password`, or leave it empty, to keep the current one |
 | `/api/sources/{source_id}` | `DELETE` | Delete one source |
+| `/api/sources/{source_id}/info` | `GET` | Subscription of the source, asked to the provider: status, end date, connections. Answers `skipped` while a file downloads |
+| `/api/sources/test` | `POST` | Try a `host`, `username` and `password` without saving them. With `source_id`, an empty password stands for the saved one |
 | `/api/sources/{source_id}/filters` | `GET` | Get source filters |
 | `/api/sources/{source_id}/filters` | `POST` | Replace source filters |
 | `/api/sources/{source_id}/filters/add` | `POST` | Add one filter rule |
@@ -53,8 +69,13 @@
 | --- | --- | --- |
 | `/api/cache/status` | `GET` | Cache status, `counts` of every version and `titles` as Browse counts them, in total and by source |
 | `/api/cache/refresh` | `POST` | Trigger a background refresh. With `?after_change=true`, a running refresh is followed by another one |
-| `/api/cache/cancel-refresh` | `POST` | Clear refresh state |
+| `/api/cache/cancel-refresh` | `POST` | Stop the running refresh |
 | `/api/cache/clear` | `POST` | Clear the cached data |
+| `/api/epg/status` | `GET` | Status of the TV guide |
+| `/api/epg/refresh` | `POST` | Refresh the TV guide in the background |
+| `/api/database/cleanup` | `POST` | Optimise the database in the background |
+| `/api/database/cleanup/status` | `GET` | Progress of the optimisation |
+| `/api/database/cleanup/cancel` | `POST` | Stop the optimisation |
 
 ## Browse APIs
 
@@ -86,6 +107,7 @@
 | `/api/options` | `GET`, `POST` | Get or update the options object |
 | `/api/options/proxy` | `GET`, `POST` | Get or set proxy mode |
 | `/api/options/refresh_interval` | `GET`, `POST` | Get or set background refresh interval |
+| `/api/setup` | `GET`, `PUT` | Get or set the kinds of content sent to players (`content_types`), and the account of configurations that predate sources |
 
 ## Logs APIs
 
@@ -137,12 +159,15 @@ Areas are `cache`, `cart`, `monitor`, `settings`, `integrations`, `players`, and
 | --- | --- | --- |
 | `/api/cart` | `GET` | List cart items |
 | `/api/cart` | `POST` | Add movie, episode, season, or full-series items |
+| `/api/cart/batch` | `POST` | Add up to 200 `selections` at once |
 | `/api/cart/{item_id}` | `DELETE` | Remove one item |
+| `/api/cart/{item_id}/destination` | `PATCH` | Change the folder of a waiting item (`destination`) |
+| `/api/cart/reorder` | `POST` | Change the order of the waiting items (`item_ids`) |
 | `/api/cart/{item_id}/retry` | `POST` | Retry a failed, cancelled, or move-failed item |
 | `/api/cart/{item_id}/move` | `POST` | Retry only the final move step for a `move_failed` item |
 | `/api/cart/retry-all` | `POST` | Retry all failed/cancelled/move-failed items; files already downloaded are only moved |
-| `/api/cart/clear` | `POST` | Clear items by mode |
-| `/api/cart/start` | `POST` | Start the worker manually |
+| `/api/cart/clear` | `POST` | Remove items; `mode` is `completed` (default), `failed`, `finished` (both), or `all` but the active download |
+| `/api/cart/start` | `POST` | Start the queue now, even outside the download hours |
 | `/api/cart/cancel` | `POST` | Request cancellation of the active download |
 | `/api/cart/pause` | `POST` | Pause the queue without cancelling the active download |
 | `/api/cart/resume` | `POST` | Resume a paused queue |
@@ -150,6 +175,8 @@ Areas are `cache`, `cart`, `monitor`, `settings`, `integrations`, `players`, and
 | `/api/cart/active-source-downloads` | `GET` | Count active downloads by source |
 | `/api/cart/series-folder/{source_id}/{series_id}` | `GET` | Folder name the series already has, or `null` |
 | `/api/cart/series-episodes/{source_id}/{series_id}` | `GET` | Fetch season/episode structure for a series |
+| `/api/download-history` | `GET` | Files already downloaded, newest first; supports `type` (`vod`, `series`), `source`, `search`, `limit` (up to 200), and `offset` |
+| `/api/download-history/item` | `GET` | Last downloads of the versions of one title |
 
 ### Options
 
@@ -165,7 +192,7 @@ Areas are `cache`, `cart`, `monitor`, `settings`, `integrations`, `players`, and
 | `/api/options/download_notifications` | `GET`, `POST` | Get or set Telegram download notification options |
 | `/api/options/download_schedule` | `GET`, `POST` | Get or set the day-by-day download schedule |
 
-Jellyfin refresh settings are available from the main Settings page and use Jellyfin's server-wide `/Library/Refresh` API.
+Jellyfin refresh settings are available from **Settings → Integrations** and use Jellyfin's server-wide `/Library/Refresh` API.
 
 ## Monitoring APIs
 
@@ -176,6 +203,9 @@ Jellyfin refresh settings are available from the main Settings page and use Jell
 | `/api/monitor/{id}` | `PUT` | Update a monitored series |
 | `/api/monitor/{id}` | `DELETE` | Delete a monitored series |
 | `/api/monitor/{id}/episodes` | `GET` | Preview detected episodes and their status |
+| `/api/monitor/{id}/redownload` | `POST` | Download chosen `episodes` again from one `source_id` |
+| `/api/monitor/{id}/rebuild-known` | `POST` | Take every episode that is out as known, when a provider has changed its numbering |
+| `/api/monitor/series-lookup` | `GET` | Search the sources for a series by name, TMDB or IMDb ID |
 | `/api/monitor/series-meta/{source_id}/{series_id}` | `GET` | Fetch series metadata used by the UI |
 | `/api/monitor/check` | `POST` | Trigger a manual monitoring run |
 | `/api/monitor/movies` | `GET` | List monitored movies |
@@ -185,3 +215,13 @@ Jellyfin refresh settings are available from the main Settings page and use Jell
 | `/api/monitor/movie-lookup` | `GET` | Search the VOD cache by title or TMDB ID for movie setup |
 | `/api/monitor/custom-categories` | `GET` | List custom categories usable as monitoring channels |
 | `/api/monitor/vod-categories` | `GET` | List VOD categories grouped by enabled source |
+
+## Built-In Player APIs
+
+`{number}` is the permanent number of the source, found in the IDs of the merged catalogue.
+
+| Endpoint | Method | Description |
+| --- | --- | --- |
+| `/api/player/info/{content_type}/{number}/{stream_id}` | `GET` | Format, length, video codec, and audio tracks of a stream |
+| `/api/player/stream/{content_type}/{number}/{stream_id}` | `GET` | The stream, always through this server |
+| `/api/player/transcode/{content_type}/{number}/{stream_id}` | `GET` | The stream converted by `ffmpeg` for the browser |

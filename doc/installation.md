@@ -64,12 +64,18 @@ A published image is made for `linux/amd64` and `linux/arm64`; choose others wit
 
 ## First Steps
 
-1. Open `http://localhost:8080`.
-2. Add one or more Xtream sources.
-3. Configure the dedicated route for each source.
-4. Adjust filters for live, VOD, and series as needed.
-5. Refresh the cache.
-6. Use the displayed Xtream or M3U URLs in your IPTV client.
+1. Open `http://localhost:8080` and enter the details of your first source. Nothing is saved until the connection works; the catalogue is then fetched, which takes a few minutes.
+2. In **Filters**, hide the groups you never watch.
+3. On the **Overview** page, copy an address from **Connect a player** into your player.
+4. To download, check the folders in **Settings → Download settings**. With the Docker setup above, the defaults are right.
+
+Add other sources from the **Overview** page. See [Configuration](configuration.md) for the rest.
+
+## Access
+
+XtreamFilter has no login of its own. Whoever can open the page can watch and download with your subscriptions, and change every setting; the addresses for players accept any username and password. Keep it on your home network.
+
+To use it from outside, prefer a VPN. If you publish it through a reverse proxy, make the proxy ask for a password, and use HTTPS. Most players cannot answer such a request, so they need the VPN too.
 
 ## User and Group Permissions
 
@@ -77,7 +83,7 @@ The container supports `PUID` and `PGID` environment variables to control file o
 
 ```bash
 id -u   # UID
-id -g   # PGID
+id -g   # GID
 ```
 
 The startup entrypoint remaps the internal `appuser` to the specified UID/GID, creates `/data` and `/downloads` if needed, recursively changes ownership of `/data`, changes ownership of `/downloads` without recursing, checks that `/downloads` is writable, and then drops privileges with `gosu` before starting the application.
@@ -107,8 +113,8 @@ frontend must be built before running the app locally.
 Run locally without Docker:
 
 ```bash
-# Python dependencies (includes test tooling)
-uv sync
+# Python dependencies, with the test tools
+uv sync --extra dev
 
 # Build the React UI (required — the server serves frontend/dist)
 cd frontend && npm install && npm run build && cd ..
@@ -116,7 +122,7 @@ cd frontend && npm install && npm run build && cd ..
 uv run uvicorn app.main:app --host 0.0.0.0 --port 5000
 ```
 
-The application is then available at `http://localhost:5000`.
+The application is then available at `http://localhost:5000`. It keeps its data in `./data`; set `DATA_DIR` to use another folder. Playing most videos in the browser needs `ffmpeg` in the path.
 
 For UI work with hot reload, start the Vite dev server next to the API; it
 proxies `/api`, `/playlist.m3u` and `/health` to port 5000:

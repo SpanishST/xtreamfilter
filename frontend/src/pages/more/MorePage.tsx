@@ -2,6 +2,7 @@ import { ChevronRight, Download, Folder, Link2, ListFilter, Settings2, TextAlign
 import { Link } from "react-router-dom";
 
 import { PageHeader } from "@/components/common/PageHeader";
+import { SupportLink } from "@/components/layout/SupportLink";
 import { ThemeButton } from "@/components/layout/ThemeButton";
 import { VersionNote } from "@/components/layout/VersionNote";
 
@@ -32,6 +33,7 @@ export default function MorePage() {
         ))}
       </nav>
       <ThemeButton className="-mt-6 min-h-[68px] gap-4 border-b text-base font-semibold" />
+      <SupportLink className="-mt-6 min-h-[68px] gap-4 border-b text-base font-semibold" />
       <VersionNote />
     </>
   );

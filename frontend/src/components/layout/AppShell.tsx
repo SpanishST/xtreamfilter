@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 
 import { Logo } from "./Logo";
 import { MAIN_NAV, SETUP_NAV, type NavItem } from "./navigation";
+import { SupportLink } from "./SupportLink";
 import { ThemeButton } from "./ThemeButton";
 import { VersionNote } from "./VersionNote";
 
@@ -110,8 +111,11 @@ export function AppShell() {
           ))}
           <ThemeButton className="min-h-11 gap-3 rounded-[9px] px-3 text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground" />
         </nav>
-        <div className="px-3">
-          <VersionNote />
+        <div className="mt-auto flex flex-col gap-2.5">
+          <SupportLink className="min-h-11 gap-3 rounded-[9px] px-3 text-muted-foreground" />
+          <div className="px-3">
+            <VersionNote />
+          </div>
         </div>
       </aside>
       <main className="min-w-0 flex-1 px-5 pt-5 pb-28 md:px-[clamp(16px,3.2vw,44px)] md:pt-9 md:pb-12">

@@ -285,6 +285,20 @@ def test_logs_tell_what_was_just_done(page: Page, size: dict):
 
 
 @requires_spa
+@pytest.mark.parametrize(("size", "path"), [(DESKTOP, "/"), (PHONE, "/more")], ids=["desktop", "phone"])
+def test_support_link_calls_nobody_before_the_click(page: Page, size: dict, path: str):
+    page.set_viewport_size(size)
+    called: list[str] = []
+    page.on("request", lambda request: called.append(request.url))
+    page.goto(path)
+    link = page.get_by_role("link", name="Buy me a coffee").locator("visible=true")
+    expect(link).to_have_attribute("href", "https://buymeacoffee.com/spanishst")
+    expect(link).to_have_attribute("target", "_blank")
+    page.wait_for_load_state("networkidle")
+    assert not [url for url in called if "buymeacoffee" in url]
+
+
+@requires_spa
 def test_light_mode_is_kept(page: Page):
     def background() -> int:
         return page.evaluate("() => Number(getComputedStyle(document.body).backgroundColor.match(/\\d+/)[0])")

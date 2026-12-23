@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Activity, ExternalLink, Play } from "lucide-react";
+import { Binoculars, ExternalLink, Play } from "lucide-react";
 import { toast } from "sonner";
 
 import { useBatchCart, useSeriesEpisodesForCart, useSeriesFolder } from "@/api/hooks/browse";
@@ -166,7 +166,7 @@ export function EpisodesPanel({
       footer={
         <>
           <Button variant="outline" className="mr-auto" disabled={!monitored.data} onClick={onMonitor}>
-            <Activity aria-hidden />
+            <Binoculars aria-hidden />
             {monitor ? "Edit monitoring" : "Monitor series"}
           </Button>
           <Button disabled={(picked.size === 0 && missing.length === 0) || batch.isPending} onClick={submit}>

@@ -1,5 +1,5 @@
 import {
-  Activity,
+  Binoculars,
   Download,
   House,
   ListFilter,
@@ -22,7 +22,7 @@ export const MAIN_NAV: NavItem[] = [
   { to: "/", label: "Overview", icon: House, end: true },
   { to: "/browse", label: "Browse", icon: Search },
   { to: "/cart", label: "Cart", icon: ShoppingCart },
-  { to: "/monitor", label: "Monitor", icon: Activity },
+  { to: "/monitor", label: "Monitor", icon: Binoculars },
   { to: "/downloads", label: "Downloads", icon: Download },
 ];
 

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Activity, Link2, ListFilter } from "lucide-react";
+import { Binoculars, Link2, ListFilter } from "lucide-react";
 
 import { useAddSource, useTestSource } from "@/api/hooks/settings";
 import { Field } from "@/components/common/fields";
@@ -11,7 +11,7 @@ import { normaliseHost, suggestRoute } from "@/lib/sources";
 const NEXT_STEPS = [
   { icon: ListFilter, title: "Hide what you never watch", sub: "Filters work group by group, for each source." },
   { icon: Link2, title: "Connect your player", sub: "One address for TiviMate, VLC, Kodi and others." },
-  { icon: Activity, title: "Monitor your series", sub: "New episodes download on their own." },
+  { icon: Binoculars, title: "Monitor your series", sub: "New episodes download on their own." },
 ];
 
 /** Shown instead of the overview until a first source exists. */

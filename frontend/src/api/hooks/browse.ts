@@ -69,14 +69,31 @@ export function useBrowse(params: BrowseParams | null) {
   });
 }
 
-export function useBrowseGroups(type: string, source: string) {
+/** Groups with their number of titles; with useSourceFilters, only what the rules keep. */
+export function useBrowseGroups(type: string, source: string, useSourceFilters = false) {
   return useQuery({
-    queryKey: ["browse", "groups", type, source],
+    queryKey: ["browse", "groups", type, source, useSourceFilters],
     queryFn: () =>
       apiGet<{ groups: { name: string; count: number }[] }>(
-        `/api/browse/groups${buildQuery({ type, source: source || undefined })}`,
+        `/api/browse/groups${buildQuery({ type, source: source || undefined, use_source_filters: useSourceFilters ? "true" : undefined })}`,
       ),
     staleTime: 60_000,
+    retry: 1,
+  });
+}
+
+/** How many titles a source has, and how many its rules let through, as Browse and the players see them. */
+export function useKeptTotals(type: string, source: string) {
+  return useQuery({
+    queryKey: ["browse", "kept", type, source],
+    queryFn: async () => {
+      const count = async (useSourceFilters: boolean) =>
+        (await apiGet<BrowseResponse>(`/api/browse${browseQueryString({ type, source, useSourceFilters, perPage: 1 })}`))
+          .total;
+      const [total, kept] = await Promise.all([count(false), count(true)]);
+      return { total, kept };
+    },
+    enabled: Boolean(source),
     retry: 1,
   });
 }
@@ -92,10 +109,15 @@ function useCategoryInvalidation() {
   };
 }
 
-export function useCategoriesSummary() {
+/** With useSourceFilters, the number of titles leaves out what the rules hide. */
+export function useCategoriesSummary(useSourceFilters = false) {
   return useQuery({
-    queryKey: ["categories", "summary"],
-    queryFn: () => apiGet<CategoriesSummaryResponse>("/api/categories/summary"),
+    queryKey: ["categories", "summary", useSourceFilters],
+    queryFn: () =>
+      apiGet<CategoriesSummaryResponse>(
+        `/api/categories/summary${buildQuery({ use_source_filters: useSourceFilters ? "true" : undefined })}`,
+      ),
+    placeholderData: (previous) => previous,
     staleTime: 30_000,
     retry: 1,
   });

@@ -17,6 +17,7 @@ from app.services.cart_service import CartService
 from app.services.category_service import CategoryService
 from app.services.config_service import ConfigService
 from app.services.filter_service import (
+    has_rules,
     safe_get_category_name,
     source_rules_predicate,
 )
@@ -125,9 +126,14 @@ async def groups(
 async def api_browse_groups(
     type: str = Query("live"),
     source: str = Query(""),
+    use_source_filters: bool = Query(False),
     cache: CacheService = Depends(get_cache_service),
+    cfg: ConfigService = Depends(get_config_service),
 ):
     """Return the list of groups with title counts for the given content type and optional source.
+
+    With ``use_source_filters``, only the groups and titles that the rules of
+    the sources keep, as in ``/api/browse``.
 
     This is a lightweight endpoint used to populate the group filter dropdown on page load,
     before the user performs any search.
@@ -139,7 +145,9 @@ async def api_browse_groups(
     }
     if type not in TYPE_MAP:
         return {"groups": []}
-    groups_list = await asyncio.to_thread(cache.browse_group_counts_db, type, source, True)
+    sources = cfg.config.get("sources", []) if use_source_filters else []
+    rules = source_rules_predicate({s.get("id"): s for s in sources}, [type]) if has_rules(sources, [type]) else None
+    groups_list = await asyncio.to_thread(cache.browse_group_counts_db, type, source, True, rules)
     return {"groups": groups_list}
 
 

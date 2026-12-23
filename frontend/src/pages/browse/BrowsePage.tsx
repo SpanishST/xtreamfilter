@@ -71,7 +71,7 @@ export default function BrowsePage() {
   const settledSearch = useDebounced(search);
   const sources = useSources();
   const status = useCacheStatusPanel();
-  const summary = useCategoriesSummary();
+  const summary = useCategoriesSummary(filters.follow);
   const categories = summary.data?.categories ?? [];
   const category = categories.find((item) => item.id === filters.category);
 
@@ -90,7 +90,7 @@ export default function BrowsePage() {
   const live = oneType === "live";
 
   const browse = useBrowse(toParams(shownFilters, settledSearch, page));
-  const groups = useBrowseGroups(oneType ?? filters.type, shownFilters.source);
+  const groups = useBrowseGroups(oneType ?? filters.type, shownFilters.source, filters.follow);
   const titles = useMemo(
     () => (browse.data?.items ?? []).map((item) => toTitle(item, oneType ?? filters.type)),
     [browse.data, oneType, filters.type],
@@ -131,6 +131,16 @@ export default function BrowsePage() {
   const total = counts ? counts.live_streams + counts.vod_streams + counts.series : 0;
   const active = activeCount(shownFilters);
   const dirty = active > 0 || search !== "";
+  const hasRules = enabled.some((source) =>
+    TYPES.some((type) => (source.filters?.[type]?.groups?.length ?? 0) + (source.filters?.[type]?.channels?.length ?? 0) > 0),
+  );
+  const emptyText = filters.follow && hasRules && total > 0
+    ? dirty
+      ? "Your source filters may hide it. Turn them off here, use fewer words, or clear the search options."
+      : "Your source filters may hide everything of this kind."
+    : dirty
+      ? "Try fewer words, or clear the filters."
+      : "Titles show up after the first catalogue refresh.";
   const unit = oneType ? CONTENT_TYPES[oneType] : { one: "title", many: "titles" };
   const isId = /^tmdb:/i.test(settledSearch.trim());
   const found = browse.data?.total ?? 0;
@@ -325,10 +335,27 @@ export default function BrowsePage() {
               </Button>
             )}
             {filtersShown && (
-              <label className="flex min-h-11 cursor-pointer items-center gap-3">
-                Follow my filters
-                <Switch checked={filters.follow} onCheckedChange={(follow) => change({ follow })} />
-              </label>
+              <span className="flex min-h-11 flex-wrap items-center gap-x-3">
+                {sources.data && !hasRules && (
+                  <span className="text-muted-foreground">
+                    No rule yet.{" "}
+                    <Link to="/filters" className="text-foreground underline underline-offset-4">
+                      Add one
+                    </Link>
+                  </span>
+                )}
+                <label
+                  className="flex min-h-11 cursor-pointer items-center gap-3"
+                  title="Shows only what your sources send to your players"
+                >
+                  Apply source filters
+                  <Switch
+                    checked={filters.follow && (hasRules || sources.data === undefined)}
+                    disabled={sources.data !== undefined && !hasRules}
+                    onCheckedChange={(follow) => change({ follow })}
+                  />
+                </label>
+              </span>
             )}
             {!live && (
               <Button
@@ -348,14 +375,13 @@ export default function BrowsePage() {
         {browse.data && titles.length === 0 && !browse.isPlaceholderData && (
           <Empty
             title={dirty ? "Nothing matches" : "Nothing here yet"}
-            sub={
-              dirty
-                ? "Try fewer words, or clear the filters."
-                : filters.follow && total > 0
-                  ? "Your filters may hide everything of this kind."
-                  : "Titles show up after the first catalogue refresh."
-            }
+            sub={emptyText}
           >
+            {filters.follow && hasRules && total > 0 && (
+              <Button variant="outline" onClick={() => change({ follow: false })}>
+                Show hidden titles too
+              </Button>
+            )}
             {dirty && (
               <Button variant="outline" onClick={clearFilters}>
                 Clear filters

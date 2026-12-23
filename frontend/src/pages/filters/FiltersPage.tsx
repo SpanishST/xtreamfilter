@@ -1,34 +1,27 @@
 import { useEffect, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 
-import { useBrowseGroups } from "@/api/hooks/browse";
+import { useBrowseGroups, useKeptTotals } from "@/api/hooks/browse";
 import { useSaveSourceFilters, useSourceFilters } from "@/api/hooks/settings";
 import { useSources } from "@/api/hooks/sources";
-import type { ContentType, SourceFilterCategory, SourceFilters } from "@/api/types";
+import type { ContentType, GroupFilterRule, SourceFilterCategory, SourceFilters } from "@/api/types";
 import { PageHeader } from "@/components/common/PageHeader";
 import { Segmented } from "@/components/common/Segmented";
 import { Empty, Loading, Problem } from "@/components/common/states";
 import { Button } from "@/components/ui/button";
 import { CONTENT_TYPES } from "@/lib/contentTypes";
-import { hideEverything, isHideAll } from "@/lib/filterRules";
+import { hideEverything, isHideAll, toggleGroup } from "@/lib/filterRules";
 import { errorText } from "@/lib/format";
-import { useNote } from "@/lib/useNote";
 
 import { AddRuleForm } from "./AddRuleForm";
 import { GroupList } from "./GroupList";
 import { RuleList } from "./RuleList";
-
-type Drafts = Record<string, SourceFilters>;
-
-/** Unsaved rules survive a detour through another page. */
-let pendingDrafts: Drafts = {};
+import type { RuleTarget } from "./ruleText";
+import { changeRules, draftOf, dropDrafts, saveRules, useRuleStore } from "./ruleStore";
 
 const TYPES = Object.values(CONTENT_TYPES);
-
-/** The drafts without the one of a source, once it is saved as it is now. */
-const without = (all: Drafts, id: string, saved?: SourceFilters): Drafts =>
-  saved && all[id] !== saved ? all : Object.fromEntries(Object.entries(all).filter(([key]) => key !== id));
 
 function category(filters: SourceFilters | undefined, type: ContentType): SourceFilterCategory {
   return { groups: filters?.[type]?.groups ?? [], channels: filters?.[type]?.channels ?? [] };
@@ -47,18 +40,18 @@ export default function FiltersPage() {
   const saved = useSourceFilters(sourceId || null);
   const groups = useBrowseGroups(type, sourceId);
   const save = useSaveSourceFilters();
-  const [drafts, setDrafts] = useState<Drafts>(pendingDrafts);
-  const [note, say] = useNote(4000);
-  const [saving, setSaving] = useState(false);
+  const totals = useKeptTotals(type, sourceId);
+  const queryClient = useQueryClient();
+  const { drafts, saving, failed } = useRuleStore();
+  const [changed, setChanged] = useState(false);
 
   const dirty = Object.keys(drafts).length > 0;
   useEffect(() => {
-    pendingDrafts = drafts;
     if (!dirty) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [drafts, dirty]);
+  }, [dirty]);
 
   const groupRows = useMemo(() => groups.data?.groups ?? [], [groups.data]);
   const groupNames = useMemo(() => groupRows.map((group) => group.name), [groupRows]);
@@ -87,54 +80,57 @@ export default function FiltersPage() {
     setParams(next, { replace: true });
   };
 
-  const change = (patch: Partial<SourceFilterCategory>) => {
-    const next: SourceFilters = {
-      live: category(filters, "live"),
-      vod: category(filters, "vod"),
-      series: category(filters, "series"),
-      [type]: { ...current, ...patch },
-    };
-    setDrafts((all) => {
-      // Back to the saved rules: nothing left to save for this source.
-      const same = TYPES.every(
-        ({ value }) => JSON.stringify(category(saved.data, value)) === JSON.stringify(next[value]),
-      );
-      // While saving, the saved rules are about to change.
-      return same && !saving ? without(all, sourceId) : { ...all, [sourceId]: next };
+  const store = () => {
+    setChanged(true);
+    saveRules((id, rules) => save.mutateAsync({ sourceId: id, filters: rules })).catch((error: unknown) =>
+      toast.error(errorText(error, "The rules could not be saved.")),
+    );
+  };
+  /** Save new rules for the source and type on screen, from the latest ones. */
+  const change = (update: (rules: SourceFilterCategory) => Partial<SourceFilterCategory>) => {
+    const latest = draftOf(sourceId) ?? queryClient.getQueryData<SourceFilters>(["source-filters", sourceId]) ?? filters;
+    const rules = category(latest, type);
+    changeRules(sourceId, {
+      live: category(latest, "live"),
+      vod: category(latest, "vod"),
+      series: category(latest, "series"),
+      [type]: { ...rules, ...update(rules) },
+    });
+    store();
+  };
+  const removeRule = (target: RuleTarget, rule: GroupFilterRule) => {
+    change((rules) => ({ [target]: rules[target].filter((item) => item !== rule) }));
+    toast("Rule removed", {
+      action: { label: "Undo", onClick: () => change((rules) => ({ [target]: [...rules[target], rule] })) },
+    });
+  };
+  const startFromNothing = () => {
+    change((rules) => ({ groups: hideEverything(rules.groups) }));
+    toast("Every group is hidden", {
+      action: {
+        label: "Undo",
+        onClick: () => change((rules) => ({ groups: rules.groups.filter((rule) => !isHideAll(rule)) })),
+      },
     });
   };
 
-  const saveAll = async () => {
-    setSaving(true);
-    try {
-      for (const [id, draft] of Object.entries(drafts)) {
-        await save.mutateAsync({ sourceId: id, filters: draft });
-        // A rule changed meanwhile is still to be saved.
-        pendingDrafts = without(pendingDrafts, id, draft);
-        setDrafts((all) => without(all, id, draft));
-      }
-      say("Saved. Your players get the new list on their next update.");
-    } catch (error) {
-      toast.error(errorText(error, "The rules could not be saved."));
-    } finally {
-      setSaving(false);
-    }
-  };
+  let note = "Rules save as soon as you change them";
+  if (failed) note = "Not saved";
+  else if (dirty || saving) note = "Saving";
+  else if (changed) note = "Saved. Your players get the new list on their next update.";
 
   return (
     <>
       <PageHeader title="Filters" sub="Choose what each source sends to your players.">
-        <span role="status" className="text-muted-foreground">
-          {dirty ? "Unsaved changes" : note || "All changes saved"}
+        <span role="status" className={failed ? "text-destructive" : "text-muted-foreground"}>
+          {note}
         </span>
-        {dirty && (
+        {failed && (
           <>
-            <Button variant="outline" onClick={() => setDrafts({})} disabled={saving}>
+            <Button variant="outline" onClick={dropDrafts}>
               Discard
             </Button>
-            <Button onClick={() => void saveAll()} disabled={saving}>
-              {saving ? "Saving" : "Save changes"}
-            </Button>
+            <Button onClick={store}>Try again</Button>
           </>
         )}
       </PageHeader>
@@ -170,17 +166,17 @@ export default function FiltersPage() {
             <RuleList
               filters={current}
               groupNames={groupNames}
-              onRemove={(target, rule) => change({ [target]: current[target].filter((item) => item !== rule) })}
+              onRemove={removeRule}
             />
             <AddRuleForm
               groupNames={groupNames}
-              onAdd={(target, rule) => change({ [target]: [...current[target], rule] })}
+              onAdd={(target, rule) => change((rules) => ({ [target]: [...rules[target], rule] }))}
             />
-            {!current.groups.some(isHideAll) && (
+            {!current.groups.some((rule) => isHideAll(rule) || rule.type === "include") && (
               <Button
                 variant="outline"
                 className="self-start"
-                onClick={() => change({ groups: hideEverything() })}
+                onClick={startFromNothing}
               >
                 Hide everything, then pick groups
               </Button>
@@ -202,7 +198,9 @@ export default function FiltersPage() {
               groups={groupRows}
               rules={current.groups}
               hasTitleRules={current.channels.length > 0}
-              onChange={(next) => change({ groups: next })}
+              totals={totals.data}
+              updating={dirty || totals.isFetching}
+              onToggle={(name, keep) => change((rules) => ({ groups: toggleGroup(name, keep, rules.groups) }))}
             />
           )}
         </div>

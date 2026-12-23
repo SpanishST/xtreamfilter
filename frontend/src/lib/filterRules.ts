@@ -37,12 +37,18 @@ export function matchesRule(value: string, rule: GroupFilterRule): boolean {
   }
 }
 
-/** Keep rules choose what stays (none = everything), then hide rules remove from it. */
+/**
+ * Keep rules choose what stays (none = everything), then hide rules remove from
+ * it. "Hide every group" is only where a selection starts from: once a keep
+ * rule exists, that rule chooses what comes back.
+ */
 export function isKept(value: string, rules?: GroupFilterRule[]): boolean {
   if (!rules || rules.length === 0) return true;
   const keep = rules.filter((rule) => rule.type === "include");
   if (keep.length > 0 && !keep.some((rule) => matchesRule(value, rule))) return false;
-  return !rules.some((rule) => rule.type === "exclude" && matchesRule(value, rule));
+  return !rules.some(
+    (rule) => rule.type === "exclude" && !(keep.length > 0 && isHideAll(rule)) && matchesRule(value, rule),
+  );
 }
 
 const isExact = (rule: GroupFilterRule, type: string, name: string) =>
@@ -55,8 +61,8 @@ export function isHideAll(rule: GroupFilterRule): boolean {
 }
 
 /** Start from nothing: every group is hidden until it is switched on. */
-export function hideEverything(): GroupFilterRule[] {
-  return [{ ...HIDE_ALL }];
+export function hideEverything(rules: GroupFilterRule[]): GroupFilterRule[] {
+  return [{ ...HIDE_ALL }, ...rules.filter((rule) => !isHideAll(rule))];
 }
 
 /** The hide rule that a per-group switch cannot override, if any. */
@@ -81,17 +87,13 @@ export function toggleGroup(name: string, keep: boolean, rules: GroupFilterRule[
     case_sensitive: false,
   });
   if (keep) {
-    // "Hide everything" turns into a list of the groups that were picked.
-    const next = rules.filter((rule) => !isHideAll(rule) && !isExact(rule, "exclude", name));
-    const mustPick = rules.some(isHideAll) || !isKept(name, next);
-    return mustPick && !next.some((rule) => isExact(rule, "include", name))
-      ? [...next, exact("include")]
-      : next;
+    const next = rules.filter((rule) => !isExact(rule, "exclude", name));
+    return isKept(name, next) ? next : [...next, exact("include")];
   }
   const keeps = rules.filter((rule) => rule.type === "include");
   if (keeps.length > 0 && keeps.every((rule) => isExact(rule, "include", name))) {
     // Removing the last picked group must not mean "keep everything".
-    return [...rules.filter((rule) => rule.type !== "include"), { ...HIDE_ALL }];
+    return hideEverything(rules.filter((rule) => rule.type !== "include"));
   }
   const next = rules.filter((rule) => !isExact(rule, "include", name));
   return isKept(name, next) ? [...next, exact("exclude")] : next;

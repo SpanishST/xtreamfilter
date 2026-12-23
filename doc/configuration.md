@@ -93,6 +93,10 @@ Filter targets: `groups` and `channels`.
 | `regex` | Regular expression |
 | `all` | Match everything |
 
+Rules apply in this order: include rules choose what stays (without any, everything stays), then exclude rules remove from it. An exclude rule with `all` is only a starting point: it hides everything until an include rule exists, and that rule then decides what comes back.
+
+The web UI saves each rule as soon as it changes. Players see the result on their next update, and automatic categories that apply the source filters follow at once.
+
 Typical uses include excluding all content and then whitelisting selected items, keeping only specific streaming-service groups, excluding adult content globally, or applying separate rules to live, VOD, and series.
 
 ## Cache

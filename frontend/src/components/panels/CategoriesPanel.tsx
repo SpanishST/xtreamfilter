@@ -330,7 +330,7 @@ function CategoryEditor({
               </NativeSelect>
             </label>
             <SwitchRow
-              title="Follow each source’s filters"
+              title="Apply source filters"
               sub="Leaves out groups you have hidden"
               checked={follow}
               onChange={setFollow}

@@ -13,6 +13,7 @@ from app.dependencies import (
     get_config_service,
     get_http_client,
 )
+from app.redact import hide_secrets
 from app.responses import json_list_response
 from app.services.cache_service import CacheService
 from app.services.category_service import CategoryService
@@ -115,7 +116,7 @@ async def _answer(
         return JSONResponse({"error": "Upstream server timeout"}, status_code=504)
     except Exception as e:
         logger.error(f"Merged API error: {e}")
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": hide_secrets(str(e))}, status_code=500)
 
 
 # ------------------------------------------------------------------

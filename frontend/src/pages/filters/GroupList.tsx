@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import type { ContentTypeInfo } from "@/lib/contentTypes";
-import { blockingRule, isKept, toggleGroup } from "@/lib/filterRules";
+import { blockingRule, isKept, matchesRule } from "@/lib/filterRules";
 import { formatCount } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -20,10 +20,14 @@ interface GroupListProps {
   groups: BrowseGroupFacet[];
   rules: GroupFilterRule[];
   hasTitleRules: boolean;
-  onChange: (rules: GroupFilterRule[]) => void;
+  /** What the server really keeps, title rules included; missing until it answers. */
+  totals?: { total: number; kept: number };
+  /** The totals are about to change. */
+  updating: boolean;
+  onToggle: (name: string, keep: boolean) => void;
 }
 
-export function GroupList({ type, groups, rules, hasTitleRules, onChange }: GroupListProps) {
+export function GroupList({ type, groups, rules, hasTitleRules, totals, updating, onToggle }: GroupListProps) {
   const [query, setQuery] = useState("");
   const [showAll, setShowAll] = useState(false);
 
@@ -31,18 +35,24 @@ export function GroupList({ type, groups, rules, hasTitleRules, onChange }: Grou
     () => groups.map((group) => ({ ...group, kept: isKept(group.name, rules) })),
     [groups, rules],
   );
-  const total = rows.reduce((sum, row) => sum + row.count, 0);
+  const total = totals?.total ?? rows.reduce((sum, row) => sum + row.count, 0);
   const kept = rows.filter((row) => row.kept);
-  const keptCount = kept.reduce((sum, row) => sum + row.count, 0);
-  const wanted = query.trim().toLowerCase();
-  const found = wanted ? rows.filter((row) => row.name.toLowerCase().includes(wanted)) : rows;
+  const keptCount = totals?.kept ?? kept.reduce((sum, row) => sum + row.count, 0);
+  const wanted = query.trim();
+  const found = wanted ? rows.filter((row) => matchesRule(row.name, { match: "contains", value: wanted })) : rows;
   const visible = showAll ? found : found.slice(0, FIRST_ROWS);
 
   return (
     <section aria-label="Groups" className="flex flex-col gap-4.5">
       <div>
         <p aria-live="polite" className="flex flex-wrap items-baseline gap-x-3">
-          <strong className="text-[27px] leading-tight font-semibold tracking-[-0.02em] tabular-nums md:text-[34px]">
+          <strong
+            aria-busy={updating}
+            className={cn(
+              "text-[27px] leading-tight font-semibold tracking-[-0.02em] tabular-nums transition-opacity md:text-[34px]",
+              updating && "opacity-50",
+            )}
+          >
             {formatCount(keptCount)} {keptCount === 1 ? type.one : type.many} kept
           </strong>
           <span className="text-muted-foreground tabular-nums md:text-base">
@@ -55,9 +65,14 @@ export function GroupList({ type, groups, rules, hasTitleRules, onChange }: Grou
             style={{ width: `${total > 0 ? (keptCount / total) * 100 : 0}%` }}
           />
         </div>
+        {keptCount === 0 && total > 0 && !updating && (
+          <p role="alert" className="mt-2 text-destructive">
+            Your rules hide everything: players get no {type.many} from this source.
+          </p>
+        )}
         {hasTitleRules && (
           <p className="mt-2 text-sm text-muted-foreground">
-            Rules on titles are not counted here: they can hide some more.
+            Your rules on titles are counted here, but not in the number of each group.
           </p>
         )}
       </div>
@@ -101,7 +116,7 @@ export function GroupList({ type, groups, rules, hasTitleRules, onChange }: Grou
                     aria-label={`Keep ${row.name}`}
                     checked={row.kept}
                     disabled={blocker !== null}
-                    onCheckedChange={(keep) => onChange(toggleGroup(row.name, keep, rules))}
+                    onCheckedChange={(keep) => onToggle(row.name, keep)}
                   />
                 </label>
               </li>

@@ -758,6 +758,7 @@ async def add_monitored_movie(
         "enabled": True,
         "status": "watching",
         "monitor_sources": validated_sources,
+        "use_source_filters": bool(data.get("use_source_filters", False)),
         "custom_category_ids": movie_custom_category_ids,
         "created_at": now_iso(),
         "last_checked": None,
@@ -808,6 +809,8 @@ async def update_monitored_movie(
                         "category_filter": cf,
                     })
             entry["monitor_sources"] = validated
+        if "use_source_filters" in data:
+            entry["use_source_filters"] = bool(data["use_source_filters"])
         if "custom_category_ids" in data:
             raw = data["custom_category_ids"]
             entry["custom_category_ids"] = [str(c) for c in raw if c] if isinstance(raw, list) else []

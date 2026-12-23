@@ -359,6 +359,8 @@ export interface MonitoredMovie {
   /** What became of it in the cart: a cart status, "removed", or null when it was never queued. */
   download_status?: string | null;
   monitor_sources?: MonitoredMovieSource[];
+  /** Leave out what the rules of each source hide, as they are at each check. */
+  use_source_filters?: boolean;
   custom_category_ids?: string[];
   created_at?: string;
   last_checked?: string | null;
@@ -378,6 +380,7 @@ export interface MovieMonitorPayload {
   enabled?: boolean;
   status?: "watching" | "found" | "downloaded";
   monitor_sources?: MonitoredMovieSource[];
+  use_source_filters?: boolean;
   custom_category_ids?: string[];
 }
 

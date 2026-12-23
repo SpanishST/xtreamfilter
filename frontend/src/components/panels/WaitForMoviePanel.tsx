@@ -91,7 +91,7 @@ export function WaitForMoviePanel({
     ),
   );
   const [choosing, setChoosing] = useState<string | null>(null);
-  const [follow, setFollow] = useState(!movie);
+  const [follow, setFollow] = useState(movie ? (movie.use_source_filters ?? false) : true);
   const [fileName, setFileName] = useState(movie?.canonical_name ?? "");
   const [categories, setCategories] = useState<string[]>(movie?.custom_category_ids ?? []);
 
@@ -114,27 +114,23 @@ export function WaitForMoviePanel({
     return (catalogue.data?.by_source[id] ?? []).filter((group) => !follow || isKept(group.category_name, rules));
   };
 
-  /** Sources to search, or null when every source is, or an error text. */
+  /** Sources to search, none for every one, or an error text. The server applies the filters at each check. */
   const scopeToSave = () => {
     const ticked = all.filter((source) => sources.has(source.id));
     const kept = absent.filter((source) => sources.has(source.source_id));
     const searched = ticked.length > 0 || kept.length > 0 ? ticked : all;
-    const list = searched.flatMap((source) => {
-      const visible = keptGroups(source.id).map((group) => String(group.category_id));
-      const chosen = groups[source.id] ?? [];
-      if (!follow) return [{ source_id: source.id, source_name: source.name, category_filter: chosen }];
-      const total = catalogue.data?.by_source[source.id]?.length ?? 0;
-      // No filter at all reads better, and lets groups added later through.
-      if (chosen.length === 0 && visible.length === total) {
-        return [{ source_id: source.id, source_name: source.name, category_filter: [] }];
-      }
-      const ids = chosen.length > 0 ? visible.filter((id) => chosen.includes(id)) : visible;
-      return ids.length > 0 ? [{ source_id: source.id, source_name: source.name, category_filter: ids }] : [];
-    });
-    if (searched.length > 0 && list.length === 0) return "Your filters hide every movie group on these sources.";
-    if (kept.length > 0) return [...list, ...kept];
-    const unrestricted = list.length === all.length && list.every((source) => source.category_filter.length === 0);
-    return ticked.length === 0 && unrestricted ? [] : list;
+    const hidden = (id: string) => (catalogue.data?.by_source[id]?.length ?? 0) > 0 && keptGroups(id).length === 0;
+    if (searched.length > 0 && searched.every((source) => hidden(source.id))) {
+      return "Your filters hide every movie group on these sources.";
+    }
+    return [
+      ...ticked.map((source) => ({
+        source_id: source.id,
+        source_name: source.name,
+        category_filter: groups[source.id] ?? [],
+      })),
+      ...kept,
+    ];
   };
 
   const save = () => {
@@ -147,6 +143,7 @@ export function WaitForMoviePanel({
       action,
       canonical_name: fileName.trim() || null,
       monitor_sources: scope,
+      use_source_filters: follow,
       custom_category_ids: categories,
     };
     const handlers = {
@@ -270,7 +267,13 @@ export function WaitForMoviePanel({
                     <CheckRow
                       bordered={false}
                       title={source.name}
-                      sub={chosen.length > 0 ? plural(chosen.length, "movie group") : "All movie groups"}
+                      sub={
+                        chosen.length > 0
+                          ? plural(chosen.length, "movie group")
+                          : follow
+                            ? "Every movie group you have not hidden"
+                            : "All movie groups"
+                      }
                       checked={ticked}
                       onChange={(on) => {
                         const next = new Set(sources);
@@ -325,8 +328,8 @@ export function WaitForMoviePanel({
 
       <SwitchRow
         className="border-y"
-        title="Follow each source’s filters"
-        sub="Skips groups you have hidden"
+        title="Apply source filters"
+        sub="Skips what your rules hide, even if you change them later"
         checked={follow}
         onChange={setFollow}
       />

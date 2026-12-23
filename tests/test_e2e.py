@@ -279,8 +279,12 @@ def test_browse_groups_copies_and_follows_filters(page: Page):
     _open_browse(page, "Movies")
     # 10 titles and 117 fillers: copies count once and the ADULTS group is hidden.
     expect(page.get_by_text("127 movies")).to_be_visible()
-    page.get_by_role("switch", name="Follow my filters").click()
+    menu = page.get_by_label("Group").first
+    adults = menu.locator("option", has_text="ADULTS")
+    expect(adults).to_have_count(0)
+    page.get_by_role("switch", name="Apply source filters").click()
     expect(page.get_by_text("140 movies")).to_be_visible()
+    expect(adults).to_have_count(1)
 
 
 @requires_spa
@@ -486,22 +490,38 @@ def test_check_now_does_not_wait_for_a_movie_already_found(page: Page):
 # ---------------------------------------------------------------------------
 
 
+def _set_rules(page: Page, source: str, kind: str = "vod", groups=(), channels=()) -> None:
+    rules = {name: {"groups": [], "channels": []} for name in ("live", "vod", "series")}
+    rules[kind] = {"groups": list(groups), "channels": list(channels)}
+    assert page.request.post(f"/api/sources/{source}/filters", data=rules).ok
+
+
+def _rule(kind: str, match: str, value: str) -> dict:
+    return {"type": kind, "match": match, "value": value, "case_sensitive": False}
+
+
+ADULTS = _rule("exclude", "contains", "ADULTS")
+
+
 @requires_spa
-def test_filter_rules_are_previewed_then_saved(page: Page):
+def test_filter_rules_are_saved_at_once(page: Page):
     page.goto("/filters?source=trex&type=vod")
     expect(page.get_by_text("124 movies kept")).to_be_visible()
     page.get_by_label("Text", exact=True).fill("DOLBY")
     page.get_by_role("button", name="Add rule").click()
     expect(page.get_by_text("122 movies kept")).to_be_visible()
-    # Nothing is stored before saving.
+    status = page.get_by_role("status").filter(has_text="Saved")
+    expect(status).to_be_visible()
     rules = lambda: _get(page, "/api/sources/trex/filters")["filters"]["vod"]["groups"]  # noqa: E731
-    assert [rule["value"] for rule in rules()] == ["ADULTS"]
-    page.get_by_role("button", name="Save changes").click()
-    expect(page.get_by_text("Unsaved changes")).to_have_count(0)
     assert [rule["value"] for rule in rules()] == ["ADULTS", "DOLBY"]
     page.get_by_role("button", name=re.compile("^Remove rule.*DOLBY")).click()
-    page.get_by_role("button", name="Save changes").click()
-    expect(page.get_by_text("Unsaved changes")).to_have_count(0)
+    expect(page.get_by_text("124 movies kept")).to_be_visible()
+    page.get_by_role("button", name="Undo").click()
+    expect(page.get_by_text("122 movies kept")).to_be_visible()
+    page.get_by_role("button", name=re.compile("^Remove rule.*DOLBY")).click()
+    expect(page.get_by_text("124 movies kept")).to_be_visible()
+    expect(status).to_be_visible()
+    assert [rule["value"] for rule in rules()] == ["ADULTS"]
 
 
 @requires_spa
@@ -513,21 +533,94 @@ def test_a_rule_changed_while_saving_is_not_lost(page: Page):
     # Only the first save is held back.
     page.route("**/api/sources/smarters/filters", lambda route: route.continue_() if held else held.append(route))
     switches.nth(0).click()
-    page.get_by_role("button", name="Save changes").click()
-    expect(page.get_by_role("button", name="Saving")).to_be_visible()
+    expect(page.get_by_text("Saving", exact=True)).to_be_visible()
     switches.nth(1).click()
-    chosen = switches.nth(1).get_attribute("aria-checked")
+    chosen = [switches.nth(n).get_attribute("aria-checked") for n in (0, 1)]
     held[0].continue_()
-    save = page.get_by_role("button", name="Save changes")
-    expect(save).to_be_enabled()
-    expect(page.get_by_text("Unsaved changes")).to_be_visible()
-    expect(switches.nth(1)).to_have_attribute("aria-checked", chosen)
-    save.click()
-    expect(page.get_by_text("Unsaved changes")).to_have_count(0)
+    expect(page.get_by_role("status").filter(has_text="Saved")).to_be_visible()
     page.reload()
-    expect(switches.nth(1)).to_have_attribute("aria-checked", chosen)
-    empty = {kind: {"groups": [], "channels": []} for kind in ("live", "vod", "series")}
-    page.request.post("/api/sources/smarters/filters", data=empty)
+    for n in (0, 1):
+        expect(switches.nth(n)).to_have_attribute("aria-checked", chosen[n])
+    _set_rules(page, "smarters")
+
+
+@requires_spa
+def test_a_rule_that_cannot_be_saved_is_sent_again(page: Page):
+    page.goto("/filters?source=smarters&type=vod")
+    switch = page.get_by_role("region", name="Groups").get_by_role("switch").first
+    switch.wait_for()
+    page.route("**/api/sources/smarters/filters", lambda route: route.fulfill(status=500, json={"error": "Disk full"}))
+    switch.click()
+    expect(page.get_by_text("Not saved")).to_be_visible()
+    page.unroute("**/api/sources/smarters/filters")
+    page.get_by_role("button", name="Try again").click()
+    expect(page.get_by_role("status").filter(has_text="Saved")).to_be_visible()
+    assert _get(page, "/api/sources/smarters/filters")["filters"]["vod"]["groups"]
+    _set_rules(page, "smarters")
+
+
+@requires_spa
+def test_hiding_everything_then_keeping_groups(page: Page):
+    """The number on the page is the one that players get, whatever the rules."""
+    kept = page.get_by_role("region", name="Groups").locator("strong")
+    total = lambda: _get(page, "/api/browse?type=vod&source=smarters&use_source_filters=true")["total"]  # noqa: E731
+    try:
+        page.goto("/filters?source=smarters&type=vod")
+        groups = page.get_by_role("region", name="Groups").get_by_role("switch")
+        groups.first.wait_for()
+        page.get_by_role("button", name="Hide everything, then pick groups").click()
+        expect(page.get_by_text("Your rules hide everything")).to_be_visible()
+        assert total() == 0
+        groups.first.click()
+        expect(page.get_by_text("Your rules hide everything")).to_have_count(0)
+        expect(kept).not_to_have_text(re.compile("^0 "))
+        expect(kept).to_have_attribute("aria-busy", "false")
+        assert kept.inner_text().split()[0] == str(total())
+        rules = _get(page, "/api/sources/smarters/filters")["filters"]["vod"]["groups"]
+        assert [(rule["type"], rule["match"]) for rule in rules] == [("exclude", "all"), ("include", "exact")]
+
+        # A rule on titles counts too.
+        _set_rules(page, "smarters", channels=[_rule("exclude", "contains", "a")])
+        page.reload()
+        expect(kept).to_have_attribute("aria-busy", "false")
+        assert kept.inner_text().split()[0] == str(total())
+    finally:
+        _set_rules(page, "smarters")
+
+
+@requires_spa
+def test_browse_without_any_rule_links_to_filters(page: Page):
+    _set_rules(page, "trex")
+    try:
+        _open_browse(page, "Movies")
+        switch = page.get_by_role("switch", name="Apply source filters")
+        expect(switch).to_be_disabled()
+        expect(switch).not_to_be_checked()
+        page.get_by_role("link", name="Add one").click()
+        expect(page.get_by_role("heading", name="Filters", level=1)).to_be_visible()
+    finally:
+        _set_rules(page, "trex", groups=[ADULTS])
+
+
+@requires_spa
+def test_an_awaited_movie_keeps_following_the_filters(page: Page):
+    page.goto("/monitor")
+    body = {"movie_name": "The Long Tide", "action": "notify", "use_source_filters": True}
+    movie = page.request.post("/api/monitor/movies", data=body).json()["entry"]
+    try:
+        page.reload()
+        page.get_by_role("button", name="Movies", exact=True).click()
+        page.get_by_role("button", name="Edit The Long Tide").click()
+        panel = page.get_by_role("dialog")
+        follow = panel.get_by_role("switch", name="Apply source filters")
+        expect(follow).to_be_checked()
+        panel.get_by_role("button", name="Save changes").click()
+        expect(panel).to_be_hidden()
+        saved = _get(page, "/api/monitor/movies")["movies"][0]
+        assert saved["use_source_filters"] is True
+        assert saved["monitor_sources"] == []
+    finally:
+        page.request.delete(f"/api/monitor/movies/{movie['id']}")
 
 
 @requires_spa

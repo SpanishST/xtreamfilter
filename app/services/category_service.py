@@ -18,13 +18,14 @@ import asyncio
 import json
 import logging
 import os
+import threading
 import time
 from typing import TYPE_CHECKING
 
 from app.clock import now_iso
 from app.database import DB_NAME, db_connect
 from app.models.xtream import CUSTOM_CAT_ID_BASE, ICON_EMOJI_MAP
-from app.services.filter_service import UNKNOWN_GROUP, register_filter_functions, rule_to_sql, should_include
+from app.services.filter_service import has_rules, register_filter_functions, rule_to_sql, source_rules_predicate
 from app.title_keys import TITLE_KEY
 
 if TYPE_CHECKING:
@@ -72,6 +73,7 @@ class CategoryService:
         self.cache_service = cache_service
         self.notification_service = notification_service
         self.db_path = os.path.join(config_service.data_dir, DB_NAME)
+        self._refresh_lock = threading.Lock()
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -280,10 +282,11 @@ class CategoryService:
         finally:
             conn.close()
 
-    def load_categories_summary(self) -> list[dict]:
+    def load_categories_summary(self, use_source_filters: bool = False) -> list[dict]:
         """Return a lightweight list of categories with item counts only.
 
-        ``item_count`` counts versions, ``title_count`` movies, series and channels.
+        ``item_count`` counts versions, ``title_count`` movies, series and channels:
+        with *use_source_filters*, those that the rules of the sources keep.
         Uses ``COUNT(*)`` aggregation instead of loading all items — much
         cheaper than ``load_categories()`` for rendering nav pills.
         """
@@ -328,13 +331,20 @@ class CategoryService:
 
             # Titles as Browse shows them: all the versions of a movie count once.
             title_counts: dict[str, int] = {}
+            sources = self.config_service.config.get("sources", []) if use_source_filters else []
+            rules_sql, rules_params = "1", []
+            if has_rules(sources, ["live", "vod", "series"]):
+                register_filter_functions(conn)
+                rules_sql, rules_params = source_rules_predicate(
+                    {s.get("id"): s for s in sources}, ["live", "vod", "series"]
+                )
             for mode, table in (("manual", "category_manual_items"), ("automatic", "category_cached_items")):
                 for r in conn.execute(
                     f"SELECT ci.category_id, COUNT(DISTINCT s.content_type || {TITLE_KEY}) AS cnt "
                     f"FROM custom_categories c JOIN {table} ci ON ci.category_id = c.id "
                     "JOIN streams s ON s.source_id = ci.source_id AND s.content_type = ci.content_type "
-                    "AND s.stream_id = ci.stream_id WHERE (c.mode = 'manual') = ? GROUP BY ci.category_id",
-                    (mode == "manual",),
+                    f"AND s.stream_id = ci.stream_id WHERE (c.mode = 'manual') = ? AND {rules_sql} GROUP BY ci.category_id",
+                    (mode == "manual", *rules_params),
                 ):
                     title_counts[r["category_id"]] = r["cnt"]
 
@@ -643,45 +653,18 @@ class CategoryService:
         # Searching the catalogue is the slow part: it is done before writing,
         # so that the database is only locked for the differences.
         if use_source_filters:
-            # Hybrid: SQL for pattern match → Python for per-source group+channel filters
-            candidates = conn.execute(
-                f"SELECT stream_id, source_id, content_type, category_id AS cat_id, name "
-                f"FROM streams WHERE {where_sql}",
-                params,
-            ).fetchall()
-
-            cat_name_cache: dict[tuple, dict] = {}
-            new_keys: set[tuple] = set()
-            for row in candidates:
-                src_id = row["source_id"]
-                ct = row["content_type"]
-                if src_id not in sources_config:
-                    continue
-                key = (src_id, ct)
-                if key not in cat_name_cache:
-                    sc_rows = conn.execute(
-                        "SELECT category_id, category_name FROM source_categories "
-                        "WHERE source_id=? AND content_type=?",
-                        (src_id, ct),
-                    ).fetchall()
-                    cat_name_cache[key] = {r["category_id"]: r["category_name"] for r in sc_rows}
-                source_cfg = sources_config[src_id]
-                source_filters = source_cfg.get("filters", {}).get(ct, {})
-                group_filters = source_filters.get("groups", [])
-                channel_filters = source_filters.get("channels", [])
-                group_name = cat_name_cache[key].get(str(row["cat_id"]), UNKNOWN_GROUP)
-                if group_filters and not should_include(group_name, group_filters):
-                    continue
-                if channel_filters and not should_include(row["name"] or "", channel_filters):
-                    continue
-                new_keys.add((row["stream_id"], src_id, ct))
-        else:
-            new_keys = {
-                tuple(row)
-                for row in conn.execute(
-                    f"SELECT stream_id, source_id, content_type FROM streams WHERE {where_sql}", params
-                )
-            }
+            if self.cache_service is not None:
+                # The rules look at the group names kept beside each title.
+                self.cache_service._ensure_denormalized(conn)
+            rules_sql, rules_params = source_rules_predicate(sources_config, content_types) or ("0", [])
+            where_sql += f" AND {rules_sql}"
+            params = [*params, *rules_params]
+        new_keys = {
+            tuple(row)
+            for row in conn.execute(
+                f"SELECT stream_id, source_id, content_type FROM streams s WHERE {where_sql}", params
+            )
+        }
         matched_count = len(new_keys)
         added_keys = new_keys - old_keys
 
@@ -740,8 +723,13 @@ class CategoryService:
 
         return notifications, matched_count
 
-    def _refresh_pattern_categories_internal(self) -> list[tuple[str, list]]:
+    def _refresh_pattern_categories_internal(self, following_rules_only: bool = False) -> list[tuple[str, list]]:
         """Refresh all automatic categories using indexed SQL queries."""
+        # One at a time: the last one to start has seen the latest rules, so it must end last.
+        with self._refresh_lock:
+            return self._refresh_pattern_categories_locked(following_rules_only)
+
+    def _refresh_pattern_categories_locked(self, following_rules_only: bool) -> list[tuple[str, list]]:
         conn = db_connect(self.db_path)
         notifications_to_send: list[tuple[str, list]] = []
         config = self.config_service.config
@@ -752,7 +740,8 @@ class CategoryService:
             auto_cats = conn.execute(
                 "SELECT id, name, content_types, pattern_logic, use_source_filters, "
                 "notify_telegram, recently_added_days "
-                "FROM custom_categories WHERE mode='automatic'"
+                "FROM custom_categories WHERE mode='automatic' AND use_source_filters >= ?",
+                (int(following_rules_only),),
             ).fetchall()
 
             for cat_row in auto_cats:
@@ -768,6 +757,8 @@ class CategoryService:
             logger.error(f"Error in pattern category refresh: {e}", exc_info=True)
         finally:
             conn.close()
+        if self.cache_service is not None:
+            self.cache_service.invalidate_group_counts_cache()
 
         return notifications_to_send
 
@@ -801,6 +792,13 @@ class CategoryService:
         notifications = await asyncio.to_thread(self._refresh_pattern_categories_internal)
         for category_name, new_items in notifications:
             await self.notification_service.send_category_notification(category_name, new_items)
+
+    async def apply_source_filters(self) -> None:
+        """Bring the categories that follow the sources' rules in line with them.
+
+        Nobody is told: what a rule brings back is not new in the catalogue.
+        """
+        await asyncio.to_thread(self._refresh_pattern_categories_internal, True)
 
     def refresh_pattern_categories(self) -> None:
         self._refresh_pattern_categories_internal()

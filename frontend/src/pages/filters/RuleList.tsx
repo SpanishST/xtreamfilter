@@ -2,7 +2,7 @@ import { X } from "lucide-react";
 
 import type { GroupFilterRule, SourceFilterCategory } from "@/api/types";
 import { Button } from "@/components/ui/button";
-import { matchesRule } from "@/lib/filterRules";
+import { isHideAll, matchesRule } from "@/lib/filterRules";
 import { plural } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -14,15 +14,18 @@ interface RuleListProps {
   onRemove: (target: RuleTarget, rule: GroupFilterRule) => void;
 }
 
-/** Rules in the order the server applies them: keep first, then hide. */
+/** Rules in the order the server applies them: hide everything, then keep, then hide. */
 export function RuleList({ filters, groupNames, onRemove }: RuleListProps) {
   const entries = (["groups", "channels"] as const).flatMap((target) =>
     (filters[target] ?? []).map((rule) => ({ rule, target })),
   );
+  const start = entries.filter(({ rule }) => isHideAll(rule));
   const ordered = [
+    ...start,
     ...entries.filter(({ rule }) => rule.type === "include"),
-    ...entries.filter(({ rule }) => rule.type !== "include"),
+    ...entries.filter((entry) => entry.rule.type !== "include" && !start.includes(entry)),
   ];
+  const picks = (target: RuleTarget) => (filters[target] ?? []).some((rule) => rule.type === "include");
 
   if (ordered.length === 0) {
     return <p className="border-y py-4 text-muted-foreground">No rules. Everything is sent to your players.</p>;
@@ -33,6 +36,11 @@ export function RuleList({ filters, groupNames, onRemove }: RuleListProps) {
         const [phrase, value] = describeRule(rule, target);
         const keep = rule.type === "include";
         const matches = groupNames.filter((name) => matchesRule(name, rule)).length;
+        let scope = target === "channels" ? "Checked title by title" : `Matches ${plural(matches, "group")}`;
+        if (isHideAll(rule)) {
+          const names = target === "channels" ? "titles" : "groups";
+          scope = picks(target) ? `Except the ${names} your “Keep” rules choose` : `Until you keep some ${names}`;
+        }
         return (
           <li
             key={`${target}-${rule.type}-${rule.match}-${rule.value}-${index}`}
@@ -46,7 +54,7 @@ export function RuleList({ filters, groupNames, onRemove }: RuleListProps) {
                 {phrase} {value && <strong className="font-semibold">{value}</strong>}
               </span>
               <span className="block text-sm text-muted-foreground">
-                {target === "channels" ? "Checked title by title" : `Matches ${plural(matches, "group")}`}
+                {scope}
                 {rule.case_sensitive && ", with exact capitals"}
               </span>
             </span>

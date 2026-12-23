@@ -15,6 +15,7 @@ from app.dependencies import (
     get_http_client,
     get_m3u_service,
 )
+from app.redact import hide_secrets
 from app.responses import json_list_response
 from app.services.cache_service import CacheService
 from app.services.config_service import RESERVED_ROUTES, ConfigService
@@ -201,7 +202,7 @@ async def player_api_source(
     except httpx.TimeoutException:
         return JSONResponse({"error": "Upstream server timeout"}, status_code=504)
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": hide_secrets(str(e))}, status_code=500)
 
 
 # ------------------------------------------------------------------
@@ -264,7 +265,7 @@ async def player_api_source_full(
     except httpx.TimeoutException:
         return JSONResponse({"error": "Upstream server timeout"}, status_code=504)
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": hide_secrets(str(e))}, status_code=500)
 
 
 # ------------------------------------------------------------------

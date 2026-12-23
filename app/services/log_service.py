@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from app.database import adb_connect
+from app.redact import hide_secrets
 
 if TYPE_CHECKING:
     from app.services.config_service import ConfigService
@@ -40,11 +41,12 @@ class LogService:
                 details_json = json.dumps(details, ensure_ascii=False, default=str)
             else:
                 details_json = str(details)
+            details_json = hide_secrets(details_json)
         db = await adb_connect(self.db_path)
         try:
             await db.execute(
                 "INSERT INTO activity_logs (timestamp, category, level, message, details) VALUES (?, ?, ?, ?, ?)",
-                (ts, category, level, message, details_json),
+                (ts, category, level, hide_secrets(message), details_json),
             )
             await db.commit()
         except Exception as exc:

@@ -8,8 +8,9 @@ import httpx
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from app.dependencies import get_cache_service, get_config_service
+from app.dependencies import get_cache_service, get_category_service, get_config_service
 from app.services.cache_service import CacheService
+from app.services.category_service import CategoryService
 from app.services.config_service import ConfigService, public_source, route_problem
 
 router = APIRouter(prefix="/api/sources", tags=["sources"])
@@ -260,7 +261,12 @@ async def get_source_info(source_id: str, request: Request, cfg: ConfigService =
 
 
 @router.put("/{source_id}")
-async def update_source(source_id: str, request: Request, cfg: ConfigService = Depends(get_config_service)):
+async def update_source(
+    source_id: str,
+    request: Request,
+    cfg: ConfigService = Depends(get_config_service),
+    cat_svc: CategoryService = Depends(get_category_service),
+):
     data = await request.json()
     config = cfg.config
     for i, source in enumerate(config.get("sources", [])):
@@ -283,6 +289,8 @@ async def update_source(source_id: str, request: Request, cfg: ConfigService = D
                 source["max_connections"] = max(1, int(data["max_connections"]))
             config["sources"][i] = source
             cfg.save()
+            if "filters" in data:
+                await cat_svc.apply_source_filters()
             return {"status": "ok", "source": public_source(source), "sources": _public_sources(cfg)}
     return JSONResponse({"error": "Source not found"}, status_code=404)
 
@@ -317,7 +325,12 @@ async def get_source_filters(source_id: str, cfg: ConfigService = Depends(get_co
 
 
 @router.post("/{source_id}/filters")
-async def save_source_filters(source_id: str, request: Request, cfg: ConfigService = Depends(get_config_service)):
+async def save_source_filters(
+    source_id: str,
+    request: Request,
+    cfg: ConfigService = Depends(get_config_service),
+    cat_svc: CategoryService = Depends(get_category_service),
+):
     data = await request.json()
     config = cfg.config
     for i, source in enumerate(config.get("sources", [])):
@@ -325,12 +338,18 @@ async def save_source_filters(source_id: str, request: Request, cfg: ConfigServi
             source["filters"] = data
             config["sources"][i] = source
             cfg.save()
+            await cat_svc.apply_source_filters()
             return {"status": "ok", "filters": source["filters"]}
     return JSONResponse({"error": "Source not found"}, status_code=404)
 
 
 @router.post("/{source_id}/filters/add")
-async def add_source_filter(source_id: str, request: Request, cfg: ConfigService = Depends(get_config_service)):
+async def add_source_filter(
+    source_id: str,
+    request: Request,
+    cfg: ConfigService = Depends(get_config_service),
+    cat_svc: CategoryService = Depends(get_category_service),
+):
     data = await request.json()
     config = cfg.config
     category = data.get("category", "live")
@@ -349,12 +368,18 @@ async def add_source_filter(source_id: str, request: Request, cfg: ConfigService
             source["filters"][category][target].append(rule)
             config["sources"][i] = source
             cfg.save()
+            await cat_svc.apply_source_filters()
             return {"status": "ok", "filters": source["filters"]}
     return JSONResponse({"error": "Source not found"}, status_code=404)
 
 
 @router.post("/{source_id}/filters/delete")
-async def delete_source_filter(source_id: str, request: Request, cfg: ConfigService = Depends(get_config_service)):
+async def delete_source_filter(
+    source_id: str,
+    request: Request,
+    cfg: ConfigService = Depends(get_config_service),
+    cat_svc: CategoryService = Depends(get_category_service),
+):
     data = await request.json()
     config = cfg.config
     category = data.get("category", "live")
@@ -368,5 +393,6 @@ async def delete_source_filter(source_id: str, request: Request, cfg: ConfigServ
                     filter_list.pop(index)
                     config["sources"][i] = source
                     cfg.save()
+            await cat_svc.apply_source_filters()
             return {"status": "ok", "filters": source.get("filters", {})}
     return JSONResponse({"error": "Source not found"}, status_code=404)

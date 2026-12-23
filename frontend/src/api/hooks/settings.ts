@@ -262,6 +262,8 @@ export function useSaveSourceFilters() {
       queryClient.setQueryData(["source-filters", sourceId], data.filters);
       void queryClient.invalidateQueries({ queryKey: ["sources"] });
       void queryClient.invalidateQueries({ queryKey: ["browse"] });
+      void queryClient.invalidateQueries({ queryKey: ["categories"] });
+      void queryClient.invalidateQueries({ queryKey: ["monitor", "vod-categories"] });
     },
   });
 }

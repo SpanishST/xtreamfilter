@@ -86,11 +86,32 @@ def matches_filter(value: str, filter_rule: dict) -> bool:
     return False
 
 
+def split_rules(filter_rules: list[dict] | None) -> tuple[list[dict], list[dict]]:
+    """The keep rules, and the hide rules that remove from what they keep.
+
+    "Hide everything" is where a selection starts from: as soon as a keep rule
+    exists it chooses what comes back, so hiding everything has no more to say.
+    """
+    includes = [r for r in filter_rules or () if r.get("type") == "include"]
+    excludes = [r for r in filter_rules or () if r.get("type") == "exclude"]
+    if includes:
+        excludes = [r for r in excludes if r.get("match") != "all"]
+    return includes, excludes
+
+
+def has_rules(sources: list[dict], content_types: list[str]) -> bool:
+    """Whether a source has at least one rule for these types."""
+    return any(
+        ((source.get("filters") or {}).get(content_type) or {}).get(target)
+        for source in sources
+        for content_type in content_types
+        for target in ("groups", "channels")
+    )
+
+
 def compile_filter_rules(filter_rules: list[dict] | None):
     """Compile the include/exclude partition for repeated value checks."""
-    rules = tuple(filter_rules or ())
-    include_rules = tuple(r for r in rules if r.get("type") == "include")
-    exclude_rules = tuple(r for r in rules if r.get("type") == "exclude")
+    include_rules, exclude_rules = split_rules(filter_rules)
     result_cache: dict[str, bool] = {}
 
     def predicate(value: str) -> bool:
@@ -117,10 +138,10 @@ def should_include(value: str, filter_rules: list[dict]) -> bool:
          them to be retained.  (No include rules ⇒ everything is retained.)
       2. From the retained set, any value matching an exclude rule is removed.
 
-    In other words: **include first, then exclude**.
+    In other words: **include first, then exclude**.  "Hide everything" is not
+    an exclude rule like the others: see split_rules().
     """
-    include_rules = [r for r in filter_rules if r.get("type") == "include"]
-    exclude_rules = [r for r in filter_rules if r.get("type") == "exclude"]
+    include_rules, exclude_rules = split_rules(filter_rules)
 
     # Step 1 — include gate: if include rules exist the value must match one.
     if include_rules:
@@ -332,8 +353,9 @@ def _norm_atom(field_expr: str, rule: dict) -> tuple[str, list] | None:
 
 def _field_predicate(field_expr: str, rules: list[dict] | None) -> tuple[str, list]:
     """SQL of should_include() for one field; ('1', []) when no rules apply."""
-    includes = [rule_to_sql(field_expr, r) for r in rules or [] if r.get("type") == "include"]
-    excludes = [rule_to_sql(field_expr, r) for r in rules or [] if r.get("type") == "exclude"]
+    include_rules, exclude_rules = split_rules(rules)
+    includes = [rule_to_sql(field_expr, r) for r in include_rules]
+    excludes = [rule_to_sql(field_expr, r) for r in exclude_rules]
     parts = ["(" + " OR ".join(sql for sql, _ in includes) + ")"] if includes else []
     parts += [f"NOT ({sql})" for sql, _ in excludes]
     params = [value for _, values in includes + excludes for value in values]

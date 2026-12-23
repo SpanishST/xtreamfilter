@@ -166,6 +166,7 @@ class CacheService:
         # Pushed-down source-rule predicates make COUNT expensive; cache the
         # resulting totals keyed by predicate hash under the same generation.
         self._rule_total_cache: dict[tuple, int] = {}
+        self._kept_counts_cache: dict[tuple, tuple[dict[str, int], dict[str, int]]] = {}
         self._denormalized_checked = False
         #: Started after every successful refresh, whoever asked for it.
         self.after_refresh: Callable[[], Awaitable[None]] | None = None
@@ -1203,6 +1204,7 @@ class CacheService:
             self._group_counts_generation += 1
             self._group_counts_cache.clear()
             self._rule_total_cache.clear()
+            self._kept_counts_cache.clear()
 
     def _query_group_counts(
         self,
@@ -1215,6 +1217,7 @@ class CacheService:
         category_id: str = "",
         category_mode: str = "manual",
         download_status: str = "all",
+        rules: tuple[str, list] | None = None,
     ) -> tuple[dict[str, int], dict[str, str], dict[str, int]]:
         """Versions per group, sources, and titles per group for the given scope."""
         self._ensure_denormalized(conn)
@@ -1267,6 +1270,11 @@ class CacheService:
                            OR (s.content_type = 'series' AND dh.series_id = s.stream_id))
                 )"""
             )
+
+        if rules is not None:
+            register_filter_functions(conn)
+            conditions.append(rules[0])
+            params.extend(rules[1])
 
         where_clause = " AND ".join(conditions)
         rows = conn.execute(
@@ -1406,11 +1414,43 @@ class CacheService:
                 }
         return total, group_counts, source_set, title_counts
 
-    def browse_group_counts_db(self, content_type: str, source: str = "", titles: bool = False) -> list[dict]:
-        """Count what each group holds: versions, or titles with all their versions."""
-        _total, group_counts, _source_set, title_counts = self._get_scope_metadata([content_type], source=source)
+    def browse_group_counts_db(
+        self, content_type: str, source: str = "", titles: bool = False, rules: tuple[str, list] | None = None
+    ) -> list[dict]:
+        """Count what each group holds: versions, or titles with all their versions.
+
+        With *rules* (see source_rules_predicate), only what they keep.
+        """
+        if rules is None:
+            _total, group_counts, _source_set, title_counts = self._get_scope_metadata([content_type], source=source)
+        else:
+            group_counts, title_counts = self._kept_group_counts(content_type, source, rules)
         counts = title_counts if titles else group_counts
         return [{"name": name, "count": count} for name, count in sorted(counts.items())]
+
+    def _kept_group_counts(
+        self, content_type: str, source: str, rules: tuple[str, list]
+    ) -> tuple[dict[str, int], dict[str, int]]:
+        key = (content_type, source, rules[0], json.dumps(rules[1]))
+        with self._group_counts_lock:
+            counts = self._kept_counts_cache.get(key)
+            generation = self._group_counts_generation
+        if counts is None:
+            conn = db_connect(self.db_path)
+            try:
+                group_counts, _sources, title_counts = self._query_group_counts(
+                    conn, [content_type], source=source, rules=rules
+                )
+            finally:
+                conn.close()
+            counts = (group_counts, title_counts)
+            with self._group_counts_lock:
+                if self._group_counts_generation == generation:
+                    if len(self._kept_counts_cache) >= 32:
+                        # Every change of a rule makes a new entry.
+                        self._kept_counts_cache.clear()
+                    self._kept_counts_cache[key] = counts
+        return counts
 
     def _browse_item_from_row(self, row, source_names: dict[str, str]) -> dict:
         """Shape a full (non-slim) streams row into the browse item contract."""

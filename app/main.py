@@ -18,6 +18,7 @@ from app.clock import convert_local_dates
 from app.compression import TextGZipMiddleware
 from app.database import DB_NAME, init_db
 from app.migrate import run_migration_if_needed
+from app.redact import hide_secrets_in_logs
 from app.routes import (
     browse_api,
     cache_api,
@@ -59,6 +60,7 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
+hide_secrets_in_logs()
 logger = logging.getLogger(__name__)
 
 
@@ -134,6 +136,8 @@ async def download_schedule_loop(cart: CartService) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initialise all services, attach them to app.state, start background work."""
+    # The web server may have set up its own handlers since the import.
+    hide_secrets_in_logs()
     data_dir = os.environ.get("DATA_DIR", "/data" if os.path.exists("/data") else "./data")
     os.makedirs(data_dir, exist_ok=True)
 

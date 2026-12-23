@@ -131,9 +131,19 @@ class TestShouldInclude:
             {"type": "exclude", "match": "all", "value": "*", "case_sensitive": False},
             {"type": "include", "match": "exact", "value": "TF1", "case_sensitive": False},
         ]
-        # include first, then exclude: TF1 passes include but is still excluded by "all"
-        assert should_include("TF1", rules) is False
-        assert should_include("Other", rules) is False
+        # Hiding everything is a starting point: the include rule says what comes back.
+        for ordered in (rules, rules[::-1]):
+            assert should_include("TF1", ordered) is True
+            assert should_include("Other", ordered) is False
+
+    def test_other_excludes_still_remove_from_what_is_kept(self):
+        rules = [
+            {"type": "exclude", "match": "all", "value": "*", "case_sensitive": False},
+            {"type": "include", "match": "starts_with", "value": "FR", "case_sensitive": False},
+            {"type": "exclude", "match": "contains", "value": "news", "case_sensitive": False},
+        ]
+        assert should_include("FR Sport", rules) is True
+        assert should_include("FR News", rules) is False
 
     def test_sql_predicate_preserves_all_matcher_semantics(self):
         predicate = source_rules_predicate(

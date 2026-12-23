@@ -87,5 +87,7 @@ class MonitoredMovie(BaseModel):
     # "downloaded" → found and queued for download
     status: str = "watching"
     monitor_sources: list[dict] = Field(default_factory=list)
+    # Leave out what the rules of each source hide, as they are at each check.
+    use_source_filters: bool = False
     created_at: str = Field(default_factory=now_iso)
     last_checked: Optional[str] = None

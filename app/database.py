@@ -644,6 +644,7 @@ _COLUMN_UPGRADES: list[tuple[str, str, str]] = [
     ("monitored_series", "custom_category_ids", "TEXT"),
     ("monitored_movies", "custom_category_ids", "TEXT"),
     ("monitored_movies", "cart_item_id", "TEXT"),
+    ("monitored_movies", "use_source_filters", "INTEGER NOT NULL DEFAULT 0"),
     ("monitored_series", "baseline_pending", "TEXT"),
     ("refresh_progress", "status", "TEXT NOT NULL DEFAULT 'idle'"),
     ("refresh_progress", "phase", "TEXT NOT NULL DEFAULT 'sources'"),

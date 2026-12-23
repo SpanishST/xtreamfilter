@@ -15,7 +15,7 @@ from rapidfuzz import fuzz, process
 
 from app.clock import now_iso
 from app.database import DB_NAME, db_connect
-from app.services.filter_service import normalize_name
+from app.services.filter_service import UNKNOWN_GROUP, compile_filter_rules, normalize_name
 from app.services.provider_gate import maybe_background_fetch
 from app.services.title_match import title_year, titles_conflict
 from app.services.xtream_service import compact_episode_info
@@ -1292,7 +1292,7 @@ class MonitorService:
             movie_rows = conn.execute(
                 "SELECT id, movie_name, canonical_name, tmdb_id, cover, "
                 "action, enabled, status, created_at, last_checked, "
-                "custom_category_ids, cart_item_id "
+                "custom_category_ids, cart_item_id, use_source_filters "
                 "FROM monitored_movies ORDER BY created_at"
             ).fetchall()
 
@@ -1350,6 +1350,7 @@ class MonitorService:
                     "created_at": mr["created_at"],
                     "last_checked": mr["last_checked"],
                     "cart_item_id": mr["cart_item_id"],
+                    "use_source_filters": bool(mr["use_source_filters"]),
                 })
 
             self._monitored_movies = result
@@ -1377,8 +1378,8 @@ class MonitorService:
                     """INSERT OR REPLACE INTO monitored_movies
                        (id, movie_name, canonical_name, tmdb_id, cover,
                         action, enabled, status, created_at, last_checked,
-                        custom_category_ids, cart_item_id)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        custom_category_ids, cart_item_id, use_source_filters)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         entry_id,
                         entry.get("movie_name", ""),
@@ -1392,6 +1393,7 @@ class MonitorService:
                         entry.get("last_checked"),
                         _mccids_json,
                         entry.get("cart_item_id"),
+                        int(bool(entry.get("use_source_filters"))),
                     ),
                 )
                 conn.execute(
@@ -1475,6 +1477,38 @@ class MonitorService:
             self.find_movie_across_sources, movie_name, tmdb_id=tmdb_id, limit=limit, strict=False
         )
 
+    def _kept_by_rules(self, rows: list[tuple]) -> list[tuple]:
+        """The movies that the rules of their source let through."""
+        rules = {
+            source.get("id"): (source.get("filters") or {}).get("vod") or {}
+            for source in self._cfg.config.get("sources", [])
+        }
+        checks = {
+            source_id: (compile_filter_rules(vod.get("groups")), compile_filter_rules(vod.get("channels")))
+            for source_id, vod in rules.items()
+            if vod.get("groups") or vod.get("channels")
+        }
+        if not checks:
+            return rows
+        conn = db_connect(self.db_path)
+        try:
+            groups = {
+                (row[0], str(row[1])): row[2] or UNKNOWN_GROUP
+                for row in conn.execute(
+                    "SELECT source_id, category_id, category_name FROM source_categories WHERE content_type = 'vod'"
+                )
+            }
+        finally:
+            conn.close()
+
+        def kept(row: tuple) -> bool:
+            if row[0] not in checks:
+                return True
+            group_kept, name_kept = checks[row[0]]
+            return group_kept(groups.get((row[0], row[4]), UNKNOWN_GROUP)) and name_kept(row[2])
+
+        return [row for row in rows if kept(row)]
+
     def find_movie_across_sources(
         self,
         movie_name: str,
@@ -1484,6 +1518,7 @@ class MonitorService:
         category_filters: dict[str, list[str]] | None = None,
         limit: int = 0,
         strict: bool = True,
+        use_source_filters: bool = False,
     ) -> list[dict]:
         """Find VOD movies across enabled sources. Reads the catalogue: call it in a thread.
 
@@ -1497,6 +1532,7 @@ class MonitorService:
             limit: If > 0, return at most this many results.
             strict: Refuse a look-alike whose ids, year or number differ. Off
                 for a search, where the user makes the choice.
+            use_source_filters: Leave out what the rules of each source hide.
 
         Returns:
             List of match dicts sorted by score (id-match first, then fuzzy).
@@ -1516,6 +1552,8 @@ class MonitorService:
             for row in self._read_movie_rows()
             if row[0] in targets and (row[0] not in allowed or row[4] in allowed[row[0]])
         ]
+        if use_source_filters:
+            rows = self._kept_by_rules(rows)
 
         def same_id(row: tuple) -> bool:
             return bool((target_tmdb_id and row[5] == target_tmdb_id) or (target_imdb_id and row[6] == target_imdb_id))
@@ -1687,6 +1725,7 @@ class MonitorService:
             imdb_id=imdb_id,
             source_ids=source_ids,
             category_filters=category_filters if category_filters else None,
+            use_source_filters=bool(entry.get("use_source_filters")),
         )
 
         # If custom category channels are configured, restrict matches to only those

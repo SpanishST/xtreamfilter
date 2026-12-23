@@ -1,9 +1,10 @@
 """Category API routes."""
 from __future__ import annotations
 
+import asyncio
 import uuid
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 
 from app.clock import now_iso
@@ -20,12 +21,16 @@ async def get_categories(cat_svc: CategoryService = Depends(get_category_service
 
 
 @router.get("/summary")
-async def get_categories_summary(cat_svc: CategoryService = Depends(get_category_service)):
+async def get_categories_summary(
+    use_source_filters: bool = Query(False),
+    cat_svc: CategoryService = Depends(get_category_service),
+):
     """Lightweight endpoint returning only id/name/icon/mode/item_count.
 
-    Used by the browse nav pills — avoids loading full item arrays.
+    Used by the browse nav pills — avoids loading full item arrays. With
+    ``use_source_filters``, ``title_count`` leaves out what the rules hide.
     """
-    return {"categories": cat_svc.load_categories_summary()}
+    return {"categories": await asyncio.to_thread(cat_svc.load_categories_summary, use_source_filters)}
 
 
 @router.post("")

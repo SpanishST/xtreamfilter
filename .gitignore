@@ -11,6 +11,8 @@ wheels/
 
 # local data
 data/
+/downloads/
+/test-install/downloads/
 .vscode/
 .kilo*
 .pytest*

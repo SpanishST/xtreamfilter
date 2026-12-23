@@ -3,7 +3,7 @@ services:
     image: spanishst/xtreamfilter:beta
     container_name: xtreamfilter-test
     ports:
-      - "8081:5000"
+      - "8082:5000"
     volumes:
       - ./data:/data
       - ./downloads:/downloads

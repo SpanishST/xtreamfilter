@@ -57,12 +57,12 @@ Any username and password work: XtreamFilter does not check them, and uses those
 
 With **Settings → Send streams through this server**, on by default, players receive the video from XtreamFilter and never contact the provider. When it is off, XtreamFilter redirects them to the address of the provider, which holds your username and password.
 
-The same setting in the API:
+The same setting in the API, once [signed in](api-reference.md#account):
 
 ```bash
-curl http://localhost:8080/api/options/proxy
+curl -b cookies.txt http://localhost:8080/api/options/proxy
 
-curl -X POST http://localhost:8080/api/options/proxy \
+curl -b cookies.txt -X POST http://localhost:8080/api/options/proxy \
   -H "Content-Type: application/json" \
   -d '{"enabled": true}'
 ```

@@ -8,6 +8,17 @@
 
 // ---- System ----------------------------------------------------------------
 
+/** `email` is the one of whoever is signed in. */
+export interface AuthState {
+  account: boolean;
+  email: string | null;
+}
+
+export interface Credentials {
+  email: string;
+  password: string;
+}
+
 export interface AppVersion {
   current: string;
   latest: string | null;

@@ -58,12 +58,12 @@ services:
       - PGID=1000
 ```
 
-1. Start it with `docker compose up -d` and open `http://localhost:8080`.
+1. Start it with `docker compose up -d`, open `http://localhost:8080` and create your account.
 2. Enter the details of your first source. The catalogue is then fetched, which takes a few minutes.
 3. Copy an address from **Connect a player** into your player.
 
 > [!WARNING]
-> XtreamFilter has no login of its own: whoever can open the page can use your subscriptions. Keep it on your home network, or put a VPN or a reverse proxy that asks for a password in front of it.
+> The account protects the web UI, not the addresses for players: whoever can reach the server can watch with your subscriptions. Keep it on your home network, or behind a VPN.
 
 To build from source, clone the repository and run `docker compose up --build -d`.
 

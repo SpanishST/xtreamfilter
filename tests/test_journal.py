@@ -17,6 +17,7 @@ from app.database import DB_NAME, db_connect, init_db
 from app.journal import CONSOLE_ONLY, JournalHandler, journal
 from app.services.config_service import ConfigService
 from app.services.log_service import LogService
+from tests.account import sign_up
 
 SOURCE = {
     "id": "a",
@@ -229,6 +230,7 @@ def running(tmp_path, monkeypatch):
     monkeypatch.setattr("app.main.WebhookService.run", nothing)
     with TestClient(app, raise_server_exceptions=False) as client:
         client.headers["user-agent"] = f"Player/{uuid.uuid4().hex}"  # the bursts are remembered between tests
+        sign_up(client)
         yield client
 
 

@@ -64,18 +64,33 @@ A published image is made for `linux/amd64` and `linux/arm64`; choose others wit
 
 ## First Steps
 
-1. Open `http://localhost:8080` and enter the details of your first source. Nothing is saved until the connection works; the catalogue is then fetched, which takes a few minutes.
-2. In **Filters**, hide the groups you never watch.
-3. On the **Overview** page, copy an address from **Connect a player** into your player.
-4. To download, check the folders in **Settings → Download settings**. With the Docker setup above, the defaults are right.
+1. Open `http://localhost:8080` and create your account: an email address, never sent anywhere, and a password.
+2. Enter the details of your first source. Nothing is saved until the connection works; the catalogue is then fetched, which takes a few minutes.
+3. In **Filters**, hide the groups you never watch.
+4. On the **Overview** page, copy an address from **Connect a player** into your player.
+5. To download, check the folders in **Settings → Download settings**. With the Docker setup above, the defaults are right.
 
 Add other sources from the **Overview** page. See [Configuration](configuration.md) for the rest.
 
 ## Access
 
-XtreamFilter has no login of its own. Whoever can open the page can watch and download with your subscriptions, and change every setting; the addresses for players accept any username and password. Keep it on your home network.
+The first visit after an installation, or after an upgrade from a version without accounts, asks to create the account: an email address and a password. There is only one. Do it right away, because the first visitor creates it. Until then the web UI stays closed, while players, downloads and monitoring go on as before.
 
-To use it from outside, prefer a VPN. If you publish it through a reverse proxy, make the proxy ask for a password, and use HTTPS. Most players cannot answer such a request, so they need the VPN too.
+A browser stays signed in for 30 days after its last visit. Sign out in **Settings → Account**.
+
+**The account does not protect the addresses for players**, which accept any username and password: whoever can reach the server can watch with your subscriptions. With **Send streams through this server** turned off, those addresses also reveal the username and password of your provider. Keep XtreamFilter on your home network.
+
+To use it from outside, prefer a VPN. If you publish it through a reverse proxy, use HTTPS and make the proxy ask for a password too. Most players cannot answer such a request, so they need the VPN.
+
+### Forgotten Password
+
+Remove the account, then open the page at once to create a new one. Nothing else changes:
+
+```bash
+docker exec xtreamfilter python -m app.reset_account
+```
+
+The same command changes the password. Without Docker, run `uv run python -m app.reset_account` with the same `DATA_DIR` as the server.
 
 The pages stay up to date through one connection that remains open, `/api/events`. nginx, Traefik and Caddy pass it on without any setting. If a proxy blocks it, the pages still follow, every 30 seconds.
 

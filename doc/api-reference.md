@@ -20,7 +20,7 @@
 | `/merged/xmltv.php`, `/merged/epg.xml` | Merged XMLTV/EPG output, also at `/xmltv.php`, `/full/xmltv.php` and `/full/epg.xml` |
 | `/{source_route}/xmltv.php`, `/{source_route}/epg.xml` | XMLTV/EPG output of one source |
 
-Any username and password are accepted.
+Any username and password are accepted: the [account](#account) of the web UI is not used here.
 
 ## Web UI Routes
 
@@ -46,6 +46,25 @@ FastAPI also describes every endpoint at `/docs`, `/redoc`, and `/openapi.json`.
 | --- | --- | --- |
 | `/health` | `GET` | Liveness check |
 | `/api/version` | `GET` | Current version, latest release, and update availability |
+
+## Account
+
+Every endpoint below, and `/api/version`, answers `401` without the cookie that signing in gives.
+
+| Endpoint | Method | Description |
+| --- | --- | --- |
+| `/api/auth` | `GET` | Whether the account exists (`account`), and the `email` of whoever is signed in, or `null` |
+| `/api/auth/setup` | `POST` | Create the account with an `email` and a `password`, and sign in. `409` when it exists already |
+| `/api/auth/login` | `POST` | Sign in with `email` and `password`. After 5 wrong passwords in a row, answers `429` for a minute |
+| `/api/auth/logout` | `POST` | Sign this browser out |
+
+A script signs in once and keeps the cookie, for 30 days:
+
+```bash
+curl -c cookies.txt -H 'Content-Type: application/json' \
+  -d '{"email": "me@example.com", "password": "…"}' http://localhost:8080/api/auth/login
+curl -b cookies.txt http://localhost:8080/api/cart/status
+```
 
 ## Source Management
 

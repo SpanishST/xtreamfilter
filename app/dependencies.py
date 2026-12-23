@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fastapi import Request
 
+from app.services.auth_service import AuthService
 from app.services.cache_service import CacheService
 from app.services.cart_service import CartService
 from app.services.category_service import CategoryService
@@ -17,6 +18,10 @@ from app.services.monitor_service import MonitorService
 from app.services.notification_service import NotificationService
 from app.services.webhook_service import WebhookService
 from app.services.xtream_service import XtreamService
+
+
+def get_auth_service(request: Request) -> AuthService:
+    return request.app.state.auth_service
 
 
 def get_config_service(request: Request) -> ConfigService:

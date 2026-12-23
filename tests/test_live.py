@@ -19,6 +19,7 @@ from app.services.cart_service import CartService
 from app.services.config_service import ConfigService
 from app.services.log_service import LogService
 from app.services.monitor_service import MonitorService
+from tests.account import sign_up
 
 
 @pytest.fixture(autouse=True)
@@ -187,6 +188,7 @@ def test_open_page_over_the_network(tmp_path, monkeypatch):
     base = f"http://127.0.0.1:{port}"
     already = len(live._listeners)
     with httpx.Client(base_url=base, timeout=10, headers={"Accept-Encoding": "gzip"}) as client:
+        sign_up(client)
         with client.stream("GET", "/api/events") as answer:
             assert answer.headers["content-type"].startswith("text/event-stream")
             assert "content-encoding" not in answer.headers

@@ -21,6 +21,7 @@ import pytest
 import uvicorn
 from playwright.sync_api import Browser, Locator, Page, expect, sync_playwright
 
+from tests.account import ACCOUNT, sign_up
 from tests.fake_xtream import PASSWORD, FakeXtream
 
 pytestmark = pytest.mark.e2e
@@ -134,10 +135,11 @@ def _server(tmp_path_factory, provider):
     else:
         pytest.fail("Server did not start in time")
 
-    httpx.post(f"{base}/api/cache/refresh", timeout=10)
-    _wait(lambda: httpx.get(f"{base}/api/cache/status", timeout=10).json()["counts"]["vod_streams"] > 100)
-
-    yield base
+    with httpx.Client(base_url=base, timeout=10) as api:
+        sign_up(api)
+        api.post("/api/cache/refresh")
+        _wait(lambda: api.get("/api/cache/status").json()["counts"]["vod_streams"] > 100)
+        yield api
 
     server.should_exit = True
     thread.join(timeout=5)
@@ -145,25 +147,36 @@ def _server(tmp_path_factory, provider):
 
 @pytest.fixture(scope="session")
 def base_url(_server):
-    return _server
+    return str(_server.base_url).rstrip("/")
 
 
 @pytest.fixture(scope="session")
-def browser_context_args(browser_context_args):
-    return {**browser_context_args, "viewport": DESKTOP}
+def signed_in(_server) -> dict:
+    """What a browser keeps once signed in."""
+    cookies = [
+        {"name": cookie.name, "value": cookie.value, "domain": "127.0.0.1", "path": "/", "expires": cookie.expires,
+         "httpOnly": True, "secure": False, "sameSite": "Strict"}
+        for cookie in _server.cookies.jar
+    ]
+    return {"cookies": cookies, "origins": []}
+
+
+@pytest.fixture(scope="session")
+def browser_context_args(browser_context_args, signed_in):
+    return {**browser_context_args, "viewport": DESKTOP, "storage_state": signed_in}
 
 
 @pytest.fixture(autouse=True)
 def _empty_cart(request, provider):
     """Every browser test starts with an empty cart and a healthy provider."""
-    base = request.getfixturevalue("_server")
+    api = request.getfixturevalue("_server")
     provider.failing.clear()
     yield
     # Cancelling moves on to the next file: empty the queue first.
-    httpx.post(f"{base}/api/cart/clear", json={"mode": "all"}, timeout=10)
-    httpx.post(f"{base}/api/cart/cancel", timeout=10)
-    _wait(lambda: not httpx.get(f"{base}/api/cart/status", timeout=10).json()["is_running"])
-    httpx.post(f"{base}/api/cart/clear", json={"mode": "all"}, timeout=10)
+    api.post("/api/cart/clear", json={"mode": "all"})
+    api.post("/api/cart/cancel")
+    _wait(lambda: not api.get("/api/cart/status").json()["is_running"])
+    api.post("/api/cart/clear", json={"mode": "all"})
 
 
 # ---------------------------------------------------------------------------
@@ -227,6 +240,85 @@ def _open_title(page: Page, kind: str, name: str) -> Locator:
     panel = page.get_by_role("dialog")
     expect(panel.get_by_role("heading", name=name)).to_be_visible()
     return panel
+
+
+# ---------------------------------------------------------------------------
+# Account
+# ---------------------------------------------------------------------------
+
+
+@requires_spa
+@pytest.mark.parametrize("size", [DESKTOP, PHONE], ids=["desktop", "phone"])
+def test_first_visit_creates_the_account(page: Page, size: dict):
+    """The server has its account already: only its answers are those of a new installation."""
+    sent = []
+    page.set_viewport_size(size)
+    page.route("**/api/auth", lambda route: route.fulfill(json={"account": False, "email": None}))
+    page.route("**/api/auth/setup", lambda route: (
+        sent.append(route.request.post_data_json),
+        route.fulfill(json={"account": True, "email": ACCOUNT["email"]}),
+    ))
+    page.goto("/cart")
+    expect(page.get_by_role("heading", name="Create your account")).to_be_visible()
+    page.get_by_label("Email").fill(ACCOUNT["email"])
+    page.get_by_label("Password", exact=True).fill("short")
+    page.get_by_label("Password again").fill("short")
+    page.get_by_role("button", name="Create account").click()
+    expect(page.get_by_role("alert")).to_have_text("Use at least 8 characters.")
+    page.get_by_label("Password", exact=True).fill(ACCOUNT["password"])
+    page.get_by_role("button", name="Create account").click()
+    expect(page.get_by_role("alert")).to_have_text("The two passwords are different.")
+    assert sent == []
+    page.get_by_label("Password again").fill(ACCOUNT["password"])
+    page.get_by_role("button", name="Create account").click()
+    expect(page.get_by_text("Your cart is empty")).to_be_visible()  # the page asked for first
+    assert sent == [ACCOUNT]
+
+
+@requires_spa
+def test_an_account_created_meanwhile_asks_to_sign_in(browser: Browser, base_url: str):
+    context = browser.new_context(base_url=base_url)
+    page = context.new_page()
+    page.route("**/api/auth", lambda route: route.fulfill(json={"account": False, "email": None}), times=1)
+    page.goto("/")
+    page.get_by_label("Email").fill("you@example.com")
+    page.get_by_label("Password", exact=True).fill("long enough")
+    page.get_by_label("Password again").fill("long enough")
+    page.get_by_role("button", name="Create account").click()
+    expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
+    context.close()
+
+
+@requires_spa
+def test_sign_in_out_and_lose_the_session(browser: Browser, base_url: str):
+    context = browser.new_context(base_url=base_url, viewport=DESKTOP)
+    page = context.new_page()
+    asked = []
+    page.on("request", lambda request: asked.append(request.url.removeprefix(base_url)))
+
+    def sign_in(password: str) -> None:
+        page.get_by_label("Email").fill(ACCOUNT["email"])
+        page.get_by_label("Password").fill(password)
+        page.get_by_role("button", name="Sign in").click()
+
+    page.goto("/settings")
+    sign_in("wrong horse")
+    expect(page.get_by_role("alert")).to_have_text("Wrong email or password")
+    assert {url for url in asked if url.startswith("/api/")} == {"/api/auth", "/api/auth/login"}
+    sign_in(ACCOUNT["password"])
+    expect(page.get_by_text(ACCOUNT["email"])).to_be_visible()
+    page.get_by_role("button", name="Sign out").click()
+    expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
+    page.reload()
+    sign_in(ACCOUNT["password"])
+    expect(page.get_by_role("heading", name="Settings")).to_be_visible()
+    # The session ends on the server while the page is open.
+    context.clear_cookies()
+    page.get_by_role("link", name="Downloads", exact=True).click()
+    expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
+    sign_in(ACCOUNT["password"])
+    expect(page.get_by_role("heading", name=PAGES["/downloads"])).to_be_visible()
+    context.close()
 
 
 # ---------------------------------------------------------------------------
@@ -1150,16 +1242,16 @@ def test_hours_that_never_open_are_not_counted(page: Page):
 
 
 @requires_spa
-def test_opening_time_is_the_one_of_the_server(browser: Browser, base_url: str):
+def test_opening_time_is_the_one_of_the_server(browser: Browser, _server: httpx.Client, base_url: str, signed_in: dict):
     """From Tokyo, a schedule that opens today on the server must not say tomorrow."""
-    status = httpx.get(f"{base_url}/api/cart/status").json()
+    status = _server.get("/api/cart/status").json()
     status |= {
         "queued": 1, "total": 1, "schedule_enabled": True, "in_download_window": False, "utc_offset": 60,
         "next_opening": {"in_days": 0, "day": "wednesday", "time": "23:00"},
     }
     item = {"id": "x", "status": "queued", "name": "Low Orbit", "content_type": "vod", "source_id": "strong", "stream_id": "1"}
     for zone, text in (("Asia/Tokyo", "today at 23:00, server time."), ("Africa/Lagos", "today at 23:00.")):
-        context = browser.new_context(timezone_id=zone, base_url=base_url)
+        context = browser.new_context(timezone_id=zone, base_url=base_url, storage_state=signed_in)
         page = context.new_page()
         page.route("**/api/events", lambda route: route.abort())  # it would tell the real status
         page.route("**/api/cart/status", lambda route: route.fulfill(json=status))

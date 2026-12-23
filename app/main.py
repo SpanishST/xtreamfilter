@@ -14,13 +14,15 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 
+from app.access import AccountMiddleware
 from app.clock import convert_local_dates
 from app.compression import TextGZipMiddleware
-from app.database import DB_NAME, init_db
+from app.database import DB_NAME, data_folder, init_db
 from app.journal import JournalHandler, journal
 from app.migrate import run_migration_if_needed
 from app.redact import hide_secrets_in_logs
 from app.routes import (
+    auth_api,
     browse_api,
     cache_api,
     cart_api,
@@ -40,6 +42,7 @@ from app.routes import (
     xtream_merged,
     xtream_source,
 )
+from app.services.auth_service import AuthService
 from app.services.cache_service import CacheService
 from app.services.cart_service import CartService
 from app.services.category_service import CategoryService
@@ -140,7 +143,7 @@ async def lifespan(app: FastAPI):
     """Initialise all services, attach them to app.state, start background work."""
     # The web server may have set up its own handlers since the import.
     hide_secrets_in_logs()
-    data_dir = os.environ.get("DATA_DIR", "/data" if os.path.exists("/data") else "./data")
+    data_dir = data_folder()
     os.makedirs(data_dir, exist_ok=True)
 
     # --- initialise SQLite DB (schema + JSON migration) ---
@@ -198,6 +201,7 @@ async def lifespan(app: FastAPI):
     monitor.provider_gate = gate
 
     # --- attach to app.state for DI ---
+    app.state.auth_service = AuthService(db_path)
     app.state.config_service = cfg
     app.state.http_client = http
     app.state.cache_service = cache
@@ -295,6 +299,9 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="XtreamFilter", lifespan=lifespan)
 
+# Only the person signed in reaches the API of the web UI.
+app.add_middleware(AccountMiddleware)
+
 # Compress API/HTML responses (browse payloads shrink ~4x over the network).
 app.add_middleware(TextGZipMiddleware, minimum_size=1024)
 
@@ -323,6 +330,7 @@ async def add_utf8_charset(request: Request, call_next):
 
 app.include_router(ui.router)
 app.include_router(health.router)
+app.include_router(auth_api.router)
 app.include_router(source_api.router)
 app.include_router(config_api.router)
 app.include_router(cache_api.router)

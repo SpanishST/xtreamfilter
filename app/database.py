@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sqlite3
 from collections.abc import Sequence
 from contextlib import closing
@@ -29,6 +30,11 @@ from app.title_keys import fill_title_keys
 logger = logging.getLogger(__name__)
 
 DB_NAME = "app.db"
+
+
+def data_folder() -> str:
+    """Where the application keeps its data."""
+    return os.environ.get("DATA_DIR", "/data" if os.path.exists("/data") else "./data")
 
 
 # ---------------------------------------------------------------------------
@@ -484,6 +490,23 @@ CREATE TABLE IF NOT EXISTS epg_meta (
 );
 
 INSERT OR IGNORE INTO epg_meta (id, last_refresh) VALUES (1, NULL);
+
+-- ── Account of the web UI ────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS users (
+    id            INTEGER PRIMARY KEY,
+    email         TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    created_at    TEXT NOT NULL
+);
+
+-- Browsers signed in. Only a hash of what their cookie holds.
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id    INTEGER NOT NULL
+               REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
+);
 
 -- ── Activity logs ────────────────────────────────────────────────────────
 

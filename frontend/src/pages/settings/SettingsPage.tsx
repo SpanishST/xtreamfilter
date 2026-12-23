@@ -28,6 +28,8 @@ import { CONTENT_TYPES } from "@/lib/contentTypes";
 import { errorText, formatBytes, plural } from "@/lib/format";
 import { openDays } from "@/lib/schedule";
 
+import { AccountSection } from "./AccountSection";
+
 const REFRESH_INTERVALS = [300, 600, 900, 1800, 3600, 7200, 14400, 21600, 43200, 86400];
 
 function intervalLabel(seconds: number): string {
@@ -225,6 +227,8 @@ export default function SettingsPage() {
             </Row>
           ))}
         </SettingsSection>
+
+        <AccountSection />
 
         <SettingsSection title="Maintenance" sub="Both actions can slow the app down while they run.">
           <MaintenanceRow />

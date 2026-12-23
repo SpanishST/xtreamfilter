@@ -46,6 +46,13 @@ function extractErrorMessage(response: Response, payload: unknown): string {
   return response.statusText || `Request failed (${response.status})`;
 }
 
+let signedOut = () => {};
+
+/** What to do when the server no longer knows this browser. */
+export function whenSignedOut(act: () => void) {
+  signedOut = act;
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const init: RequestInit = { method };
   if (body !== undefined) {
@@ -55,6 +62,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   const response = await fetch(path, init);
   const payload = await parseBody(response);
   if (!response.ok) {
+    if (response.status === 401 && !path.startsWith("/api/auth")) signedOut();
     throw new ApiError(response.status, extractErrorMessage(response, payload), payload);
   }
   return payload as T;

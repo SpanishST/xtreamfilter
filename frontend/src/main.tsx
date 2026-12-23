@@ -24,7 +24,13 @@ createRoot(document.getElementById("root")!).render(
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <App />
-        <Toaster theme="dark" position="bottom-center" closeButton />
+        <Toaster
+          theme="dark"
+          position="bottom-center"
+          closeButton
+          // Above the buttons of a panel and the navigation bar.
+          mobileOffset={{ bottom: "calc(92px + env(safe-area-inset-bottom))" }}
+        />
       </BrowserRouter>
     </QueryClientProvider>
   </StrictMode>,

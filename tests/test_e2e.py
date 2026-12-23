@@ -374,6 +374,28 @@ def test_download_a_movie(page: Page):
 
 
 @requires_spa
+def test_a_message_leaves_the_buttons_free_on_a_phone(page: Page):
+    page.set_viewport_size(PHONE)
+    panel = _open_title(page, "Movies", "Night Ferry")
+    panel.get_by_role("button", name="Add to cart").click()
+    message = page.locator("[data-sonner-toast]").filter(has_text="1 movie added to the cart")
+    expect(message).to_be_visible()
+
+    def bottom() -> float:
+        # Once it has stopped moving.
+        seen = []
+        while len(seen) < 2 or seen[-1] != seen[-2]:
+            page.wait_for_timeout(150)
+            box = message.bounding_box()
+            seen.append(box["y"] + box["height"])
+        return seen[-1]
+
+    assert bottom() <= panel.locator("footer").bounding_box()["y"]
+    panel.get_by_role("button", name="Close").click()
+    assert bottom() <= page.get_by_role("navigation").filter(visible=True).bounding_box()["y"]
+
+
+@requires_spa
 def test_a_refused_file_can_be_tried_again(page: Page, provider: FakeXtream):
     provider.failing["/1003.mkv"] = 403
     panel = _open_title(page, "Movies", "The Salt Road")

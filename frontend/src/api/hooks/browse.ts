@@ -61,7 +61,8 @@ export function browseQueryString(params: BrowseParams): string {
 export function useBrowse(params: BrowseParams | null) {
   return useQuery({
     queryKey: ["browse", "results", browseQueryString(params ?? { type: "" })],
-    queryFn: () => apiGet<BrowseResponse>(`/api/browse${browseQueryString(params as BrowseParams)}`),
+    queryFn: ({ signal }) =>
+      apiGet<BrowseResponse>(`/api/browse${browseQueryString(params as BrowseParams)}`, signal),
     enabled: params !== null,
     // Filters can change rapidly; keep stale data visible while refetching.
     placeholderData: (previous) => previous,
@@ -73,9 +74,10 @@ export function useBrowse(params: BrowseParams | null) {
 export function useBrowseGroups(type: string, source: string, useSourceFilters = false) {
   return useQuery({
     queryKey: ["browse", "groups", type, source, useSourceFilters],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       apiGet<{ groups: { name: string; count: number }[] }>(
         `/api/browse/groups${buildQuery({ type, source: source || undefined, use_source_filters: useSourceFilters ? "true" : undefined })}`,
+        signal,
       ),
     staleTime: 60_000,
     retry: 1,
@@ -114,9 +116,10 @@ function useCategoryInvalidation() {
 export function useCategoriesSummary(useSourceFilters = false) {
   return useQuery({
     queryKey: ["categories", "summary", useSourceFilters],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       apiGet<CategoriesSummaryResponse>(
         `/api/categories/summary${buildQuery({ use_source_filters: useSourceFilters ? "true" : undefined })}`,
+        signal,
       ),
     placeholderData: (previous) => previous,
     staleTime: 30_000,

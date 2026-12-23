@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -149,6 +150,8 @@ async def lifespan(app: FastAPI):
     """Initialise all services, attach them to app.state, start background work."""
     # The web server may have set up its own handlers since the import.
     hide_secrets_in_logs()
+    # By default, a small computer gets six threads: a few slow answers would take them all.
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(32, thread_name_prefix="work"))
     data_dir = data_folder()
     os.makedirs(data_dir, exist_ok=True)
     delete_old_folders(data_dir)
@@ -230,6 +233,7 @@ async def lifespan(app: FastAPI):
     # --- load cache BEFORE yield so is_cache_valid() sees correct state ---
     # This uses aiosqlite which runs on thread pool, doesn't block event loop
     await cache.load_cache_from_disk_async()
+    cache.prepare_browse_soon()
 
     # --- load monitored series/movies AND cart BEFORE yield so API returns data immediately ---
     monitor.load_monitored()
@@ -263,6 +267,8 @@ async def lifespan(app: FastAPI):
 
     # --- shutdown ---
     await cache.cancel_refresh("Application shutdown")
+    if preparing := cache.stop_preparing():
+        await asyncio.wait([preparing])
     bg_task.cancel()
     for task in cache.after_refresh_tasks:
         task.cancel()

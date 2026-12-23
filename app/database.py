@@ -557,6 +557,7 @@ def init_db(db_path: str) -> None:
         _apply_column_upgrades(conn)
         _backfill_cart_order(conn)
         _backfill_download_history(conn)
+        conn.execute(_UNFILLED_INDEX)
         _backfill_streams_denormalized(conn)
         fill_title_keys(conn)
         _create_denormalized_browse_indexes(conn)
@@ -585,6 +586,13 @@ _BROWSE_DENORMALIZED_INDEXES: list[tuple[str, str]] = [
         "ON streams (content_type, title_key, added, rating, source_id, stream_id, name, group_name)",
     ),
 ]
+
+# The titles saved by an older version, normally none: finding them must not
+# read the whole catalogue at every start.
+_UNFILLED_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_streams_unfilled ON streams (content_type) "
+    "WHERE group_name IS NULL OR icon IS NULL OR container_ext IS NULL OR name_key IS NULL"
+)
 
 
 def _create_denormalized_browse_indexes(conn: sqlite3.Connection) -> None:

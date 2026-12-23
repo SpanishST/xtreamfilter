@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 
 from app.dependencies import get_cache_service, get_category_service
@@ -16,7 +15,7 @@ router = APIRouter(tags=["cache"])
 
 
 @router.get("/api/cache/status")
-async def cache_status(cache: CacheService = Depends(get_cache_service)):
+async def cache_status(request: Request, cache: CacheService = Depends(get_cache_service)):
     refresh_progress = cache.load_refresh_progress()
     refresh_in_progress = refresh_progress.get("in_progress", False)
 
@@ -31,7 +30,7 @@ async def cache_status(cache: CacheService = Depends(get_cache_service)):
     vod_cats = sum(len(s.get("vod_categories", [])) for s in sources_cache.values())
     series_cats = sum(len(s.get("series_categories", [])) for s in sources_cache.values())
 
-    titles = await asyncio.to_thread(cache.title_counts)
+    titles = await cache.reads.run(request, cache.browse_version, cache.title_counts)
 
     def titles_of(source_id: str = "") -> dict[str, int]:
         """Titles as Browse shows them: the versions of a movie or series count once."""

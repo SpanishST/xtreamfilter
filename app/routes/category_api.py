@@ -9,8 +9,9 @@ from fastapi.responses import JSONResponse
 
 from app.clock import now_iso
 from app.config_changes import differences
-from app.dependencies import get_category_service
+from app.dependencies import get_cache_service, get_category_service
 from app.journal import journal
+from app.services.cache_service import CacheService
 from app.services.category_service import CategoryService
 
 router = APIRouter(prefix="/api/categories", tags=["categories"])
@@ -24,15 +25,21 @@ async def get_categories(cat_svc: CategoryService = Depends(get_category_service
 
 @router.get("/summary")
 async def get_categories_summary(
+    request: Request,
     use_source_filters: bool = Query(False),
     cat_svc: CategoryService = Depends(get_category_service),
+    cache: CacheService = Depends(get_cache_service),
 ):
     """Lightweight endpoint returning only id/name/icon/mode/item_count.
 
     Used by the browse nav pills — avoids loading full item arrays. With
     ``use_source_filters``, ``title_count`` leaves out what the rules hide.
     """
-    return {"categories": await asyncio.to_thread(cat_svc.load_categories_summary, use_source_filters)}
+    return {
+        "categories": await cache.reads.run(
+            request, cache.browse_version, cat_svc.load_categories_summary, use_source_filters
+        )
+    }
 
 
 @router.post("")

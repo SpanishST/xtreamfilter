@@ -1,8 +1,11 @@
 """Unit tests for app.services.filter_service."""
 
+import sqlite3
+
 from app.services.filter_service import (
     matches_filter,
     normalize_name,
+    register_filter_functions,
     should_include,
     source_rules_predicate,
 )
@@ -161,8 +164,12 @@ class TestShouldInclude:
         )
 
         assert predicate is not None
-        sql, _params = predicate
-        assert "NOT (1)" in sql
+        sql, params = predicate
+        conn = sqlite3.connect(":memory:")
+        register_filter_functions(conn)
+        row = "(SELECT 'src1' AS source_id, 'live' AS content_type, 'News' AS group_name, 'One' AS name) s"
+        assert conn.execute(f"SELECT {sql} FROM {row}", params).fetchone() == (0,)
+        conn.close()
 
 
 # ---------------------------------------------------------------

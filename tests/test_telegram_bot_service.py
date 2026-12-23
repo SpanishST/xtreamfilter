@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 
@@ -645,8 +646,10 @@ async def test_search_filtered_flag_pushes_rules_to_sql():
     assert cache.last_search_content_types == ["series"]
     assert cache.last_browse_kwargs.get("search") == "breaking"
     rules_sql = cache.last_browse_kwargs.get("extra_where_sql")
-    assert rules_sql and "xf_filter_norm" in rules_sql
-    assert cache.last_browse_kwargs.get("extra_where_params") == ["src1", "series", "drama"]
+    assert rules_sql and "xf_filter_keep" in rules_sql
+    assert cache.last_browse_kwargs.get("extra_where_params") == [
+        "src1", "series", json.dumps([FILTERED_SOURCES_CONFIG["sources"][0]["filters"]["series"]["groups"][0]])
+    ]
     text, _ = update.effective_message.replies[0]
     assert "source filters applied" in text
 
@@ -667,8 +670,10 @@ async def test_search_filtered_pushes_regex_rules_to_sql():
 
     await service._cmd_search(FakeUpdate("222"), SimpleNamespace(args=["show", "--filtered", "series"]))
 
-    assert "xf_filter_match" in cache.last_browse_kwargs["extra_where_sql"]
-    assert cache.last_browse_kwargs["extra_where_params"] == ["src1", "series", "regex", "^Drama", 0]
+    assert "xf_filter_keep" in cache.last_browse_kwargs["extra_where_sql"]
+    assert cache.last_browse_kwargs["extra_where_params"] == [
+        "src1", "series", json.dumps([REGEX_SOURCES_CONFIG["sources"][0]["filters"]["series"]["groups"][0]])
+    ]
 
 
 def test_search_filter_flag_detection_is_dash_tolerant():
@@ -710,7 +715,7 @@ async def test_search_em_dash_flag_applies_source_filters():
     await service._cmd_search(update, context)
 
     rules_sql = cache.last_browse_kwargs.get("extra_where_sql")
-    assert rules_sql and "xf_filter_norm" in rules_sql
+    assert rules_sql and "xf_filter_keep" in rules_sql
     assert cache.last_browse_kwargs.get("search") == "breaking"
     text, _ = update.effective_message.replies[0]
     assert "source filters applied" in text

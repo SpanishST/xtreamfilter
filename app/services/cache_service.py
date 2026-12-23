@@ -7,12 +7,15 @@ import copy
 import json
 import logging
 import os
+import pickle
 import sqlite3
 import threading
 import time
+from array import array
+from collections import OrderedDict
 from datetime import datetime, timezone
 from collections.abc import Awaitable, Callable
-from itertools import batched
+from itertools import batched, product
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -28,9 +31,10 @@ from app.database import (
 )
 from app.journal import CONSOLE_ONLY, journal
 from app.live import announce
-from app.services.filter_service import register_filter_functions
+from app.services.filter_service import has_rules, register_filter_functions, source_rules_predicate
 from app.services.http_client import save_body
 from app.services.provider_gate import maybe_background_fetch
+from app.shared_reads import SharedReads
 from app.title_keys import SAVE_KEYS_SQL, TITLE_KEY, fill_title_keys, first_keys, title_key_changes, tmdb_number
 
 if TYPE_CHECKING:
@@ -72,6 +76,9 @@ _SHARE_BEFORE_GUIDE = 0.75
 _GUIDE_DOWNLOAD_SHARE = 0.7
 # While a list arrives or is saved, the pages are told this often at most.
 _PROGRESS_PACE_SECONDS = 0.5
+# Titles kept in memory for all the views together, at 8 bytes each.
+_MOST_LISTED_TITLES = 3_000_000
+_MOST_RECENT_VIEWS = 6
 
 # (key in the in-memory cache, content type, id field)
 _STREAM_LISTS = (
@@ -148,6 +155,8 @@ _ON_DISK = """CASE s.content_type
         SELECT 1 FROM download_history dh
         WHERE dh.source_id = s.source_id AND dh.content_type = 'series' AND dh.series_id = s.stream_id)
     ELSE 0 END"""
+# The index with all that sorting and filtering titles takes.
+_BY_TITLE = "INDEXED BY idx_streams_title"
 # A version in a JSON list of "source:series".
 _IN_LIST = "(s.source_id || ':' || s.stream_id) IN (SELECT value FROM json_each(?))"
 
@@ -207,6 +216,15 @@ class CacheService:
         #: Grows when a series gets more or fewer episodes.
         self._episode_totals_version = 0
         self._denormalized_checked = False
+        # The titles of a view, in order, as one row number each: a page is a part of it.
+        self._title_lists: OrderedDict[tuple, array] = OrderedDict()
+        #: The latest views, prepared again when the catalogue changes.
+        self._recent_views: OrderedDict[tuple, list] = OrderedDict()
+        #: Grows when the titles change, and not when the categories do.
+        self._titles_generation = 0
+        self._preparing: asyncio.Task | None = None
+        #: Every slow read that a page asks for goes through here.
+        self.reads = SharedReads()
         #: Started after every successful refresh, whoever asked for it.
         self.after_refresh: Callable[[], Awaitable[None]] | None = None
         self.after_refresh_tasks: set[asyncio.Task] = set()
@@ -599,10 +617,14 @@ class CacheService:
         if self._maintenance_active or refresh_active:
             return False
         self._maintenance_active = True
+        self.stop_preparing()
         return True
 
     def end_maintenance(self) -> None:
         self._maintenance_active = False
+        # The cleanup removes titles, and may number the others again.
+        self.invalidate_group_counts_cache()
+        self.prepare_browse_soon()
         self._start_waiting_refresh()
 
     async def prune_sources_to_ids(self, source_ids: set[str]) -> None:
@@ -620,6 +642,7 @@ class CacheService:
             await asyncio.to_thread(self._delete_other_sources_in_db, source_ids)
 
         self.invalidate_group_counts_cache()
+        self.prepare_browse_soon()
         await self.rebuild_stream_source_map()
         await asyncio.to_thread(self._rebuild_stream_index)
         announce("cache")
@@ -1113,15 +1136,14 @@ class CacheService:
                 "last_refresh": source_cache.get("last_refresh"),
             }
         async with self._db_write_lock:
-            counts = None
             try:
-                counts = await worker.call(
+                await worker.call(
                     "save_catalogue", on_progress, sources=sources, last_refresh=self._api_cache.get("last_refresh")
                 )
-            finally:
+            except BaseException:
                 self.invalidate_group_counts_cache()
-                with self._group_counts_lock:
-                    self._title_counts = counts
+                raise
+        await self.prepare_browse(worker, replace=True)
 
     # ------------------------------------------------------------------
     # Source-info injection & stream index
@@ -1325,14 +1347,103 @@ class CacheService:
             conn.close()
 
     def invalidate_group_counts_cache(self, titles_changed: bool = True) -> None:
-        """Drop cached browse group metadata after catalog data changes."""
+        """Forget what Browse remembers: everything, or only what depends on the categories."""
         with self._group_counts_lock:
             self._group_counts_generation += 1
-            self._group_counts_cache.clear()
-            self._rule_total_cache.clear()
-            self._kept_counts_cache.clear()
             if titles_changed:
+                self._titles_generation += 1
+                self._group_counts_cache.clear()
+                self._rule_total_cache.clear()
+                self._kept_counts_cache.clear()
+                self._title_lists.clear()
                 self._title_counts = None
+                return
+            for remembered in (self._group_counts_cache, self._title_lists):
+                for key in [key for key in remembered if key[-1]]:  # the category comes last
+                    del remembered[key]
+
+    # ------------------------------------------------------------------
+    # Browse, prepared in advance
+    # ------------------------------------------------------------------
+
+    @property
+    def browse_version(self) -> int:
+        """Changes with everything that Browse shows, except the downloads."""
+        return self._group_counts_generation
+
+    def _usual_views(self) -> list[list]:
+        """What Browse shows first for each type, and what was looked at lately, for compute_views()."""
+        sources = self.config_service.config.get("sources", [])
+        views: list[list] = [["title_counts", [], {}]]
+        current = [None]  # the rules in use, or none
+        for kind in ("vod", "series", "live"):
+            rules = source_rules_predicate({source.get("id"): source for source in sources}, [kind])
+            scope = {"extra_where_sql": rules[0], "extra_where_params": rules[1]} if rules else {}
+            read = "browse_streams_db" if kind == "live" else "browse_titles_db"
+            views.append([read, [[kind]], {"sort_by": "added", "per_page": 1, **scope}])
+            kept = rules if has_rules(sources, [kind]) else None
+            views.append(["browse_group_counts_db", [kind, "", True, kept], {}])
+            current.append(scope.get("extra_where_params"))
+        with self._group_counts_lock:
+            recent = list(self._recent_views.values())
+        return views + [view for view in recent if view[2].get("extra_where_params") in current]
+
+    def compute_views(self, views: list[list]) -> dict[str, Any]:
+        """Read each of *views*, and return all that is worth remembering. For the background process."""
+        for read, args, kwargs in views:
+            getattr(self, read)(*args, **kwargs)
+        return {
+            name: getattr(self, name)
+            for name in (
+                "_group_counts_cache", "_rule_total_cache", "_kept_counts_cache", "_title_lists", "_title_counts",
+            )
+        }
+
+    async def prepare_browse(self, worker: BackgroundWorker, replace: bool = False) -> None:
+        """Compute the usual views in the background, so that nobody waits for them.
+
+        With *replace*, the catalogue has just changed: what was remembered
+        serves until the new views are there.
+        """
+        prepared = None
+        generation = self._titles_generation
+        try:
+            path = worker.new_file()
+            await worker.call(
+                "prepare_browse", config=self.config_service.config, views=self._usual_views(), path=path
+            )
+            with open(path, "rb") as file:
+                prepared = pickle.load(file)
+        except Exception as exc:
+            # The catalogue is fine: the first visit will compute them.
+            logger.warning(f"Browse could not be prepared: {exc}")
+        finally:
+            current = generation == self._titles_generation
+            if replace:
+                self.invalidate_group_counts_cache()
+            if prepared is not None and current:
+                with self._group_counts_lock:
+                    self._title_counts = prepared.pop("_title_counts")
+                    for name, content in prepared.items():
+                        getattr(self, name).update(content)
+
+    def prepare_browse_soon(self) -> None:
+        """Prepare Browse without waiting for it. Asked for again meanwhile, it starts over."""
+        if not self._api_cache.get("sources"):
+            return
+
+        async def prepare() -> None:
+            async with BackgroundWorker(self.data_dir) as worker:
+                await self.prepare_browse(worker)
+
+        self.stop_preparing()
+        self._preparing = asyncio.create_task(prepare())
+
+    def stop_preparing(self) -> asyncio.Task | None:
+        """Returns what is left to wait for before its process is gone."""
+        if self._preparing is not None:
+            self._preparing.cancel()
+        return self._preparing
 
     # ------------------------------------------------------------------
     # What is downloaded
@@ -1432,8 +1543,8 @@ class CacheService:
         """The status as part of a cache key: every new download makes the counts old."""
         if download_status == "all":
             return download_status
-        last = conn.execute("SELECT MAX(id) FROM download_history").fetchone()[0] or 0
-        return f"{download_status}:{last}:{self._episode_totals_version}"
+        last, count = conn.execute("SELECT MAX(id), COUNT(*) FROM download_history").fetchone()
+        return f"{download_status}:{last or 0}:{count}:{self._episode_totals_version}"
 
     def title_counts(self) -> dict[str, dict[str, int]]:
         """Titles of each type by source, and under "" those of all sources, as Browse counts them."""
@@ -1448,7 +1559,7 @@ class CacheService:
             for source, grouping in (("''", ""), ("s.source_id", ", s.source_id")):
                 for row in conn.execute(
                     f"SELECT {source} AS source, s.content_type, COUNT(DISTINCT {TITLE_KEY}) AS cnt "
-                    f"FROM streams s GROUP BY s.content_type{grouping}"
+                    f"FROM streams s {_BY_TITLE} GROUP BY s.content_type{grouping}"
                 ):
                     counts.setdefault(row["source"], {})[row["content_type"]] = row["cnt"]
         finally:
@@ -1490,7 +1601,7 @@ class CacheService:
             conditions: list[str] = ["ci.category_id = ?"]
             params: list = [category_id]
         else:
-            from_clause = "streams s"
+            from_clause = "streams s" if news_days > 0 or max_added_days > 0 else f"streams s {_BY_TITLE}"
             if len(content_types) == 1:
                 conditions = ["s.content_type = ?"]
                 params = [content_types[0]]
@@ -1727,6 +1838,8 @@ class CacheService:
         extra_where_sql: str = "",
         extra_where_params: list | None = None,
         download: tuple[str, list] | None = None,
+        start_from: str = "",
+        by_title: bool = False,
     ) -> tuple[str, str, list]:
         """The (FROM, WHERE, params) of what Browse is asked to show.
 
@@ -1736,21 +1849,27 @@ class CacheService:
         two-phase strategy: 'fts' matches stream names via the FTS5
         index, 'group' falls back to a group-name LIKE scan, ''
         applies no search predicate. ``download`` comes from
-        _download_condition().
+        _download_condition(). ``start_from`` is for a few titles that are
+        already known: "title" or "row", whatever the caller looks them up by.
         """
         category_table = "category_cached_items" if category_mode == "automatic" else "category_manual_items"
         params: list = []
         if category_id:
+            tables = f"{category_table} ci JOIN streams s"
+            if start_from:
+                # SQLite follows the order of a CROSS JOIN.
+                tables = f"streams s {_BY_TITLE if start_from == 'title' else ''} CROSS JOIN {category_table} ci"
             from_clause = (
-                f"{category_table} ci JOIN streams s "
-                "ON s.source_id = ci.source_id "
+                f"{tables} ON s.source_id = ci.source_id "
                 "AND s.content_type = ci.content_type "
                 "AND s.stream_id = ci.stream_id"
             )
             conditions: list[str] = ["ci.category_id = ?"]
             params.append(category_id)
         else:
-            from_clause = "streams s"
+            # Left alone, SQLite may read every title from the table itself.
+            whole = not start_from and not (search_mode or news_days > 0 or max_added_days > 0)
+            from_clause = f"streams s {_BY_TITLE}" if by_title and whole or start_from == "title" else "streams s"
             if len(content_types) == 1:
                 conditions = ["s.content_type = ?"]
                 params.append(content_types[0])
@@ -1827,74 +1946,81 @@ class CacheService:
             order = f"MIN(lower(s.group_name)), {shown_name}"
         if download_status != "all":
             content_types = [kind for kind in content_types if kind != "live"]
-        limit = f"LIMIT {int(per_page)} OFFSET {(page - 1) * int(per_page)}" if per_page > 0 else ""
+        category = scope.get("category_id", "")
 
         conn = db_connect(self.db_path)
         try:
             self._ensure_denormalized(conn)
             register_filter_functions(conn)
-            having, having_params = "", []
-            if download_status != "all":
-                some = f"MAX({_ON_DISK})"
-                if download_status == "not_downloaded":
-                    having = f"HAVING s.content_type != 'live' AND {some} = 0"
-                else:
-                    having_params = [json.dumps(self._complete_series(conn, scope.get("source", "")))]
-                    if download_status == "partial":
-                        having = f"HAVING s.content_type = 'series' AND {some} = 1 AND MAX({_IN_LIST}) = 0"
-                    else:
-                        having = f"""HAVING s.content_type != 'live'
-                            AND CASE s.content_type WHEN 'series' THEN MAX({_IN_LIST}) ELSE {some} END = 1"""
-            searching = bool(scope.get("search")) and scope.get("tmdb_search_id") is None
-            total, keys = 0, []
-            # Groups are only searched when no title has the words in its name.
-            for search_mode in ("fts", "group") if searching else ("",):
-                from_clause, where, params = self._scope_sql(content_types, search_mode, **scope)
-                grouped = f"FROM {from_clause} WHERE {where} GROUP BY s.content_type, {TITLE_KEY} {having}"
-                keys = conn.execute(
-                    f"SELECT s.content_type, s.title_key, MAX(s.rowid) AS version, COUNT(*) OVER () AS total "
-                    f"{grouped} ORDER BY {order}, s.content_type, {TITLE_KEY} {limit}",
-                    params + having_params,
-                ).fetchall()
-                if keys:
-                    total = keys[0]["total"]
-                elif page > 1:
-                    total = conn.execute(
-                        f"SELECT COUNT(*) FROM (SELECT 1 {grouped})", params + having_params
-                    ).fetchone()[0]
-                if total:
-                    break
 
+            asked = {name: value for name, value in scope.items() if value and (category or name != "category_mode")}
+            recent = asked.get("news_days") or asked.get("max_added_days")
+            key = (
+                tuple(content_types), order, self._download_status_key(conn, download_status),
+                json.dumps(asked, sort_keys=True), int(time.time() // 3600) if recent else 0, category,
+            )
+            searching = bool(scope.get("search")) and scope.get("tmdb_search_id") is None
+            with self._group_counts_lock:
+                generation = self._group_counts_generation
+                rows = self._title_lists.get(key)
+                if rows is not None:
+                    self._title_lists.move_to_end(key)
+                if not (recent or searching or category or scope.get("tmdb_search_id")):
+                    view = {"sort_by": sort_by, "sort_order": sort_order, "download_status": download_status}
+                    self._recent_views[key[0], order, download_status, key[3]] = [
+                        "browse_titles_db", [content_types], {**view, "per_page": 1, **asked}
+                    ]
+                    self._recent_views.move_to_end((key[0], order, download_status, key[3]))
+                    if len(self._recent_views) > _MOST_RECENT_VIEWS:
+                        self._recent_views.popitem(last=False)
+            if rows is None:
+                rows = self._list_titles(conn, content_types, order, download_status, searching, scope)
+                self._remember_titles(key, rows, generation)
+            total = len(rows)
+            shown = rows[(page - 1) * per_page : page * per_page] if per_page > 0 else rows
+            found_rows = {
+                row["version"]: row
+                for row in conn.execute(
+                    "SELECT rowid AS version, content_type, title_key FROM streams "
+                    "WHERE rowid IN (SELECT value FROM json_each(?))",
+                    (json.dumps(shown.tolist()),),
+                )
+            }
+            keys = [found_rows[row] for row in shown if row in found_rows]
             versions: dict[tuple[str, str | int], list] = {
                 (row["content_type"], row["title_key"] or row["version"]): [] for row in keys
             }
             if keys:
-                wanted, extra = "", []
-                if per_page > 0:
-                    # A channel has no title key: it is found by its own row.
-                    wanted = (
-                        "AND (s.title_key IN (SELECT value FROM json_each(?)) "
-                        "OR s.rowid IN (SELECT value FROM json_each(?)))"
-                    )
-                    extra = [
-                        json.dumps([row["title_key"] for row in keys if row["title_key"]]),
-                        json.dumps([row["version"] for row in keys if not row["title_key"]]),
-                    ]
                 source_names = self.config_service.source_names()
-                for row in conn.execute(
-                    f"""
-                    SELECT s.rowid AS version, s.title_key, s.source_id, s.content_type, s.stream_id, s.name,
-                           s.added, s.rating, s.icon, s.tmdb_id, s.container_ext,
-                           COALESCE(NULLIF(s.group_name, ''), 'Unknown') AS group_name
-                    FROM {from_clause} WHERE {where} {wanted}
-                    ORDER BY s.stream_id
-                    """,
-                    params + extra,
+                # A channel has no title key: it is found by its own row.
+                wanted = (
+                    ("title", "s.title_key", [row["title_key"] for row in keys if row["title_key"]]),
+                    ("row", "s.rowid", [row["version"] for row in keys if not row["title_key"]]),
+                )
+                for search_mode, (start_from, column, values) in product(
+                    ("fts", "group") if searching else ("",), wanted
                 ):
-                    # The same number can be a movie on this page and a series on another.
-                    found = versions.get((row["content_type"], row["title_key"] or row["version"]))
-                    if found is not None:
-                        found.append(self._browse_item_from_row(row, source_names))
+                    if search_mode == "group" and start_from == "title" and any(versions.values()):
+                        break  # the names had the words
+                    if not values:
+                        continue
+                    from_clause, where, params = self._scope_sql(
+                        content_types, search_mode, start_from=start_from, **scope
+                    )
+                    for row in conn.execute(
+                        f"""
+                        SELECT s.rowid AS version, s.title_key, s.source_id, s.content_type, s.stream_id, s.name,
+                               s.added, s.rating, s.icon, s.tmdb_id, s.container_ext,
+                               COALESCE(NULLIF(s.group_name, ''), 'Unknown') AS group_name
+                        FROM {from_clause} WHERE {where} AND {column} IN (SELECT value FROM json_each(?))
+                        ORDER BY s.stream_id
+                        """,
+                        [*params, json.dumps(values)],
+                    ):
+                        # The same number can be a movie on this page and a series on another.
+                        found = versions.get((row["content_type"], row["title_key"] or row["version"]))
+                        if found is not None:
+                            found.append(self._browse_item_from_row(row, source_names))
 
             # The first version is the one proposed: the newest, then the first source.
             sources = self.config_service.config.get("sources", [])
@@ -1927,6 +2053,47 @@ class CacheService:
             }
         finally:
             conn.close()
+
+    def _list_titles(
+        self, conn, content_types: list[str], order: str, download_status: str, searching: bool, scope: dict
+    ) -> array:
+        """Every title of a view, in order, as the row number of one of its versions."""
+        having, having_params = "", []
+        if download_status != "all":
+            some = f"MAX({_ON_DISK})"
+            if download_status == "not_downloaded":
+                having = f"HAVING s.content_type != 'live' AND {some} = 0"
+            else:
+                having_params = [json.dumps(self._complete_series(conn, scope.get("source", "")))]
+                if download_status == "partial":
+                    having = f"HAVING s.content_type = 'series' AND {some} = 1 AND MAX({_IN_LIST}) = 0"
+                else:
+                    having = f"""HAVING s.content_type != 'live'
+                        AND CASE s.content_type WHEN 'series' THEN MAX({_IN_LIST}) ELSE {some} END = 1"""
+        rows = array("q")
+        # Groups are only searched when no title has the words in its name.
+        for search_mode in ("fts", "group") if searching else ("",):
+            from_clause, where, params = self._scope_sql(content_types, search_mode, by_title=True, **scope)
+            rows.extend(
+                row[0]
+                for row in conn.execute(
+                    f"SELECT MAX(s.rowid) FROM {from_clause} WHERE {where} "
+                    f"GROUP BY s.content_type, {TITLE_KEY} {having} ORDER BY {order}, s.content_type, {TITLE_KEY}",
+                    params + having_params,
+                )
+            )
+            if rows:
+                break
+        return rows
+
+    def _remember_titles(self, key: tuple, rows: array, generation: int) -> None:
+        with self._group_counts_lock:
+            if self._group_counts_generation != generation:
+                return
+            self._title_lists[key] = rows
+            size = sum(map(len, self._title_lists.values()))
+            while size > _MOST_LISTED_TITLES and len(self._title_lists) > 1:
+                size -= len(self._title_lists.popitem(last=False)[1])
 
     @staticmethod
     def _title_from_versions(versions: list[dict]) -> dict:

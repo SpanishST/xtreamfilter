@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import functools
+import json
 import re
 import unicodedata
+from collections.abc import Callable
 
 _WHITESPACE_RE = re.compile(r"\s+")
 
@@ -266,6 +268,9 @@ def safe_copy_category(cat) -> dict:
 XF_NORM = "xf_filter_norm"
 # matches_filter() itself, for the rules that XF_NORM() cannot express.
 XF_MATCH = "xf_filter_match"
+# should_include(), for a whole list of rules: a title is only looked at once.
+XF_KEEP = "xf_filter_keep"
+_KEEP_MEMO_CAP = 4096
 
 _TRANSLATABLE_MATCH_TYPES = {
     "exact", "contains", "not_contains", "starts_with", "ends_with", "all",
@@ -303,8 +308,56 @@ def _xf_match(value, match_type: str, pattern: str, case_sensitive: int) -> bool
     return matches_filter(value or "", rule)
 
 
+def _compile_test(rule: dict) -> Callable[[str, str], bool]:
+    """matches_filter() for one rule, as a function of the value and of its normalised form."""
+    match_type = rule.get("match", "contains")
+    if match_type in _TRANSLATABLE_MATCH_TYPES and not rule.get("case_sensitive"):
+        if match_type == "all":
+            return lambda _value, _norm: True
+        pattern = _normalise_filter_pattern(str(rule.get("value") or ""), False)
+        if not pattern:
+            return lambda _value, _norm: False
+        return {
+            "exact": lambda _value, norm: norm == pattern,
+            "contains": lambda _value, norm: pattern in norm,
+            "not_contains": lambda _value, norm: pattern not in norm,
+            "starts_with": lambda _value, norm: norm.startswith(pattern),
+            "ends_with": lambda _value, norm: norm.endswith(pattern),
+        }[match_type]
+    return lambda value, _norm: matches_filter(value, rule)
+
+
+@functools.lru_cache(maxsize=256)
+def _compile_keep(rules_json: str) -> Callable[[str | None], bool]:
+    include_rules, exclude_rules = split_rules(json.loads(rules_json))
+    includes = [_compile_test(rule) for rule in include_rules]
+    excludes = [_compile_test(rule) for rule in exclude_rules]
+    norm_of = make_xf_norm()
+    known: dict[str, bool] = {}  # thousands of titles share the name of their group
+
+    def keep(value: str | None) -> bool:
+        value = value or ""
+        answer = known.get(value)
+        if answer is None:
+            norm = norm_of(value)
+            answer = (not includes or any(test(value, norm) for test in includes)) and not any(
+                test(value, norm) for test in excludes
+            )
+            if len(known) >= _KEEP_MEMO_CAP:
+                known.clear()
+            known[value] = answer
+        return answer
+
+    return keep
+
+
+def _xf_keep(value, rules_json: str) -> bool:
+    return _compile_keep(rules_json)(value)
+
+
 def register_filter_functions(conn) -> None:
-    """Attach XF_NORM() and XF_MATCH() to a SQLite connection (idempotent, cheap)."""
+    """Attach the functions of the rules to a SQLite connection (idempotent, cheap)."""
+    conn.create_function(XF_KEEP, 2, _xf_keep, deterministic=True)
     conn.create_function(XF_NORM, 1, make_xf_norm(), deterministic=True)
     conn.create_function(XF_MATCH, 4, _xf_match, deterministic=True)
 
@@ -354,12 +407,11 @@ def _norm_atom(field_expr: str, rule: dict) -> tuple[str, list] | None:
 def _field_predicate(field_expr: str, rules: list[dict] | None) -> tuple[str, list]:
     """SQL of should_include() for one field; ('1', []) when no rules apply."""
     include_rules, exclude_rules = split_rules(rules)
-    includes = [rule_to_sql(field_expr, r) for r in include_rules]
-    excludes = [rule_to_sql(field_expr, r) for r in exclude_rules]
-    parts = ["(" + " OR ".join(sql for sql, _ in includes) + ")"] if includes else []
-    parts += [f"NOT ({sql})" for sql, _ in excludes]
-    params = [value for _, values in includes + excludes for value in values]
-    return (" AND ".join(parts) or "1", params)
+    if not include_rules and not exclude_rules:
+        return "1", []
+    fields = ("type", "match", "value", "case_sensitive")
+    kept = [{name: rule[name] for name in fields if name in rule} for rule in include_rules + exclude_rules]
+    return f"{XF_KEEP}({field_expr}, ?)", [json.dumps(kept)]
 
 
 def source_rules_predicate(

@@ -281,7 +281,7 @@ def test_older_database_is_upgraded(browse):
     conn = db_connect(browse.path)
     before = conn.execute("SELECT rowid, name_key, title_key FROM streams ORDER BY rowid").fetchall()
     conn.executescript(
-        "DROP INDEX idx_streams_title; ALTER TABLE streams DROP COLUMN title_key; ALTER TABLE streams DROP COLUMN name_key;"
+        "DROP INDEX idx_streams_title; DROP INDEX idx_streams_unfilled; ALTER TABLE streams DROP COLUMN title_key; ALTER TABLE streams DROP COLUMN name_key;"
     )
     init_db(browse.path)
     after = conn.execute("SELECT rowid, name_key, title_key FROM streams ORDER BY rowid").fetchall()
@@ -301,7 +301,7 @@ def test_browse_reads_only_the_index(browse):
 
     class _Spy:
         def execute(self, sql, params=()):
-            if "OVER ()" in sql:
+            if "FROM streams s" in sql:
                 seen.extend(row[3] for row in original(f"EXPLAIN QUERY PLAN {sql}", params))
             return original(sql, params)
 
@@ -312,4 +312,9 @@ def test_browse_reads_only_the_index(browse):
         patch.setattr(cache_service, "db_connect", lambda _path: _Spy())
         result = cache.browse_titles_db(["vod"], sort_by="added", per_page=10)
     assert result["total"] == 49
-    assert any("USING COVERING INDEX idx_streams_title" in step for step in seen), seen
+    reads = [step for step in seen if "streams" in step or " s " in step]
+    assert any("USING COVERING INDEX idx_streams_title" in step for step in reads), reads
+    # The titles on the page are the only ones read from the table.
+    assert {step for step in reads if "COVERING" not in step} == {
+        "SEARCH s USING INDEX idx_streams_title (content_type=? AND title_key=?)"
+    }

@@ -9,6 +9,7 @@ import contextlib
 import json
 import logging
 import os
+import pickle
 import queue
 import sys
 import threading
@@ -58,8 +59,8 @@ def read_list(_data_dir: str, _send: Send, path: str, key: str) -> dict:
     return {"count": len(items), "full": full.path, "slim": slim.path}
 
 
-def save_catalogue(data_dir: str, send: Send, sources: dict[str, dict], last_refresh: str | None) -> dict:
-    """Save the lists written by :func:`read_list`. Returns the number of titles of each source."""
+def save_catalogue(data_dir: str, send: Send, sources: dict[str, dict], last_refresh: str | None) -> None:
+    """Save the lists written by :func:`read_list`."""
     cache = CacheService(_config(data_dir))
     cache._api_cache["last_refresh"] = last_refresh
     catalogue = {
@@ -72,7 +73,6 @@ def save_catalogue(data_dir: str, send: Send, sources: dict[str, dict], last_ref
         for source_id, source in sources.items()
     }
     cache._save_cache_to_disk_sync(catalogue, lambda source_id, share: send("progress", [source_id, share]))
-    return cache.title_counts()
 
 
 def refresh_categories(data_dir: str, _send: Send, config: dict) -> list:
@@ -98,7 +98,16 @@ def merge_guide(
     )
 
 
-JOBS = {job.__name__: job for job in (read_list, save_catalogue, refresh_categories, merge_guide)}
+def prepare_browse(data_dir: str, _send: Send, config: dict, views: list[list], path: str) -> None:
+    """Read what Browse shows first, and leave it in *path* for the web server."""
+    prepared = CacheService(_config(data_dir, config)).compute_views(views)
+    with open(path, "wb") as file:
+        pickle.dump(prepared, file, pickle.HIGHEST_PROTOCOL)
+
+
+JOBS = {job.__name__: job for job in (read_list, save_catalogue, refresh_categories, merge_guide, prepare_browse)}
+# They write nothing to the database.
+_CAN_BE_CUT = {read_list.__name__, prepare_browse.__name__}
 
 
 class _Stopped(BaseException):
@@ -165,7 +174,7 @@ def main(data_dir: str) -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s", handlers=[_SendLogs(send)], force=True)
     for line in requests:
         request = json.loads(line)
-        requests.can_be_cut = request["job"] == read_list.__name__
+        requests.can_be_cut = request["job"] in _CAN_BE_CUT
         try:
             result = JOBS[request["job"]](data_dir, send, **request["arguments"])
         except Exception as exc:

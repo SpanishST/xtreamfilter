@@ -406,7 +406,7 @@ class CategoryService:
             conn.commit()
             # Membership changes alter browse totals/facets for category scopes.
             if self.cache_service is not None:
-                self.cache_service.invalidate_group_counts_cache()
+                self.cache_service.invalidate_group_counts_cache(titles_changed=False)
         except Exception as e:
             logger.error(f"Error saving categories to DB: {e}")
             raise
@@ -788,6 +788,8 @@ class CategoryService:
             logger.error(f"Error refreshing category {category_id}: {e}", exc_info=True)
         finally:
             conn.close()
+        if self.cache_service is not None:
+            self.cache_service.invalidate_group_counts_cache(titles_changed=False)
 
         return notifications
 
@@ -811,6 +813,8 @@ class CategoryService:
         """
         async with self._refresh_in_turn:
             await asyncio.to_thread(self._refresh_pattern_categories_internal, True)
+        if self.cache_service is not None:
+            self.cache_service.prepare_browse_soon()  # with the new rules
 
     async def refresh_single_pattern_category_async(self, category_id: str) -> None:
         notifications = await asyncio.to_thread(self._refresh_single_pattern_category_by_id, category_id)

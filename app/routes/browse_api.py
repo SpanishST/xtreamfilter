@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 
 from app.database import db_connect
 from app.dependencies import (
@@ -138,6 +138,7 @@ async def groups(
 
 @router.get("/api/browse/groups")
 async def api_browse_groups(
+    request: Request,
     type: str = Query("live"),
     source: str = Query(""),
     use_source_filters: bool = Query(False),
@@ -161,7 +162,9 @@ async def api_browse_groups(
         return {"groups": []}
     sources = cfg.config.get("sources", []) if use_source_filters else []
     rules = source_rules_predicate({s.get("id"): s for s in sources}, [type]) if has_rules(sources, [type]) else None
-    groups_list = await asyncio.to_thread(cache.browse_group_counts_db, type, source, True, rules)
+    groups_list = await cache.reads.run(
+        request, cache.browse_version, cache.browse_group_counts_db, type, source, True, rules
+    )
     return {"groups": groups_list}
 
 
@@ -202,6 +205,7 @@ async def channels(
 
 @router.get("/api/browse")
 async def api_browse(
+    request: Request,
     type: str = Query("live"),
     search: str = Query(""),
     group: str = Query(""),
@@ -279,7 +283,9 @@ async def api_browse(
     if predicate is not None:
         query["extra_where_sql"], query["extra_where_params"] = predicate
 
-    result = await asyncio.to_thread(
+    result = await cache.reads.run(
+        request,
+        cache.browse_version,
         cache.browse_titles_db if grouped else cache.browse_streams_db,
         content_types_to_query,
         page=page,

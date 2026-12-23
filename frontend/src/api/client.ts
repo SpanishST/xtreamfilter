@@ -53,8 +53,8 @@ export function whenSignedOut(act: () => void) {
   signedOut = act;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const init: RequestInit = { method };
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const init: RequestInit = { method, signal };
   if (body !== undefined) {
     init.headers = { "Content-Type": "application/json" };
     init.body = JSON.stringify(body);
@@ -68,8 +68,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return payload as T;
 }
 
-export function apiGet<T>(path: string): Promise<T> {
-  return request<T>("GET", path);
+/** With a signal, the server drops a slow answer that the page no longer waits for. */
+export function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> {
+  return request<T>("GET", path, undefined, signal);
 }
 
 export function apiSend<T>(

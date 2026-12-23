@@ -73,11 +73,18 @@ class FakeXtream:
         self.stalled = threading.Event()
         #: Whether a download can go on from where it stopped.
         self.resumable = True
+        #: Seconds that each list of the catalogue takes to arrive.
+        self.list_seconds = 0.0
+        #: The same for the TV guide, which is empty.
+        self.guide_seconds = 0.0
         #: Extra movies released while the tests run: (name, tmdb id).
         self.released: list[tuple[str, int]] = []
         #: Extra episodes added to the last season of every series.
         self.extra_episodes = 0
         self.requests: list[str] = []
+        # Read once: Browse proposes the newest version of a title first, so a second
+        # that passes between two accounts would change the source it proposes.
+        self._now = int(time.time())
         provider = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -110,7 +117,7 @@ class FakeXtream:
         return f"{self.url}/posters/{name}.jpg"
 
     def vod(self, account: str) -> list[dict]:
-        now = int(time.time())
+        now = self._now
         rows = [
             {
                 "stream_id": 1000 + index,
@@ -157,7 +164,7 @@ class FakeXtream:
         return rows
 
     def series(self, account: str) -> list[dict]:
-        now = int(time.time())
+        now = self._now
         return [
             {
                 "series_id": 500 + index,
@@ -262,9 +269,9 @@ class FakeXtream:
                 self._send(handler, 403, b"", "text/plain", body)
                 return
             data = json.dumps(self._api(account, query.get("action", [""])[0], query)).encode()
-            self._send(handler, 200, data, "application/json", body)
+            self._send(handler, 200, data, "application/json", body, self.list_seconds if "action" in query else 0)
         elif url.path == "/xmltv.php":
-            self._send(handler, 200, b'<?xml version="1.0"?><tv></tv>', "application/xml", body)
+            self._send(handler, 200, b'<?xml version="1.0"?><tv></tv>', "application/xml", body, self.guide_seconds)
         elif url.path.startswith("/posters/"):
             file = self.media_dir / "posters" / Path(url.path).name if self.media_dir else None
             if file and file.is_file():
@@ -281,12 +288,17 @@ class FakeXtream:
             self._send(handler, 404, b"", "text/plain", body)
 
     @staticmethod
-    def _send(handler, status: int, data: bytes, kind: str, body: bool) -> None:
+    def _send(handler, status: int, data: bytes, kind: str, body: bool, seconds: float = 0) -> None:
         handler.send_response(status)
         handler.send_header("Content-Type", kind)
         handler.send_header("Content-Length", str(len(data)))
         handler.end_headers()
-        if body:
+        if body and seconds:
+            size = len(data) // 10 + 1
+            for start in range(0, len(data), size):
+                handler.wfile.write(data[start : start + size])
+                time.sleep(seconds / 10)
+        elif body:
             handler.wfile.write(data)
 
     def _media(self, handler, path: str, body: bool) -> None:

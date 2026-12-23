@@ -10,6 +10,13 @@
 /* From here on, pages that are lists or forms use a second column. */
 @theme {
     --breakpoint-wide: 112.5rem;
+    /* Crosses a progress bar, to show that work goes on between two steps. */
+    --animate-sheen: sheen 1.8s ease-in-out infinite;
+    @keyframes sheen {
+        to {
+            transform: translateX(300%);
+        }
+    }
 }
 
 @theme inline {

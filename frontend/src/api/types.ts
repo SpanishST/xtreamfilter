@@ -688,6 +688,9 @@ export interface RefreshStepResult {
   label?: string;
   status?: string;
   count?: number;
+  /** Bytes received so far, and in the last refresh. 0 when unknown. */
+  received?: number;
+  expected?: number;
   duration_ms?: number | null;
   preserved_existing?: boolean;
   error?: { status_code?: number; message?: string; type?: string } | null;
@@ -712,6 +715,8 @@ export interface RefreshSourceResult {
   counts?: Record<string, number>;
   errors?: RefreshErrorEntry[];
   steps?: RefreshStepResult[];
+  /** Its TV guide, fetched after the catalogue when it is due. */
+  guide?: { status?: string; received?: number; expected?: number };
 }
 
 export interface RefreshSummary {
@@ -734,6 +739,7 @@ export interface RefreshProgress {
   phase?: string;
   percent?: number;
   current_step?: string;
+  current_source_name?: string;
   current_source?: number;
   total_sources?: number;
   started_at?: string | null;

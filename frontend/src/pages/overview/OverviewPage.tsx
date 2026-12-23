@@ -5,7 +5,7 @@ import { toast } from "sonner";
 
 import { useCacheStatusPanel, useSubscriptionInfos, useUpdateSource } from "@/api/hooks/settings";
 import { useSources } from "@/api/hooks/sources";
-import type { CacheStatusResponse, RefreshProgress, RefreshSourceResult, Source } from "@/api/types";
+import type { CacheStatusResponse, RefreshSourceResult, Source } from "@/api/types";
 import { PageHeader } from "@/components/common/PageHeader";
 import { Row, Section } from "@/components/common/Section";
 import { Loading, Problem } from "@/components/common/states";
@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 
 import { ConnectPlayer, PLAYER_ADDRESS } from "./ConnectPlayer";
 import { FirstRun } from "./FirstRun";
+import { RefreshProgressSection } from "./RefreshProgressSection";
 import { failureReason, whenRefreshed } from "./refreshText";
 import { SourcesTable } from "./SourcesTable";
 
@@ -27,15 +28,6 @@ const PARTS = [
   { key: "vod_streams", label: "Movies", short: "Movies", bar: "bg-vod" },
   { key: "series", label: "Series", short: "Series", bar: "bg-series" },
 ] as const;
-
-const STEP_NAMES: Record<string, string> = {
-  live_categories: "channel groups",
-  vod_categories: "movie groups",
-  series_categories: "series groups",
-  live_streams: "channels",
-  vod_streams: "movies",
-  series: "series",
-};
 
 function CatalogueSize({ status, sourceCount }: { status: CacheStatusResponse; sourceCount: number }) {
   const total = PARTS.reduce((sum, part) => sum + status.titles[part.key], 0);
@@ -72,56 +64,6 @@ function CatalogueSize({ status, sourceCount }: { status: CacheStatusResponse; s
           </div>
         ))}
       </dl>
-    </section>
-  );
-}
-
-function RefreshProgressSection({
-  progress,
-  onStop,
-  stopError,
-}: {
-  progress?: RefreshProgress;
-  onStop: () => void;
-  stopError: string | null;
-}) {
-  // Between two steps a source already carries the result of the last one, so
-  // trust its steps rather than its own status.
-  const running = progress?.source_results?.find((result) => result.steps?.some((item) => item.status === "running"));
-  const step = running?.steps?.find((item) => item.status === "running");
-  const done = progress?.summary?.processed_steps ?? 0;
-  const total = progress?.summary?.total_steps ?? 0;
-  const percent = Math.max(2, Math.min(100, progress?.percent ?? 0));
-  let label = "Getting ready";
-  if (progress?.status === "waiting") label = "Waiting for the current download to finish";
-  else if (progress?.phase === "categories") label = "Updating your categories";
-  else if (running) label = `Fetching ${running.source_name}`;
-  return (
-    <section aria-label="Refresh progress" className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="font-semibold">{label}</div>
-          <div className="text-sm text-muted-foreground tabular-nums">
-            {step && total > 0
-              ? `Step ${Math.min(done + 1, total)} of ${total}: ${STEP_NAMES[step.key ?? ""] ?? step.label}`
-              : "This takes a few minutes. You can keep using your current titles."}
-          </div>
-        </div>
-        <Button variant="outline" onClick={onStop}>
-          Stop
-        </Button>
-      </div>
-      <div
-        role="progressbar"
-        aria-label="Refresh"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(percent)}
-        className="h-[22px] overflow-hidden rounded-[7px] bg-secondary"
-      >
-        <div className="h-full rounded-[7px] bg-primary transition-[width] duration-500" style={{ width: `${percent}%` }} />
-      </div>
-      {stopError && <Problem error={stopError} />}
     </section>
   );
 }
@@ -200,8 +142,11 @@ export default function OverviewPage() {
         const source = active.find((item) => item.id === result.source_id);
         return source && (result.status === "failed" || result.status === "partial") ? [{ source, result }] : [];
       });
+  const onlyGuide = Boolean(status?.refresh_progress?.in_progress) && status?.refresh_progress?.phase === "guide";
   const text = refreshing
-    ? { title: "Refreshing your catalogue", sub: "Your current titles stay available meanwhile." }
+    ? onlyGuide
+      ? { title: "Updating your TV guide", sub: "Your catalogue is already up to date." }
+      : { title: "Refreshing your catalogue", sub: "Your current titles stay available meanwhile." }
     : status
       ? headline(status, failing, active.length, now)
       : { title: "Your catalogue", sub: "" };

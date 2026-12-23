@@ -172,6 +172,7 @@ def _empty_cart(request, provider):
     api = request.getfixturevalue("_server")
     provider.failing.clear()
     yield
+    provider.stalled.clear()
     # Cancelling moves on to the next file: empty the queue first.
     api.post("/api/cart/clear", json={"mode": "all"})
     api.post("/api/cart/cancel")
@@ -486,6 +487,36 @@ def test_long_tasks_are_followed_to_their_end(page: Page):
 
 
 @requires_spa
+@pytest.mark.parametrize("size", [DESKTOP, PHONE], ids=["desktop", "phone"])
+def test_a_refresh_shows_that_it_moves(page: Page, provider: FakeXtream, size: dict):
+    page.set_viewport_size(size)
+    page.goto("/")
+    expect(page.get_by_role("heading", level=1, name="Your catalogue is up to date")).to_be_visible()
+    provider.list_seconds, provider.guide_seconds = 1.5, 3
+    try:
+        page.get_by_role("button", name="Refresh now").locator("visible=true").click()
+        section = page.get_by_role("region", name="Refresh progress")
+        expect(section.locator(".animate-spin").first).to_be_visible()
+        expect(section.get_by_text("Fetching your sources")).to_be_visible(timeout=10_000)
+        for name in ("Strong", "Smarters", "Trex 2"):
+            expect(section.get_by_role("listitem").filter(has_text=name)).to_be_visible()
+        expect(section.get_by_text(re.compile("^Receiving .*B$")).first).to_be_visible(timeout=10_000)
+        assert page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") <= 0
+        bar = section.get_by_role("progressbar")
+        seen = set()
+        while len(seen) < 5:
+            seen.add(bar.get_attribute("aria-valuenow"))
+            page.wait_for_timeout(300)
+            assert bar.is_visible(), f"Only moved through {seen}"
+        provider.list_seconds = 0
+        expect(page.get_by_role("heading", level=1, name="Updating your TV guide")).to_be_visible(timeout=25_000)
+        expect(section.get_by_text(re.compile("^Receiving the guide, .*B$")).first).to_be_visible()
+    finally:
+        provider.list_seconds = provider.guide_seconds = 0
+    expect(page.get_by_role("heading", level=1, name="Your catalogue is up to date")).to_be_visible(timeout=25_000)
+
+
+@requires_spa
 def test_a_hidden_page_catches_up_when_it_comes_back(page: Page):
     def hide(hidden: bool) -> None:
         page.evaluate(
@@ -665,13 +696,15 @@ def test_search_and_source_narrow_a_category(page: Page):
 
 
 @requires_spa
-def test_download_a_movie(page: Page):
+def test_download_a_movie(page: Page, provider: FakeXtream):
     panel = _open_title(page, "Movies", "Orchard Line")
     expect(panel.get_by_text("Orchard Line (2026)/Orchard Line (2026).mkv")).to_be_visible()
+    provider.stalled.set()  # or the file could be there before the button is looked at
     panel.get_by_role("button", name="Add to cart").click()
     expect(page.get_by_text("1 movie added to the cart")).to_be_visible()
     expect(panel.get_by_role("button", name="In the cart")).to_be_disabled()
     panel.get_by_role("link", name="Open the cart").click()
+    provider.stalled.clear()
     expect(page.get_by_role("heading", name="Finished")).to_be_visible(timeout=20_000)
     # The cart is not empty: it lists what was downloaded.
     expect(page.get_by_role("heading", level=1, name="Nothing is waiting")).to_be_visible()
@@ -708,6 +741,7 @@ def test_a_refused_file_can_be_tried_again(page: Page, provider: FakeXtream):
     provider.failing["/1003.mkv"] = 403
     panel = _open_title(page, "Movies", "The Salt Road")
     panel.get_by_role("button", name="Add to cart").click()
+    expect(page.get_by_text("1 movie added to the cart")).to_be_visible()
     page.goto("/cart")
     expect(page.get_by_text("The source refused this file (error 403).")).to_be_visible(timeout=20_000)
     provider.failing.clear()
@@ -1202,6 +1236,7 @@ def test_testing_a_folder_does_not_save_it(page: Page, tmp_path: Path):
 
 @requires_spa
 def test_a_refresh_that_fails_at_once_is_shown_as_failed(page: Page):
+    _wait(lambda: not _get(page, "/api/cache/status")["refresh_in_progress"], seconds=60)
     status = _get(page, "/api/cache/status")
 
     def fail(route):

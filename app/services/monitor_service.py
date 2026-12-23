@@ -15,7 +15,9 @@ from rapidfuzz import fuzz, process
 
 from app.clock import now_iso
 from app.database import DB_NAME, db_connect
+from app.journal import journal
 from app.services.filter_service import UNKNOWN_GROUP, compile_filter_rules, normalize_name
+from app.services.http_client import network_problem
 from app.services.provider_gate import maybe_background_fetch
 from app.services.title_match import title_year, titles_conflict
 from app.services.xtream_service import compact_episode_info
@@ -602,6 +604,14 @@ class MonitorService:
                 return await self.xtream_service.fetch_series_episodes(*pair)
         except Exception as exc:
             logger.warning(f"Series monitoring: no episodes from {pair[0]} for series {pair[1]}: {exc}")
+            name = self._cfg.source_names().get(pair[0], pair[0])
+            journal(
+                "monitor",
+                f"{name} did not give the episodes of a series: the next check tries again",
+                {"series_id": pair[1], "reason": network_problem(exc)},
+                "warning",
+                quiet=(("no episodes", pair[0]), 6 * 3600),
+            )
             return None
 
     @staticmethod
@@ -740,7 +750,9 @@ class MonitorService:
                 self.cart_service.requeue_item(item)
                 item["monitor_retries"] = tries + 1
                 retried += 1
-                logger.info(f"Monitoring: trying '{item.get('name')}' again ({tries + 1}/{MAX_MONITOR_RETRIES})")
+                journal(
+                    "monitor", f"Failed download queued again: {item.get('name')} ({tries + 1}/{MAX_MONITOR_RETRIES})"
+                )
         if retried:
             self.cart_service.save_cart()
         return retried
@@ -824,7 +836,7 @@ class MonitorService:
                         logger.info(f"Series monitoring: {len(queued)} items queued but outside download window, waiting for schedule")
 
             total_new = sum(len(eps) for _, eps, _, _ in all_notifications)
-            logger.info(f"Series monitoring: check complete. {total_new} new episodes found.")
+            journal("monitor", f"Series check completed: {len(enabled)} checked, {total_new} new episode(s)")
             if getattr(self, 'log_service', None) and total_new > 0:
                 for series_name, new_eps, _, action in all_notifications:
                     ep_labels = []
@@ -1210,10 +1222,7 @@ class MonitorService:
 
         if queued_count > 0:
             self.cart_service.save_cart()
-            logger.info(
-                f"Series monitoring backfill: '{series_name}' — "
-                f"{queued_count} episodes queued for download"
-            )
+            journal("monitor", f"{queued_count} existing episode(s) of '{series_name}' queued for download")
             # Auto-start download worker when inside the download window
             queued = [i for i in self.cart_service.cart if i.get("status") == "queued"]
             if queued:
@@ -1693,7 +1702,7 @@ class MonitorService:
                 else:
                     logger.info(f"Movie monitoring: {len(queued)} item(s) queued but outside download window")
 
-        logger.info(f"Movie monitoring: check complete. {len(all_notifications)} movie(s) newly found.")
+        journal("monitor", f"Movie check completed: {len(watching)} awaited, {len(all_notifications)} found")
         if getattr(self, 'log_service', None) and all_notifications:
             for movie_name, _, _, action in all_notifications:
                 await self.log_service.log("monitor", "info", f"Movie '{movie_name}' is now available", {

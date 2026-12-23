@@ -17,7 +17,7 @@ export interface AppVersion {
 
 // ---- Logs ------------------------------------------------------------------
 
-export type LogCategory = "cache" | "cart" | "monitor";
+export type LogCategory = "cache" | "cart" | "monitor" | "settings" | "integrations" | "players" | "system";
 export type LogLevel = "info" | "warning" | "error";
 
 export interface LogEntry {
@@ -30,11 +30,7 @@ export interface LogEntry {
   details?: unknown;
 }
 
-export interface LogCounts {
-  cache: number;
-  cart: number;
-  monitor: number;
-}
+export type LogCounts = Record<LogCategory, number>;
 
 // ---- Sources & filters -----------------------------------------------------
 

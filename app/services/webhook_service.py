@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from app.database import adb_connect, adb_transaction, db_connect
+from app.journal import journal
 
 if TYPE_CHECKING:
     from app.services.config_service import ConfigService
@@ -341,6 +342,13 @@ class WebhookService:
             last_error=error,
         )
         logger.warning("Webhook delivery %s failed: %s", delivery["id"], error)
+        # Between the first try and the last one, the list of deliveries is enough.
+        details = {"event": delivery["event_name"], "reason": error, "attempts": attempts}
+        name = endpoint.get("name") or endpoint["id"]
+        if terminal:
+            journal("integrations", f"Webhook given up: {name}", details, "error")
+        elif attempts == 1:
+            journal("integrations", f"Webhook not delivered, new tries follow: {name}", details, "warning")
 
     async def deliver_due(self, limit: int = 20) -> int:
         deliveries = await self._due_deliveries(limit)

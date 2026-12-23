@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import uuid
 
 import httpx
@@ -9,6 +10,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from app.dependencies import get_cache_service, get_category_service, get_config_service
+from app.journal import journal
 from app.services.cache_service import CacheService
 from app.services.category_service import CategoryService
 from app.services.config_service import ConfigService, public_source, route_problem
@@ -63,6 +65,17 @@ async def test_source(request: Request, cfg: ConfigService = Depends(get_config_
     Body: ``{host, username, password}``. With ``source_id``, an empty password
     stands for the one saved for that source.
     """
+    answer = await _test_account(request, cfg)
+    refused = isinstance(answer, JSONResponse)
+    if not refused or answer.status_code != 400:  # 400: the form is not filled in yet
+        text = json.loads(answer.body)["message"] if refused else answer["message"]
+        level = "warning" if refused else "info"
+        journal("settings", f"Source test {'failed' if refused else 'succeeded'}", {"answer": text}, level)
+    return answer
+
+
+async def _test_account(request: Request, cfg: ConfigService) -> dict | JSONResponse:
+    """The answer to a test, an error being a ``JSONResponse``."""
     try:
         data = await request.json()
     except Exception:

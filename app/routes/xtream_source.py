@@ -6,7 +6,7 @@ import logging
 
 import httpx
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.responses import JSONResponse, Response
 
 from app.dependencies import (
     get_cache_service,
@@ -15,8 +15,10 @@ from app.dependencies import (
     get_http_client,
     get_m3u_service,
 )
+from app.player_log import note_player
 from app.redact import hide_secrets
 from app.responses import json_list_response
+from app.routes.stream_proxy import send_stream
 from app.services.cache_service import CacheService
 from app.services.config_service import RESERVED_ROUTES, ConfigService
 from app.services.epg_service import EpgService
@@ -29,7 +31,6 @@ from app.services.filter_service import (
 )
 from app.services.http_client import HttpClientService
 from app.services.m3u_service import M3uService
-from app.services.stream_service import proxy_stream
 from app.services.xtream_service import LIST_ACTIONS, login_answer, relayed_answer
 
 logger = logging.getLogger(__name__)
@@ -144,7 +145,7 @@ def _get_full_source_streams(action: str, source: dict, cache: CacheService) -> 
 # ------------------------------------------------------------------
 
 
-@router.get("/{source_route}/player_api.php")
+@router.get("/{source_route}/player_api.php", dependencies=[Depends(note_player)])
 async def player_api_source(
     source_route: str,
     request: Request,
@@ -213,7 +214,7 @@ async def player_api_source(
 # ------------------------------------------------------------------
 
 
-@router.get("/{source_route}/full/player_api.php")
+@router.get("/{source_route}/full/player_api.php", dependencies=[Depends(note_player)])
 async def player_api_source_full(
     source_route: str,
     request: Request,
@@ -279,8 +280,8 @@ async def player_api_source_full(
 # ------------------------------------------------------------------
 
 
-@router.get("/{source_route}/playlist.m3u")
-@router.get("/{source_route}/get.php")
+@router.get("/{source_route}/playlist.m3u", dependencies=[Depends(note_player)])
+@router.get("/{source_route}/get.php", dependencies=[Depends(note_player)])
 async def playlist_source(
     source_route: str,
     request: Request,
@@ -295,8 +296,8 @@ async def playlist_source(
     return await _playlist_answer(m3u, request, source, source_route, f"{source_route}_playlist.m3u")
 
 
-@router.get("/{source_route}/full/playlist.m3u")
-@router.get("/{source_route}/full/get.php")
+@router.get("/{source_route}/full/playlist.m3u", dependencies=[Depends(note_player)])
+@router.get("/{source_route}/full/get.php", dependencies=[Depends(note_player)])
 async def playlist_source_full(
     source_route: str,
     request: Request,
@@ -328,8 +329,8 @@ async def _playlist_answer(m3u: M3uService, request: Request, source: dict, rout
 # ------------------------------------------------------------------
 
 
-@router.get("/{source_route}/xmltv.php")
-@router.get("/{source_route}/epg.xml")
+@router.get("/{source_route}/xmltv.php", dependencies=[Depends(note_player)])
+@router.get("/{source_route}/epg.xml", dependencies=[Depends(note_player)])
 async def xmltv_source(
     source_route: str,
     cfg: ConfigService = Depends(get_config_service),
@@ -370,11 +371,7 @@ async def proxy_live_stream_source(
     source = cfg.get_source_by_route(source_route)
     if not source:
         return Response(content=f"Source route '{source_route}' not found", status_code=404)
-    host = source["host"].rstrip("/")
-    upstream_url = f"{host}/{source['username']}/{source['password']}/{stream_id}.{ext}"
-    if cfg.get_proxy_enabled():
-        return await proxy_stream(upstream_url, request, stream_type="live")
-    return RedirectResponse(url=upstream_url, status_code=302)
+    return await send_stream(request, cfg, source, "live", stream_id, ext)
 
 
 @router.get("/{source_route}/movie/{username}/{password}/{stream_id}")
@@ -388,11 +385,7 @@ async def proxy_movie_stream_source(
     source = cfg.get_source_by_route(source_route)
     if not source:
         return Response(content=f"Source route '{source_route}' not found", status_code=404)
-    host = source["host"].rstrip("/")
-    upstream_url = f"{host}/movie/{source['username']}/{source['password']}/{stream_id}.{ext}"
-    if cfg.get_proxy_enabled():
-        return await proxy_stream(upstream_url, request, stream_type="vod")
-    return RedirectResponse(url=upstream_url, status_code=302)
+    return await send_stream(request, cfg, source, "vod", stream_id, ext)
 
 
 @router.get("/{source_route}/series/{username}/{password}/{stream_id}")
@@ -406,11 +399,7 @@ async def proxy_series_stream_source(
     source = cfg.get_source_by_route(source_route)
     if not source:
         return Response(content=f"Source route '{source_route}' not found", status_code=404)
-    host = source["host"].rstrip("/")
-    upstream_url = f"{host}/series/{source['username']}/{source['password']}/{stream_id}.{ext}"
-    if cfg.get_proxy_enabled():
-        return await proxy_stream(upstream_url, request, stream_type="series")
-    return RedirectResponse(url=upstream_url, status_code=302)
+    return await send_stream(request, cfg, source, "series", stream_id, ext)
 
 
 # ------------------------------------------------------------------
@@ -431,11 +420,7 @@ async def proxy_live_stream_source_full(
     source = cfg.get_source_by_route(source_route)
     if not source:
         return Response(content=f"Source route '{source_route}' not found", status_code=404)
-    host = source["host"].rstrip("/")
-    upstream_url = f"{host}/{source['username']}/{source['password']}/{stream_id}.{ext}"
-    if cfg.get_proxy_enabled():
-        return await proxy_stream(upstream_url, request, stream_type="live")
-    return RedirectResponse(url=upstream_url, status_code=302)
+    return await send_stream(request, cfg, source, "live", stream_id, ext)
 
 
 @router.get("/{source_route}/full/movie/{username}/{password}/{stream_id}")
@@ -449,11 +434,7 @@ async def proxy_movie_stream_source_full(
     source = cfg.get_source_by_route(source_route)
     if not source:
         return Response(content=f"Source route '{source_route}' not found", status_code=404)
-    host = source["host"].rstrip("/")
-    upstream_url = f"{host}/movie/{source['username']}/{source['password']}/{stream_id}.{ext}"
-    if cfg.get_proxy_enabled():
-        return await proxy_stream(upstream_url, request, stream_type="vod")
-    return RedirectResponse(url=upstream_url, status_code=302)
+    return await send_stream(request, cfg, source, "vod", stream_id, ext)
 
 
 @router.get("/{source_route}/full/series/{username}/{password}/{stream_id}")
@@ -467,8 +448,4 @@ async def proxy_series_stream_source_full(
     source = cfg.get_source_by_route(source_route)
     if not source:
         return Response(content=f"Source route '{source_route}' not found", status_code=404)
-    host = source["host"].rstrip("/")
-    upstream_url = f"{host}/series/{source['username']}/{source['password']}/{stream_id}.{ext}"
-    if cfg.get_proxy_enabled():
-        return await proxy_stream(upstream_url, request, stream_type="series")
-    return RedirectResponse(url=upstream_url, status_code=302)
+    return await send_stream(request, cfg, source, "series", stream_id, ext)

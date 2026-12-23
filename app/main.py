@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from app.clock import convert_local_dates
 from app.compression import TextGZipMiddleware
 from app.database import DB_NAME, init_db
+from app.journal import JournalHandler, journal
 from app.migrate import run_migration_if_needed
 from app.redact import hide_secrets_in_logs
 from app.routes import (
@@ -118,7 +119,7 @@ async def download_schedule_loop(cart: CartService) -> None:
         try:
             if cart.start_if_allowed():
                 queued_count = len([i for i in cart.cart if i.get("status") == "queued"])
-                logger.info(f"Download queue started automatically: {queued_count} item(s)")
+                journal("cart", f"Download queue started automatically: {queued_count} item(s)")
             await asyncio.sleep(60)
         except asyncio.CancelledError:
             logger.info("Download schedule loop cancelled")
@@ -144,15 +145,24 @@ async def lifespan(app: FastAPI):
     # --- initialise SQLite DB (schema + JSON migration) ---
     db_path = os.path.join(data_dir, DB_NAME)
     init_db(db_path)
+
+    # --- the journal first, so that it tells what goes wrong below ---
+    cfg = ConfigService(data_dir)
+    log_svc = LogService(db_path, cfg)
+    journal_handler = JournalHandler(log_svc)
+    logging.getLogger().addHandler(journal_handler)
+
     run_migration_if_needed(db_path, data_dir)
     convert_local_dates(db_path)
 
     # --- instantiate services (minimal init before yield) ---
-    cfg = ConfigService(data_dir)
     cfg.load()
-
-    log_svc = LogService(db_path, cfg)
     await log_svc.prune_old_logs()
+    journal(
+        "system",
+        f"XtreamFilter {health.APP_VERSION} started",
+        {"sources": len(cfg.get_sources()), "enabled_sources": len(cfg.get_enabled_sources())},
+    )
 
     http = HttpClientService()
 
@@ -273,7 +283,9 @@ async def lifespan(app: FastAPI):
         pass
     await database_maintenance.shutdown()
     await http.close()
-    logger.info("Application shutdown complete")
+    journal("system", "XtreamFilter stopped")
+    logging.getLogger().removeHandler(journal_handler)
+    await asyncio.to_thread(log_svc.close)
 
 
 # ---------------------------------------------------------------------------
@@ -289,7 +301,15 @@ app.add_middleware(TextGZipMiddleware, minimum_size=1024)
 # Middleware — ensure UTF-8 charset on JSON responses
 @app.middleware("http")
 async def add_utf8_charset(request: Request, call_next):
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        # The pattern of the address, not the address: that of a stream holds an account.
+        path = getattr(request.scope.get("route"), "path", "an unknown address")
+        journal(
+            "system", f"Request failed: {request.method} {path}", {"error": f"{type(exc).__name__}: {exc}"}, "error"
+        )
+        raise
     ct = response.headers.get("content-type", "")
     if "application/json" in ct and "charset" not in ct:
         response.headers["content-type"] = "application/json; charset=utf-8"

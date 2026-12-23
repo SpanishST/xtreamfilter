@@ -18,6 +18,7 @@ from app.dependencies import (
     get_notification_service,
     get_webhook_service,
 )
+from app.journal import journal
 from app.models.config import ContentTypes, SetupPayload
 from app.models.xtream import PLAYER_PROFILES
 from app.services.cart_service import CartService
@@ -68,6 +69,12 @@ async def delete_webhook(endpoint_id: str, webhooks: WebhookService = Depends(ge
     return {"status": "ok"}
 
 
+def _tell_test(what: str, ok: bool, answer: str) -> None:
+    """Write the result of a test asked for in the settings."""
+    outcome = "succeeded" if ok else "failed"
+    journal("integrations", f"{what} test {outcome}", {"answer": answer}, "info" if ok else "warning")
+
+
 async def _json_object(request: Request) -> dict:
     """The JSON object sent with a request, empty when there is none."""
     try:
@@ -92,6 +99,8 @@ async def test_webhook(
         return JSONResponse(status_code=404, content={"status": "error", "message": str(exc).strip("'")})
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
+    name = next((hook["name"] for hook in webhooks.list_endpoints() if hook["id"] == endpoint_id), "not saved yet")
+    _tell_test(f"Webhook ({name})", bool(result.get("ok")), result.get("message", ""))
     if not result.get("ok"):
         return JSONResponse(status_code=502, content={"status": "error", **result})
     return {"status": "ok", **result}
@@ -311,10 +320,13 @@ async def test_telegram_notification(
         }
         response = await client.post(url, json=payload)
         result = response.json()
-        if response.status_code == 200 and result.get("ok"):
+        ok = response.status_code == 200 and bool(result.get("ok"))
+        _tell_test("Telegram", ok, result.get("description") or f"HTTP {response.status_code}")
+        if ok:
             return {"status": "ok", "message": "Test notification sent successfully"}
         return JSONResponse(status_code=400, content={"status": "error", "message": f"Telegram API error: {result.get('description', 'Unknown error')}"})
     except Exception as e:
+        _tell_test("Telegram", False, str(e) or type(e).__name__)
         return JSONResponse(status_code=500, content={"status": "error", "message": f"Failed to send test: {e}"})
 
 
@@ -421,6 +433,7 @@ async def test_jellyfin_connection(
         api_key = None
 
     result = await jellyfin.test_connection(base_url=base_url, api_key=api_key)
+    _tell_test("Jellyfin", bool(result.get("ok")), result.get("message", ""))
     if result.get("ok"):
         return {
             "status": "ok",
@@ -513,6 +526,7 @@ async def create_download_folder_api(request: Request, cfg: ConfigService = Depe
     data = await request.json()
     try:
         _, target = resolve_download_destination(cfg.download_path, data.get("path", ""))
+        is_new = not os.path.isdir(target)
         os.makedirs(target, exist_ok=True)
     except (TypeError, ValueError) as exc:
         return JSONResponse(status_code=400, content={"error": str(exc)})
@@ -523,6 +537,8 @@ async def create_download_folder_api(request: Request, cfg: ConfigService = Depe
         if target != os.path.realpath(cfg.download_path)
         else ""
     )
+    if is_new:
+        journal("settings", f"Download folder created: {relative_path}")
     return {"status": "ok", "path": relative_path}
 
 @router.get("/api/options/download_path")

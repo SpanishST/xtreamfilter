@@ -13,7 +13,9 @@ from lxml import etree
 
 from app.clock import now_iso
 from app.database import DB_NAME, db_connect
+from app.journal import CONSOLE_ONLY, journal
 from app.services.filter_service import UNKNOWN_GROUP, build_category_map, compile_filter_rules
+from app.services.http_client import network_problem
 from app.services.provider_gate import maybe_background_fetch
 
 if TYPE_CHECKING:
@@ -116,11 +118,17 @@ class EpgService:
                     )
                     return response.content
                 else:
-                    logger.warning(
-                        f"Failed to fetch EPG from source '{source.get('name', source['id'])}': HTTP {response.status_code}"
+                    journal(
+                        "cache",
+                        f"No guide from {source.get('name', source['id'])}",
+                        {"reason": f"HTTP {response.status_code}"},
+                        "warning",
                     )
         except Exception as e:
-            logger.error(f"Error fetching EPG from source '{source.get('name', source['id'])}': {e}")
+            logger.error(f"Error fetching EPG from source '{source.get('name', source['id'])}': {e}", extra=CONSOLE_ONLY)
+            journal(
+                "cache", f"No guide from {source.get('name', source['id'])}", {"reason": network_problem(e)}, "warning"
+            )
         return None
 
     def _get_filtered_epg_ids_for_source(self, source: dict) -> set | None:
@@ -196,6 +204,9 @@ class EpgService:
             if root is None:
                 # No usable answer: keep what the last guide had for this source.
                 logger.warning(f"No guide received from source '{source.get('name', source_id)}', keeping its previous one")
+                if epg_data:
+                    reason = {"reason": "The answer holds no channel and no programme"}
+                    journal("cache", f"No guide from {source.get('name', source_id)}", reason, "warning")
                 if previous is None:
                     previous = self._read_guide_file()
                 root = previous
@@ -265,7 +276,7 @@ class EpgService:
             if merged is None:
                 # The date stays as it was, so that the next check tries again.
                 self._epg_cache["data"] = True
-                logger.warning("EPG refresh failed: no source sent a guide")
+                journal("cache", "Guide refresh failed: no source sent a guide", level="error")
                 return
             total_stats, size = merged
 
@@ -273,12 +284,14 @@ class EpgService:
                 self._epg_cache["data"] = True  # sentinel — bytes live on disk only
                 self._epg_cache["last_refresh"] = last_refresh
 
-            logger.info(
-                f"EPG refresh complete. Total: {total_stats['channels_included']} channels, "
-                f"{total_stats['programmes_included']} programmes. Size: {size} bytes"
+            journal(
+                "cache",
+                f"Guide refresh completed: {total_stats['channels_included']} channels, "
+                f"{total_stats['programmes_included']} programmes",
+                {"sources": len(enabled_sources), "size_bytes": size, **total_stats},
             )
-        except Exception as e:
-            logger.error(f"EPG refresh failed: {e}")
+        except Exception:
+            logger.exception("Guide refresh failed")
         finally:
             async with self._epg_cache_lock:
                 self._epg_cache["refresh_in_progress"] = False

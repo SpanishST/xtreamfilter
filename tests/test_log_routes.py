@@ -10,6 +10,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from app.database import DB_NAME, init_db
+from app.journal import AREAS
 from app.services.config_service import ConfigService
 from app.services.log_service import LogService
 
@@ -177,7 +178,7 @@ class TestGetLogCounts:
     def test_empty_counts(self, client):
         r = client.get("/api/logs/counts")
         assert r.status_code == 200
-        assert r.json() == {"cache": 0, "cart": 0, "monitor": 0}
+        assert r.json() == dict.fromkeys(AREAS, 0)
 
     def test_populated_counts(self, client, log_app):
         _, svc = log_app
@@ -188,7 +189,7 @@ class TestGetLogCounts:
 
         r = client.get("/api/logs/counts")
         assert r.status_code == 200
-        assert r.json() == {"cache": 2, "cart": 1, "monitor": 1}
+        assert r.json() == {**dict.fromkeys(AREAS, 0), "cache": 2, "cart": 1, "monitor": 1}
 
 
 # -------------------------------------------------------------------

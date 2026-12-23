@@ -264,6 +264,27 @@ def test_menu_moves_between_pages(page: Page):
 
 
 @requires_spa
+@pytest.mark.parametrize("size", [DESKTOP, PHONE], ids=["desktop", "phone"])
+def test_logs_tell_what_was_just_done(page: Page, size: dict):
+    page.set_viewport_size(size)
+    name = f"Evening {size['width']}"
+    created = page.request.post("/api/categories", data={"name": name, "content_types": ["vod"]}).json()
+    page.request.delete(f"/api/categories/{created['category']['id']}")
+    page.goto("/logs")
+    line = page.get_by_role("button").filter(has_text=f"Category created: {name}")
+    areas = page.get_by_role("group", name="Area")
+    expect(areas.get_by_role("button", name="All", exact=True)).to_have_attribute("aria-pressed", "true")
+    expect(line).to_contain_text("Settings")
+    line.click()
+    expect(page.get_by_text("manual", exact=True)).to_be_visible()
+    areas.get_by_role("button", name="Settings").click()
+    expect(line).to_be_visible()
+    areas.get_by_role("button", name="System").click()
+    expect(page.get_by_text(re.compile(r"XtreamFilter .* started"))).to_be_visible()
+    expect(line).to_have_count(0)
+
+
+@requires_spa
 def test_light_mode_is_kept(page: Page):
     def background() -> int:
         return page.evaluate("() => Number(getComputedStyle(document.body).backgroundColor.match(/\\d+/)[0])")

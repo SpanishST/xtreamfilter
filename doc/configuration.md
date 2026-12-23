@@ -75,6 +75,26 @@ curl -X POST http://localhost:8080/api/options/proxy \
   -d '{"enabled": true}'
 ```
 
+## Logs
+
+The **Logs** page (`/logs`) tells what XtreamFilter did, newest first. Choose an area, or **All**:
+
+| Area | What it holds |
+| --- | --- |
+| Refresh | Catalogue and guide refreshes, sources that sent no guide, a cancelled refresh, a cleared catalogue |
+| Cart | Queue changes, downloads, retries, moves, download hours, and the alerts about them |
+| Monitor | Series and movies added, changed or removed, every check and what it found |
+| Settings | Sources, filter rules, categories and options: what changed, with the old and the new value |
+| Integrations | Telegram bot, Jellyfin scans, webhooks that could not be delivered, and the tests of each |
+| Players | Players that connect, what they play, and streams that fail, with the address of the player |
+| System | Start and stop, database cleanup, and unexpected errors |
+
+- Usernames, passwords, tokens, keys and webhook addresses are never written: the page only says that they changed.
+- A player that asks for the same thing many times gives one line: a stream is written again after 30 minutes without a request, a connection after 6 hours. An unexpected error that repeats is written once an hour.
+- Entries are deleted after the time chosen in **Keep for** (30 days by default), once a day.
+
+The console (`docker logs`) shows the same lines, and more technical ones.
+
 ## Filtering
 
 Filters are configured per source and per content type.

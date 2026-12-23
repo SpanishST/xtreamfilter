@@ -11,6 +11,9 @@ import threading
 import time
 import uuid
 
+from app.config_changes import config_changes
+from app.journal import journal
+
 logger = logging.getLogger(__name__)
 
 
@@ -91,6 +94,8 @@ class ConfigService:
         self.config_file = os.path.join(data_dir, "config.json")
         self._config: dict = self._default_config()
         self._save_lock = threading.Lock()
+        #: The configuration as last read or saved, to tell what a save changes.
+        self._known_text = ""
 
     # ------------------------------------------------------------------
     # Defaults
@@ -213,11 +218,13 @@ class ConfigService:
                 config.setdefault("content_types", {"live": True, "vod": True, "series": True})
 
                 self._config = config
+                self._known_text = ""  # what loading fills in is not a change
                 if self._number_sources(config):
                     try:
                         self.save()
                     except OSError as exc:
                         logger.warning(f"Could not save the numbers given to the sources: {exc}")
+                self._known_text = json.dumps(self._config, indent=2)
                 return self._config
 
             except (OSError, json.JSONDecodeError, KeyError) as e:
@@ -225,6 +232,7 @@ class ConfigService:
                 self._keep_unreadable_config()
 
         self._config = default
+        self._known_text = json.dumps(self._config, indent=2)
         return self._config
 
     def reload(self) -> dict:
@@ -306,6 +314,17 @@ class ConfigService:
                 except OSError:
                     pass
                 raise
+            before, self._known_text = self._known_text, text
+        if before and before != text:
+            self._tell_changes(json.loads(before), json.loads(text))
+
+    @staticmethod
+    def _tell_changes(before: dict, after: dict) -> None:
+        try:
+            for message, details in config_changes(before, after):
+                journal("settings", message, details)
+        except Exception:  # the settings are saved: the journal must not say otherwise
+            logger.exception("Could not tell what changed in the settings")
 
     @property
     def config(self) -> dict:

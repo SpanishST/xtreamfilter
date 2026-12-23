@@ -24,6 +24,7 @@ import httpx
 
 from app.clock import now_iso
 from app.database import DB_NAME, db_connect
+from app.journal import CONSOLE_ONLY, journal
 from app.models.xtream import PLAYER_PROFILES
 from app.services.config_service import resolve_download_destination
 from app.services.monitor_service import _normalize_imdb_id, _normalize_tmdb_id
@@ -1764,7 +1765,8 @@ class CartService:
             item["error"] = None
         if interrupted:
             self.save_cart()
-            logger.info("Queued %d interrupted download(s) again", len(interrupted))
+            names = {"items": [item.get("name", "Unknown") for item in interrupted]}
+            journal("cart", f"{len(interrupted)} interrupted download(s) put back in the queue", names, "warning")
         return len(interrupted)
 
     async def shutdown(self) -> None:
@@ -1872,7 +1874,7 @@ class CartService:
 
             # Check download schedule (skip if force-started by user)
             if not self._force_started and not self.is_in_download_window():
-                logger.info("Outside download window, worker pausing until next slot")
+                journal("cart", f"Download hours are over: {len(queued)} item(s) wait for the next ones")
                 break
 
             item = queued[0]
@@ -2458,7 +2460,7 @@ class CartService:
 
         except Exception as e:
             reason = str(e) or type(e).__name__
-            logger.error(f"Download error for {item.get('name')}: {reason}")
+            logger.error(f"Download error for {item.get('name')}: {reason}", extra=CONSOLE_ONLY)
             if item.get("status") == "completed":
                 return  # the file is in place, only what follows it went wrong
             if not item.get("retried_once"):
@@ -2527,7 +2529,7 @@ class CartService:
             safe_makedirs(dest_dir)
         except Exception as e:
             logger.exception(
-                "[MOVE] safe_makedirs failed for '%s' (dest_dir=%s)", item_name, dest_dir
+                "[MOVE] safe_makedirs failed for '%s' (dest_dir=%s)", item_name, dest_dir, extra=CONSOLE_ONLY
             )
             item["status"] = "move_failed"
             item["error"] = f"Cannot create destination directory: {e}"
@@ -2581,7 +2583,7 @@ class CartService:
                     if src_hash and dst_hash and src_hash != dst_hash:
                         logger.error(
                             "[MOVE] Data integrity check failed after copy2 for '%s': "
-                            "src_hash=%s dst_hash=%s", item_name, src_hash[:16], dst_hash[:16],
+                            "src_hash=%s dst_hash=%s", item_name, src_hash[:16], dst_hash[:16], extra=CONSOLE_ONLY,
                         )
                         try:
                             os.remove(part_path)
@@ -2594,7 +2596,7 @@ class CartService:
                     copy_error = cexc
                     logger.exception(
                         "[MOVE] shutil.copy2 fallback failed for '%s' (%s -> %s)",
-                        item_name, temp_path, file_path,
+                        item_name, temp_path, file_path, extra=CONSOLE_ONLY,
                     )
         if not moved:
             detail = f"move={move_error!r}"
@@ -2611,7 +2613,7 @@ class CartService:
         if not os.path.exists(part_path):
             logger.error(
                 "[MOVE] Destination file missing after move for '%s' (expected %s)",
-                item_name, file_path,
+                item_name, file_path, extra=CONSOLE_ONLY,
             )
             item["status"] = "move_failed"
             item["error"] = "Destination file missing after move operation"
@@ -2635,7 +2637,7 @@ class CartService:
         if dest_size != temp_size:
             logger.error(
                 "[MOVE] Size mismatch for '%s' (temp=%d, dest=%d) — removing dest, preserving temp",
-                item_name, temp_size, dest_size,
+                item_name, temp_size, dest_size, extra=CONSOLE_ONLY,
             )
             try:
                 os.remove(part_path)
@@ -2649,7 +2651,7 @@ class CartService:
         try:
             os.replace(part_path, file_path)
         except OSError as exc:
-            logger.exception("[MOVE] Could not rename '%s' to '%s'", part_path, file_path)
+            logger.exception("[MOVE] Could not rename '%s' to '%s'", part_path, file_path, extra=CONSOLE_ONLY)
             if not os.path.exists(temp_path):
                 try:
                     shutil.move(part_path, temp_path)
@@ -2681,14 +2683,11 @@ class CartService:
         try:
             result = await self.jellyfin_service.trigger_library_refresh(trigger)
         except Exception as exc:
-            logger.error(f"Jellyfin refresh failed after {trigger} trigger: {exc}")
-            return
+            logger.error(f"Jellyfin refresh failed after {trigger} trigger: {exc}", extra=CONSOLE_ONLY)
+            result = {"message": str(exc) or type(exc).__name__}
         if not result.get("ok", False) and not result.get("skipped", False):
-            logger.warning(
-                "Jellyfin refresh failed after %s trigger: %s",
-                trigger,
-                result.get("message", "Unknown error"),
-            )
+            reason = {"reason": result.get("message", "Unknown error"), "after": trigger}
+            journal("integrations", "Jellyfin library scan could not be started", reason, "error")
 
     async def _finalize_completed_download(self, item: dict) -> None:
         file_path = item.get("file_path")
@@ -2722,6 +2721,15 @@ class CartService:
             },
         )
         self._webhook_queue_item_ids.clear()
+        if statuses:
+            counts = {status: statuses.count(status) for status in ("completed", "failed", "move_failed", "cancelled")}
+            problem = counts["failed"] or counts["move_failed"]
+            journal(
+                "cart",
+                f"Download queue finished: {counts['completed']} of {len(statuses)} item(s) downloaded",
+                counts,
+                "warning" if problem else "info",
+            )
         await self.notification_service.send_download_queue_complete_notification(self._download_cart)
         await self._trigger_jellyfin_refresh("queue")
         if self.config_service.config.get("options", {}).get("download_clear_on_queue_complete", False):

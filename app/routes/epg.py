@@ -7,16 +7,17 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import Response
 
 from app.dependencies import get_epg_service
+from app.player_log import note_player
 from app.services.epg_service import EpgService
 
 router = APIRouter(tags=["epg"])
 
 
-@router.get("/xmltv.php")
-@router.get("/merged/xmltv.php")
-@router.get("/merged/epg.xml")
-@router.get("/full/xmltv.php")
-@router.get("/full/epg.xml")
+@router.get("/xmltv.php", dependencies=[Depends(note_player)])
+@router.get("/merged/xmltv.php", dependencies=[Depends(note_player)])
+@router.get("/merged/epg.xml", dependencies=[Depends(note_player)])
+@router.get("/full/xmltv.php", dependencies=[Depends(note_player)])
+@router.get("/full/epg.xml", dependencies=[Depends(note_player)])
 async def get_merged_xmltv(epg: EpgService = Depends(get_epg_service)):
     data = await asyncio.to_thread(epg.get_epg_data)
     if data:

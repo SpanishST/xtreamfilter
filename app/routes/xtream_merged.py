@@ -13,6 +13,7 @@ from app.dependencies import (
     get_config_service,
     get_http_client,
 )
+from app.player_log import note_player
 from app.redact import hide_secrets
 from app.responses import json_list_response
 from app.services.cache_service import CacheService
@@ -43,8 +44,8 @@ router = APIRouter(tags=["xtream-merged"])
 _GUIDE_ACTIONS = frozenset(("get_short_epg", "get_simple_data_table"))
 
 
-@router.get("/player_api.php")
-@router.get("/merged/player_api.php")
+@router.get("/player_api.php", dependencies=[Depends(note_player)])
+@router.get("/merged/player_api.php", dependencies=[Depends(note_player)])
 async def player_api_merged(
     request: Request,
     cfg: ConfigService = Depends(get_config_service),
@@ -56,7 +57,7 @@ async def player_api_merged(
     return await _answer(request, cfg.get_enabled_sources(), base, cfg, http, cache, cat_svc)
 
 
-@router.get("/full/player_api.php")
+@router.get("/full/player_api.php", dependencies=[Depends(note_player)])
 async def player_api_full(
     request: Request,
     cfg: ConfigService = Depends(get_config_service),

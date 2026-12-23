@@ -11,6 +11,9 @@ import httpx
 from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
 
+from app.player_log import note_stream_problem
+from app.services.http_client import network_problem
+
 logger = logging.getLogger(__name__)
 
 # Live stream: immediate passthrough — no proxy-side buffering.
@@ -31,6 +34,13 @@ HEADERS = {
     "Accept-Encoding": "gzip, deflate",
     "Connection": "keep-alive",
 }
+
+
+def _cut_reason(exc: Exception) -> str:
+    """Why a stream stopped before its end."""
+    if isinstance(exc, httpx.ReadError):
+        return "The source cut the stream"
+    return network_problem(exc)
 
 
 async def proxy_stream(upstream_url: str, request: Request, stream_type: str = "live") -> Response:
@@ -60,6 +70,9 @@ async def proxy_stream(upstream_url: str, request: Request, stream_type: str = "
         client = httpx.AsyncClient(timeout=timeout, follow_redirects=True)
         req = client.build_request("GET", upstream_url, headers=upstream_headers)
         upstream_response = await client.send(req, stream=True)
+
+        if upstream_response.status_code >= 400 and upstream_response.status_code != 416:
+            note_stream_problem(request, f"The source answered HTTP {upstream_response.status_code}")
 
         response_headers: dict[str, str] = {}
         # For live we deliberately strip every header that would advertise
@@ -92,10 +105,8 @@ async def proxy_stream(upstream_url: str, request: Request, stream_type: str = "
                     async for chunk in upstream_response.aiter_bytes(chunk_size=LIVE_CHUNK_SIZE):
                         if chunk:
                             yield chunk
-                except httpx.ReadError:
-                    logger.debug("Live upstream read interrupted")
-                except Exception:
-                    pass
+                except Exception as exc:
+                    note_stream_problem(request, _cut_reason(exc))
                 finally:
                     await upstream_response.aclose()
                     await client.aclose()
@@ -175,11 +186,12 @@ async def proxy_stream(upstream_url: str, request: Request, stream_type: str = "
                     bytes_sent += len(out_chunk)
                     yield out_chunk
 
-            except httpx.ReadError:
+            except httpx.ReadError as exc:
+                note_stream_problem(request, _cut_reason(exc))
                 while buffer:
                     yield buffer.popleft()
-            except Exception:
-                pass
+            except Exception as exc:
+                note_stream_problem(request, _cut_reason(exc))
             finally:
                 await upstream_response.aclose()
                 await client.aclose()
@@ -191,11 +203,14 @@ async def proxy_stream(upstream_url: str, request: Request, stream_type: str = "
             media_type=response_headers.get("content-type", "application/octet-stream"),
         )
 
-    except httpx.TimeoutException:
+    except httpx.TimeoutException as e:
+        note_stream_problem(request, network_problem(e))
         return Response(content="Upstream timeout", status_code=504)
-    except httpx.ConnectError:
+    except httpx.ConnectError as e:
+        note_stream_problem(request, network_problem(e))
         return Response(content="Upstream connection error", status_code=502)
     except Exception as e:
+        note_stream_problem(request, network_problem(e))
         return Response(content=f"Proxy error: {e}", status_code=500)
 
 
@@ -361,11 +376,14 @@ async def transcode_stream(
         )
 
         async def generate_transcode():
+            started = failed = False
             try:
                 while True:
                     chunk = await process.stdout.read(TRANSCODE_CHUNK_SIZE)
                     if not chunk:
+                        failed = not started
                         break
+                    started = True
                     yield chunk
             except Exception as e:
                 logger.error(f"Transcode stream error: {e}")
@@ -377,7 +395,10 @@ async def transcode_stream(
                 await process.wait()
                 stderr = await process.stderr.read()
                 if stderr:
-                    logger.warning(f"ffmpeg transcode stderr: {stderr.decode(errors='replace')[:500]}")
+                    problem = stderr.decode(errors="replace")[:500]
+                    logger.warning(f"ffmpeg transcode stderr: {problem}")
+                    if failed:
+                        note_stream_problem(request, f"Conversion failed: {problem}")
 
         return StreamingResponse(
             generate_transcode(),

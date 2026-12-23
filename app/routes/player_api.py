@@ -12,6 +12,7 @@ from app.dependencies import (
     get_cache_service,
     get_config_service,
 )
+from app.player_log import note_stream
 from app.services.cache_service import CacheService
 from app.services.config_service import ConfigService
 from app.services.stream_service import proxy_stream, transcode_stream
@@ -252,6 +253,7 @@ async def player_transcode_stream(
         return Response(content="Source not found", status_code=404)
 
     upstream_url = _build_upstream_url(source, content_type, stream_id, ext)
+    note_stream(request, source, content_type, stream_id)
     is_live = content_type == "live"
     return await transcode_stream(
         upstream_url, request, is_live=is_live,
@@ -282,5 +284,6 @@ async def player_proxy_stream(
         ext = "ts" if content_type == "live" else "mp4"
 
     upstream_url = _build_upstream_url(source, content_type, stream_id, ext)
+    note_stream(request, source, content_type, stream_id)
     stream_type = "live" if content_type == "live" else content_type
     return await proxy_stream(upstream_url, request, stream_type=stream_type)

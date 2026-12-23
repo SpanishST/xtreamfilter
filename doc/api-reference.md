@@ -87,6 +87,16 @@
 | `/api/options/proxy` | `GET`, `POST` | Get or set proxy mode |
 | `/api/options/refresh_interval` | `GET`, `POST` | Get or set background refresh interval |
 
+## Logs APIs
+
+Areas are `cache`, `cart`, `monitor`, `settings`, `integrations`, `players`, and `system`.
+
+| Endpoint | Method | Description |
+| --- | --- | --- |
+| `/api/logs` | `GET` | List entries, newest first; supports `category` (an area), `level` (`info`, `warning`, `error`), `limit` (up to 500), and `offset` |
+| `/api/logs` | `DELETE` | Delete every entry, or those of one `category` |
+| `/api/logs/counts` | `GET` | Number of entries of each area |
+
 ## Integration APIs
 
 ### Telegram

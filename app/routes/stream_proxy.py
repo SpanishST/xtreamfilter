@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse, Response
 
 from app.dependencies import get_config_service
+from app.player_log import note_stream
 from app.services.config_service import ConfigService
 from app.services.stream_service import proxy_stream
 from app.services.xtream_service import decode_virtual_id
@@ -15,10 +16,11 @@ router = APIRouter(tags=["stream-proxy"])
 _FOLDERS = {"live": "", "vod": "/movie", "series": "/series"}
 
 
-async def _send_stream(request: Request, cfg: ConfigService, source: dict | None, content_type: str, original_id, ext: str):
+async def send_stream(request: Request, cfg: ConfigService, source: dict | None, content_type: str, original_id, ext: str):
     """Relay a stream of *source*, or redirect to it when the proxy is off."""
     if not source:
         return Response(content="Source not found", status_code=404)
+    note_stream(request, source, content_type, original_id)
     host = source["host"].rstrip("/")
     upstream_url = f"{host}{_FOLDERS[content_type]}/{source['username']}/{source['password']}/{original_id}.{ext}"
     if cfg.get_proxy_enabled():
@@ -28,7 +30,7 @@ async def _send_stream(request: Request, cfg: ConfigService, source: dict | None
 
 async def _send_merged(request: Request, cfg: ConfigService, content_type: str, stream_id: str, ext: str):
     number, original_id = decode_virtual_id(stream_id)
-    return await _send_stream(request, cfg, cfg.get_source_by_number(number), content_type, original_id, ext)
+    return await send_stream(request, cfg, cfg.get_source_by_number(number), content_type, original_id, ext)
 
 
 # ------------------------------------------------------------------

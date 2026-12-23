@@ -11,8 +11,10 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 
 from app.clock import now_iso
+from app.config_changes import differences
 from app.database import DB_NAME, db_connect
 from app.dependencies import get_cart_service, get_config_service, get_monitor_service, get_xtream_service
+from app.journal import journal
 from app.services.config_service import ConfigService
 from app.services.filter_service import normalize_name
 from app.services.monitor_service import (  # noqa: F401 - _normalize_imdb_id used in series dup checks
@@ -39,6 +41,12 @@ def _normalize_tmdb_id(value) -> str | None:
 
 def _episode_key(season, episode_num) -> tuple:
     return (str(season if season is not None else ""), _safe_episode_num(episode_num))
+
+
+def _tell_edit(name: str, before: dict, entry: dict, data: dict) -> None:
+    """Write in the journal what an edit changed, if anything."""
+    if changes := differences(before, entry, [field for field in data if field in entry]):
+        journal("monitor", f"Monitoring changed: {name}", changes)
 
 
 def _with_current_names(entry: dict, names: dict[str, str]) -> dict:
@@ -232,6 +240,7 @@ async def add_monitored(
 
     monitor._monitored_series.append(entry)
     monitor.save_monitored()
+    journal("monitor", f"Series monitored: {series_name}", {"action": action, "scope": scope, "season": season_filter})
 
     # Immediately queue existing episodes if a backfill option was requested
     queued_count = 0
@@ -255,6 +264,7 @@ async def update_monitored(monitor_id: str, request: Request, monitor: MonitorSe
         if entry.get("id") == monitor_id:
             # What defines the known episodes, to see whether the edit changes it.
             before = await monitor.rule_before_edit(entry)
+            previous = dict(entry)
 
             if "enabled" in data:
                 entry["enabled"] = bool(data["enabled"])
@@ -298,6 +308,7 @@ async def update_monitored(monitor_id: str, request: Request, monitor: MonitorSe
 
             await monitor.refresh_known_after_edit(entry, before)
             monitor.save_monitored()
+            _tell_edit(entry.get("series_name", ""), previous, entry, data)
 
             # Trigger backfill if requested (only makes sense when action involves download)
             backfill = data.get("backfill", "none")
@@ -320,11 +331,13 @@ async def delete_monitored(monitor_id: str, monitor: MonitorService = Depends(ge
     original_len = len(monitor._monitored_series)
     for entry in monitor._monitored_series:
         if entry.get("id") == monitor_id:
+            name = entry.get("series_name", "")
             entry["enabled"] = False  # a check under way must not go on with it
     monitor._monitored_series[:] = [m for m in monitor._monitored_series if m.get("id") != monitor_id]
     if len(monitor._monitored_series) == original_len:
         return JSONResponse(status_code=404, content={"error": "Monitored entry not found"})
     monitor.save_monitored()
+    journal("monitor", f"Series no longer monitored: {name}")
     return {"status": "ok"}
 
 
@@ -350,7 +363,8 @@ async def rebuild_known_episodes(monitor_id: str, monitor: MonitorService = Depe
         except Exception as e:
             problem = str(e)
         if problem:
-            logger.warning(f"Known episodes of '{entry.get('series_name', '?')}' not rebuilt: {problem}")
+            name = entry.get("series_name", "?")
+            journal("monitor", f"Known episodes not rebuilt: {name}", {"reason": problem}, "warning")
             return JSONResponse(
                 status_code=502,
                 content={"error": f"Failed to rebuild snapshot: {problem}"},
@@ -360,6 +374,7 @@ async def rebuild_known_episodes(monitor_id: str, monitor: MonitorService = Depe
             monitor.forget_stale_downloads(entry)
 
         monitor.save_monitored()
+        journal("monitor", f"Known episodes rebuilt: {entry.get('series_name', '?')}", {"known_episodes": len(known)})
         return {
             "status": "ok",
             "known_episodes_count": len(entry.get("known_episodes", [])),
@@ -373,6 +388,7 @@ async def trigger_monitor_check(monitor: MonitorService = Depends(get_monitor_se
     if monitor._check_in_progress:
         return JSONResponse(status_code=409, content={"status": "skipped", "message": "Monitoring check already in progress"})
 
+    journal("monitor", "Monitoring check started by hand")
     asyncio.create_task(monitor.check_all())
     return {"status": "ok", "message": "Monitoring check started"}
 
@@ -553,6 +569,12 @@ async def redownload_episodes(
 
     src = config_svc.get_source_by_id(source_id)
     src_name = src.get("name", source_id) if src else source_id
+    if queued_count:
+        journal(
+            "cart",
+            f"{queued_count} episode(s) of '{series_name}' to download again",
+            {"source": src_name, "already_in_cart": skipped_in_cart},
+        )
 
     return {
         "status": "ok",
@@ -789,6 +811,7 @@ async def add_monitored_movie(
 
     monitor._monitored_movies.append(entry)
     monitor.save_monitored_movies()
+    journal("monitor", f"Movie awaited: {entry['movie_name']}", {"action": action})
     return {"status": "ok", "entry": entry}
 
 
@@ -802,6 +825,7 @@ async def update_monitored_movie(
     for entry in monitor._monitored_movies:
         if entry.get("id") != movie_id:
             continue
+        previous = dict(entry)
         if "enabled" in data:
             entry["enabled"] = bool(data["enabled"])
         if "action" in data and data["action"] in ("notify", "download", "both"):
@@ -838,6 +862,7 @@ async def update_monitored_movie(
             raw = data["custom_category_ids"]
             entry["custom_category_ids"] = [str(c) for c in raw if c] if isinstance(raw, list) else []
         monitor.save_monitored_movies()
+        _tell_edit(entry.get("movie_name", ""), previous, entry, data)
         return {"status": "ok", "entry": entry}
     return JSONResponse(status_code=404, content={"error": "Movie monitor entry not found"})
 
@@ -850,9 +875,11 @@ async def delete_monitored_movie(
     original_len = len(monitor._monitored_movies)
     for entry in monitor._monitored_movies:
         if entry.get("id") == movie_id:
+            name = entry.get("movie_name", "")
             entry["enabled"] = False  # a check under way must not go on with it
     monitor._monitored_movies[:] = [m for m in monitor._monitored_movies if m.get("id") != movie_id]
     if len(monitor._monitored_movies) == original_len:
         return JSONResponse(status_code=404, content={"error": "Movie monitor entry not found"})
     monitor.save_monitored_movies()
+    journal("monitor", f"Movie no longer awaited: {name}")
     return {"status": "ok"}

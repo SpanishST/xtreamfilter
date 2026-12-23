@@ -13,12 +13,22 @@ import { NativeSelect } from "@/components/ui/input";
 import { dayKey, dayLabel, errorText, formatClock, formatCount } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
+type Area = LogCategory | "";
+
 const AREAS: { value: LogCategory; label: string }[] = [
   { value: "cache", label: "Refresh" },
   { value: "cart", label: "Cart" },
   { value: "monitor", label: "Monitor" },
+  { value: "settings", label: "Settings" },
+  { value: "integrations", label: "Integrations" },
+  { value: "players", label: "Players" },
+  { value: "system", label: "System" },
 ];
 const RETENTION_DAYS = [7, 30, 90, 365];
+
+function areaLabel(area: string): string {
+  return AREAS.find((item) => item.value === area)?.label ?? area;
+}
 
 function factLabel(key: string): string {
   const text = key.replace(/_/g, " ");
@@ -38,7 +48,7 @@ function factValue(value: unknown): string {
   return String(value);
 }
 
-function LogRow({ entry }: { entry: LogEntry }) {
+function LogRow({ entry, showArea }: { entry: LogEntry; showArea: boolean }) {
   const [open, setOpen] = useState(false);
   const { details } = entry;
   const facts: [string, unknown][] =
@@ -68,6 +78,7 @@ function LogRow({ entry }: { entry: LogEntry }) {
           </strong>
         )}
         {entry.message}
+        {showArea && <span className="block text-sm text-muted-foreground">{areaLabel(entry.category)}</span>}
       </span>
     </>
   );
@@ -96,10 +107,9 @@ function LogRow({ entry }: { entry: LogEntry }) {
   );
 }
 
-function ClearLogs({ area }: { area: LogCategory }) {
+function ClearLogs({ area }: { area: Area }) {
   const [asking, setAsking] = useState(false);
   const clear = useClearLogs();
-  const name = AREAS.find((item) => item.value === area)?.label.toLowerCase();
   const run = (category?: LogCategory) =>
     clear.mutate(category, {
       onSuccess: () => setAsking(false),
@@ -114,13 +124,17 @@ function ClearLogs({ area }: { area: LogCategory }) {
   }
   return (
     <span className="ml-auto flex flex-wrap items-center justify-end gap-2.5">
-      <span role="alert">Delete the {name} logs, or everything?</span>
+      <span role="alert">
+        {area ? `Delete the ${areaLabel(area).toLowerCase()} logs, or everything?` : "Delete the logs of every area?"}
+      </span>
       <Button variant="outline" autoFocus onClick={() => setAsking(false)}>
         Keep them
       </Button>
-      <Button variant="destructive" disabled={clear.isPending} onClick={() => run(area)}>
-        This area
-      </Button>
+      {area && (
+        <Button variant="destructive" disabled={clear.isPending} onClick={() => run(area)}>
+          This area
+        </Button>
+      )}
       <Button variant="danger" disabled={clear.isPending} onClick={() => run()}>
         All areas
       </Button>
@@ -129,7 +143,7 @@ function ClearLogs({ area }: { area: LogCategory }) {
 }
 
 export default function LogsPage() {
-  const [area, setArea] = useState<LogCategory>("cache");
+  const [area, setArea] = useState<Area>("");
   const [level, setLevel] = useState<LogLevel | "">("");
   const counts = useLogCounts();
   const logs = useLogs({ category: area, level });
@@ -154,14 +168,17 @@ export default function LogsPage() {
     <>
       <PageHeader title="Logs" sub="What XtreamFilter did, newest first. Updates every 10 seconds." />
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-        <Segmented<LogCategory>
+        <Segmented<Area>
           label="Area"
           value={area}
           onChange={setArea}
-          options={AREAS.map((item) => ({
-            value: item.value,
-            label: counts.data ? `${item.label} ${formatCount(counts.data[item.value])}` : item.label,
-          }))}
+          options={[
+            { value: "", label: "All" },
+            ...AREAS.map((item) => ({
+              value: item.value,
+              label: counts.data ? `${item.label} ${formatCount(counts.data[item.value])}` : item.label,
+            })),
+          ]}
         />
         <div className="flex flex-wrap items-center gap-2.5">
           <NativeSelect
@@ -204,7 +221,7 @@ export default function LogsPage() {
         level ? (
           <Empty title="Nothing at this level" sub="That's usually good news." />
         ) : (
-          <Empty title="Nothing logged yet" sub="Refreshes, downloads and monitoring show up here." />
+          <Empty title="Nothing logged yet" sub="Everything XtreamFilter does shows up here." />
         )
       ) : (
         days.map((entries) => (
@@ -212,7 +229,7 @@ export default function LogsPage() {
             <h2 className="pb-2.5 text-[17px] font-semibold">{dayLabel(entries[0].timestamp)}</h2>
             <ul>
               {entries.map((entry) => (
-                <LogRow key={entry.id} entry={entry} />
+                <LogRow key={entry.id} entry={entry} showArea={area === ""} />
               ))}
             </ul>
           </section>

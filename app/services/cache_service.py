@@ -23,6 +23,7 @@ from app.database import (
     backfill_streams_denormalized_sql,
     db_connect,
 )
+from app.journal import CONSOLE_ONLY, journal
 from app.services.filter_service import register_filter_functions
 from app.services.provider_gate import maybe_background_fetch
 from app.title_keys import SAVE_KEYS_SQL, TITLE_KEY, fill_title_keys, first_keys, title_key_changes, tmdb_number
@@ -1116,6 +1117,10 @@ class CacheService:
         self._stream_index = idx
         logger.debug(f"Built stream index with {len(idx)} entries")
 
+    def stream(self, content_type: str, source_id: str, stream_id: str) -> dict | None:
+        """One channel, movie or series of the catalogue."""
+        return self._stream_index.get((content_type, source_id, stream_id))
+
     def get_streams_by_ids(self, content_type: str, id_set: set[tuple[str, str]]) -> list[dict]:
         """Return stream dicts for a set of (stream_id, source_id) pairs.
 
@@ -2182,7 +2187,9 @@ class CacheService:
                             "attempt": attempt + 1,
                             "duration_ms": elapsed_ms,
                         }
-                        logger.error(f"Invalid JSON for {action}: {exc} (attempt {attempt + 1}/{retries + 1})")
+                        logger.error(
+                            f"Invalid JSON for {action}: {exc} (attempt {attempt + 1}/{retries + 1})", extra=CONSOLE_ONLY
+                        )
                         if attempt < retries:
                             await asyncio.sleep(2**attempt)
                         continue
@@ -2197,7 +2204,8 @@ class CacheService:
                         }
                         logger.error(
                             f"Unexpected payload for {action}: {type(data).__name__} "
-                            f"(attempt {attempt + 1}/{retries + 1})"
+                            f"(attempt {attempt + 1}/{retries + 1})",
+                            extra=CONSOLE_ONLY,
                         )
                         if attempt < retries:
                             await asyncio.sleep(2**attempt)
@@ -2231,7 +2239,7 @@ class CacheService:
                     "attempt": attempt + 1,
                     "duration_ms": int((time.time() - start_time) * 1000),
                 }
-                logger.error(f"Timeout fetching {action} (attempt {attempt + 1}/{retries + 1})")
+                logger.error(f"Timeout fetching {action} (attempt {attempt + 1}/{retries + 1})", extra=CONSOLE_ONLY)
             except httpx.RemoteProtocolError as e:
                 last_error = {
                     "type": "protocol_error",
@@ -2239,7 +2247,9 @@ class CacheService:
                     "attempt": attempt + 1,
                     "duration_ms": int((time.time() - start_time) * 1000),
                 }
-                logger.error(f"Protocol error fetching {action}: {e} (attempt {attempt + 1}/{retries + 1})")
+                logger.error(
+                    f"Protocol error fetching {action}: {e} (attempt {attempt + 1}/{retries + 1})", extra=CONSOLE_ONLY
+                )
             except httpx.ReadError as e:
                 last_error = {
                     "type": "read_error",
@@ -2247,7 +2257,9 @@ class CacheService:
                     "attempt": attempt + 1,
                     "duration_ms": int((time.time() - start_time) * 1000),
                 }
-                logger.error(f"Read error fetching {action}: {e} (attempt {attempt + 1}/{retries + 1})")
+                logger.error(
+                    f"Read error fetching {action}: {e} (attempt {attempt + 1}/{retries + 1})", extra=CONSOLE_ONLY
+                )
             except httpx.ConnectError as e:
                 last_error = {
                     "type": "connection_error",
@@ -2255,7 +2267,7 @@ class CacheService:
                     "attempt": attempt + 1,
                     "duration_ms": int((time.time() - start_time) * 1000),
                 }
-                logger.error(f"Connection error fetching {action}: {e}")
+                logger.error(f"Connection error fetching {action}: {e}", extra=CONSOLE_ONLY)
                 break
             except Exception as e:
                 last_error = {
@@ -2264,7 +2276,7 @@ class CacheService:
                     "attempt": attempt + 1,
                     "duration_ms": int((time.time() - start_time) * 1000),
                 }
-                logger.error(f"Error fetching {action}: {e}")
+                logger.error(f"Error fetching {action}: {e}", extra=CONSOLE_ONLY)
                 break
             if attempt < retries:
                 await asyncio.sleep(2**attempt)
@@ -2491,6 +2503,7 @@ class CacheService:
             finally:
                 self._refresh_cancel_requested = False
                 self._refresh_cancel_reason = ""
+            journal("cache", "Cache refresh cancelled", {"reason": reason}, "warning")
             return True
 
         progress = self.load_refresh_progress()
@@ -2844,7 +2857,7 @@ class CacheService:
                     self._api_cache["last_refresh"] = datetime.now(timezone.utc).isoformat()
                 final_status = "failed"
         except Exception as exc:
-            logger.error(f"Cache refresh failed unexpectedly: {exc}")
+            logger.error(f"Cache refresh failed unexpectedly: {exc}", extra=CONSOLE_ONLY)
             await self._log_activity("error", f"Cache refresh failed unexpectedly: {exc}")
             progress["last_error"] = progress.get("last_error") or str(exc)
             final_status = "failed" if persistence_failed else ("partial" if any_source_updated else "failed")
@@ -2922,6 +2935,7 @@ class CacheService:
         self.invalidate_group_counts_cache()
         async with self._db_write_lock:
             await asyncio.to_thread(self._clear_catalogue_in_db)
+        journal("cache", "Catalogue cleared", level="warning")
 
     def _clear_catalogue_in_db(self) -> None:
         conn = db_connect(self.db_path)

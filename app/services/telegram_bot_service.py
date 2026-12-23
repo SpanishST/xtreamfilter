@@ -34,6 +34,7 @@ from telegram.ext import (
 )
 
 from app.clock import now_iso
+from app.journal import journal
 from app.services.filter_service import normalize_name, source_rules_predicate
 
 if TYPE_CHECKING:
@@ -335,7 +336,7 @@ class TelegramBotService:
             self._note_failure("failed to start polling", exc)
             return False
         self._poll_error = None
-        logger.info("Interactive Telegram bot polling started")
+        journal("integrations", f"Telegram bot started as @{self._bot_username}")
         return True
 
     async def _keep_trying(self) -> None:
@@ -370,7 +371,7 @@ class TelegramBotService:
             if application.running:
                 await application.stop()
             await application.shutdown()
-            logger.info("Interactive Telegram bot stopped")
+            journal("integrations", "Telegram bot stopped")
         except Exception as exc:
             logger.error(f"Error while stopping the interactive Telegram bot: {exc}")
 
@@ -432,6 +433,7 @@ class TelegramBotService:
         chat_id = str(chat.id)
         if self._is_authorized(chat_id):
             return chat_id
+        self._tell_refused(chat_id)
         try:
             await message.reply_text(
                 "⛔ You are not authorized to use this bot.\n\n"
@@ -442,6 +444,15 @@ class TelegramBotService:
         except TelegramError as exc:
             logger.error(f"Failed to send Telegram unauthorized reply: {exc}")
         return None
+
+    @staticmethod
+    def _tell_refused(chat_id: str) -> None:
+        journal(
+            "integrations",
+            f"Telegram chat {chat_id} tried to use the bot without being allowed to",
+            level="warning",
+            quiet=(("telegram chat", chat_id), 24 * 3600),
+        )
 
     async def _reply(self, update: Update, text: str, reply_markup: InlineKeyboardMarkup | None = None) -> None:
         message = update.effective_message
@@ -854,6 +865,7 @@ class TelegramBotService:
         if not started:
             await self._reply(update, "⛔ Could not start the refresh (already running or busy).")
             return
+        journal("cache", "Cache refresh asked for from Telegram")
         await self._reply(update, "🔄 Cache refresh started in the background.")
 
     # ------------------------------------------------------------------
@@ -868,6 +880,7 @@ class TelegramBotService:
         chat = update.effective_chat
         chat_id = str(user.id) if user is not None else (str(chat.id) if chat is not None else "")
         if not self._is_authorized(chat_id):
+            self._tell_refused(chat_id)
             try:
                 await query.answer("Not authorized", show_alert=False)
             except TelegramError:
@@ -1015,6 +1028,7 @@ class TelegramBotService:
             entry["known_episodes"] = []
         monitor._monitored_series.append(entry)
         monitor.save_monitored()
+        journal("monitor", f"Series monitored from Telegram: {series_name}")
         await self._edit(
             query,
             f"📡 Now monitoring <b>{_esc(_trunc(series_name, 80))}</b>.\n"
@@ -1106,6 +1120,7 @@ class TelegramBotService:
             monitor.save_monitored()
         else:
             monitor.save_monitored_movies()
+        journal("monitor", f"No longer monitored, from Telegram: {removed_name}")
         await self._edit(query, f"🗑 Removed monitor: <b>{_esc(_trunc(removed_name, 80))}</b>")
 
     # ------------------------------------------------------------------
@@ -1248,9 +1263,16 @@ class TelegramBotService:
                 return
             result = await cart.retry_item(item)
             verb = {"queued": "🔄 Re-queued", "moved": "📁 Moved into place"}.get(result, "❌ Could not be moved")
+            journal(
+                "cart",
+                f"Retry from Telegram: {_item_display_name(item)}",
+                {"result": result},
+                "error" if result == "failed" else "info",
+            )
             note = f"{verb}: <b>{_esc(_trunc(_item_display_name(item), 70))}</b>"
         elif action == "remove":
             cart.remove_item(item_id)
+            journal("cart", f"Removed from cart from Telegram: {_item_display_name(item)}")
             note = f"🗑 Removed from cart: <b>{_esc(_trunc(_item_display_name(item), 70))}</b>"
         else:
             await self._edit(query, "❓ Unknown download action.")
@@ -1300,6 +1322,8 @@ class TelegramBotService:
         else:
             await self._edit(query, "❓ Unknown queue action.")
             return
+        done = {"start": "started", "pause": "paused", "resume": "resumed", "cancel": "asked to drop its current item"}
+        journal("cart", f"Download queue {done[action]} from Telegram")
         text, markup = await self._build_downloads_view(note=note)
         await self._edit(query, text, reply_markup=markup)
 

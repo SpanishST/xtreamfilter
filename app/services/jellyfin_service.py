@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 
 import httpx
 
+from app.journal import journal
+
 if TYPE_CHECKING:
     from app.services.config_service import ConfigService
     from app.services.http_client import HttpClientService
@@ -171,7 +173,7 @@ class JellyfinService:
 
             if response.status_code in (200, 202, 204):
                 self._last_refresh_monotonic = now
-                logger.info("Triggered Jellyfin library refresh (%s)", trigger)
+                journal("integrations", "Jellyfin library scan started", {"after": trigger})
                 return {
                     "ok": True,
                     "triggered": True,

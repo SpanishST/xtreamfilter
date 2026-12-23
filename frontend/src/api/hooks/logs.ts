@@ -14,7 +14,8 @@ export function useLogCounts() {
 }
 
 export interface LogsParams {
-  category: LogCategory;
+  /** Empty for every area. */
+  category: LogCategory | "";
   level: LogLevel | "";
 }
 

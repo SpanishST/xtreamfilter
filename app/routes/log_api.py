@@ -4,14 +4,17 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 
 from app.dependencies import get_log_service
+from app.journal import AREAS
 from app.services.log_service import LogService
 
 router = APIRouter(tags=["logs"])
 
+_AREA = f"^({'|'.join(AREAS)})$"
+
 
 @router.get("/api/logs")
 async def get_logs(
-    category: str | None = Query(None, pattern="^(cache|cart|monitor)$"),
+    category: str | None = Query(None, pattern=_AREA),
     level: str | None = Query(None, pattern="^(info|warning|error)$"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
@@ -35,7 +38,7 @@ async def get_log_counts(log_svc: LogService = Depends(get_log_service)):
 
 @router.delete("/api/logs")
 async def clear_logs(
-    category: str | None = Query(None, pattern="^(cache|cart|monitor)$"),
+    category: str | None = Query(None, pattern=_AREA),
     log_svc: LogService = Depends(get_log_service),
 ):
     deleted = await log_svc.clear_logs(category=category)

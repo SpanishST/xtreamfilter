@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import httpx
 from rapidfuzz import fuzz
 
+from app.journal import CONSOLE_ONLY, journal
 from app.services.filter_service import normalize_name
 from app.services.title_match import titles_conflict
 
@@ -224,7 +225,7 @@ class NotificationService:
         except Exception as exc:
             await self._lose(alert, str(exc))
         else:
-            logger.info(f"Telegram alert sent: {alert.title}")
+            journal(alert.log_area, f"Telegram alert sent: {alert.title}")
             return True
         return False
 
@@ -232,7 +233,7 @@ class NotificationService:
         if len(self._waiting) >= _MAX_WAITING:
             await self._lose(self._waiting.popleft(), "Too many alerts are waiting")
         self._waiting.append(alert)
-        logger.warning(f"Telegram alert '{alert.title}' will be sent later: {reason}")
+        journal(alert.log_area, f"Telegram alert will leave later: {alert.title}", {"reason": reason}, "warning")
         if self._retry_task is None or self._retry_task.done():
             self._retry_task = asyncio.create_task(self._send_waiting(wait))
 
@@ -240,7 +241,7 @@ class NotificationService:
         """Leave a trace of an alert that will not be delivered."""
         if alert.dedupe_key:
             self._recent_notifications.pop(alert.dedupe_key, None)
-        logger.error(f"Telegram alert '{alert.title}' was not delivered: {reason}")
+        logger.error(f"Telegram alert '{alert.title}' was not delivered: {reason}", extra=CONSOLE_ONLY)
         if self.log_service is not None:
             try:
                 await self.log_service.log(
@@ -272,7 +273,7 @@ class NotificationService:
             if self._waiting and self._waiting[0] is alert:
                 self._waiting.popleft()
             if problem is None:
-                logger.info(f"Telegram alert sent after {alert.tries} new tries: {alert.title}")
+                journal(alert.log_area, f"Telegram alert sent after {alert.tries} new tries: {alert.title}")
             else:
                 await self._lose(alert, problem)
 

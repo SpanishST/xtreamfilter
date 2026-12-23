@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.database import DB_NAME, db_connect, init_db
+from app.journal import AREAS
 from app.services.config_service import ConfigService
 from app.services.log_service import LogService
 
@@ -238,7 +239,7 @@ class TestLogCounts:
         with tempfile.TemporaryDirectory() as d:
             svc = _make_service(d)
             counts = _run(svc.get_log_counts())
-            assert counts == {"cache": 0, "cart": 0, "monitor": 0}
+            assert counts == dict.fromkeys(AREAS, 0)
 
     def test_counts_populated(self):
         with tempfile.TemporaryDirectory() as d:
@@ -250,7 +251,7 @@ class TestLogCounts:
             _run(svc.log("monitor", "info", "e"))
             _run(svc.log("monitor", "warning", "f"))
             counts = _run(svc.get_log_counts())
-            assert counts == {"cache": 2, "cart": 1, "monitor": 3}
+            assert counts == {**dict.fromkeys(AREAS, 0), "cache": 2, "cart": 1, "monitor": 3}
 
     def test_counts_after_clear(self):
         with tempfile.TemporaryDirectory() as d:
@@ -259,7 +260,7 @@ class TestLogCounts:
             _run(svc.log("cart", "info", "b"))
             _run(svc.clear_logs("cache"))
             counts = _run(svc.get_log_counts())
-            assert counts == {"cache": 0, "cart": 1, "monitor": 0}
+            assert counts == {**dict.fromkeys(AREAS, 0), "cart": 1}
 
 
 # -------------------------------------------------------------------

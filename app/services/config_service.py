@@ -14,6 +14,33 @@ import uuid
 logger = logging.getLogger(__name__)
 
 
+# First path segments that belong to the application.
+RESERVED_ROUTES = frozenset(("full", "live", "movie", "series", "api", "static", "assets", "merged"))
+
+
+def public_source(source: dict) -> dict:
+    """A source as the API shows it: the password never leaves the server."""
+    public = {key: value for key, value in source.items() if key != "password"}
+    public["has_password"] = bool(source.get("password"))
+    return public
+
+
+def route_problem(route: str, sources: list[dict], source_id: str | None = None) -> str | None:
+    """Why the address of a source cannot be used, or None when it can.
+
+    An empty one is accepted: the source then only appears in the merged catalogue.
+    """
+    if not route:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", route):
+        return "Use letters, digits, dashes and underscores only."
+    if route.lower() in RESERVED_ROUTES:
+        return f"“{route}” is reserved. Choose another address."
+    if any(source.get("id") != source_id and source.get("route") == route for source in sources):
+        return "Another source already uses this address."
+    return None
+
+
 def normalize_download_destination(value: str | None, *, allow_root: bool = True) -> str:
     """Normalize a destination relative to the configured download root.
 

@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import httpx
+from fastapi.responses import JSONResponse, Response
 
 if TYPE_CHECKING:
     from app.services.cache_service import CacheService
@@ -99,6 +100,34 @@ def _normalize_episode_num(
         return num, None
 
     return parsed_ep, parsed_season
+
+
+def login_answer(data: Any, query, url: str) -> Any:
+    """The answer of a provider to a login, made ours before it goes to a player.
+
+    It repeats the account of the provider: the player gets back what it sent.
+    """
+    if not isinstance(data, dict):
+        return data
+    if isinstance(data.get("server_info"), dict):
+        data["server_info"].update(url=url, port="80", https_port="443", rtmp_port="80")
+    if isinstance(data.get("user_info"), dict):
+        data["user_info"].update(username=query.get("username", ""), password=query.get("password", ""))
+    return data
+
+
+def relayed_answer(response: httpx.Response, query, url: str) -> Response:
+    """Pass on the answer of a provider to an action that is only relayed.
+
+    Providers answer an action they do not know as if it were a login.
+    """
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and "user_info" in data:
+        return JSONResponse(login_answer(data, query, url), status_code=response.status_code)
+    return Response(content=response.content, status_code=response.status_code, media_type="application/json")
 
 
 def encode_virtual_id(source_number: int, original_id) -> int:

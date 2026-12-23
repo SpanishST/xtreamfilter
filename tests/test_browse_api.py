@@ -32,7 +32,6 @@ def _build_app(data_dir: str):
         category_api,
         config_api,
         epg,
-        filter_api,
         health,
         log_api,
         monitor_api,
@@ -74,7 +73,7 @@ def _build_app(data_dir: str):
         return response
 
     for r in (
-        ui, health, filter_api, source_api, config_api,
+        ui, health, source_api, config_api,
         cache_api, cart_api, monitor_api, log_api, epg, category_api,
         browse_api, playlist, xtream_merged, stream_proxy, xtream_source,
     ):

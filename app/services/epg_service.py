@@ -11,8 +11,9 @@ from typing import TYPE_CHECKING
 import httpx
 from lxml import etree
 
+from app.clock import now_iso
 from app.database import DB_NAME, db_connect
-from app.services.filter_service import matches_filter
+from app.services.filter_service import UNKNOWN_GROUP, build_category_map, compile_filter_rules
 from app.services.provider_gate import maybe_background_fetch
 
 if TYPE_CHECKING:
@@ -65,7 +66,7 @@ class EpgService:
             return False
         try:
             last_time = datetime.fromisoformat(last_refresh)
-            age = (datetime.now() - last_time).total_seconds()
+            age = (datetime.now(last_time.tzinfo) - last_time).total_seconds()
             return age < self.config_service.get_epg_cache_ttl()
         except (ValueError, TypeError):
             return False
@@ -135,38 +136,18 @@ class EpgService:
         if not streams:
             return None
 
-        cat_map: dict[str, str] = {}
-        for cat in categories:
-            if isinstance(cat, dict):
-                cat_map[str(cat.get("category_id", ""))] = cat.get("category_name", "")
+        cat_map = build_category_map(categories)
+        group_kept = compile_filter_rules(group_filters)
+        name_kept = compile_filter_rules(channel_filters)
 
         valid_epg_ids: set[str] = set()
         for stream in streams:
-            name = stream.get("name", "Unknown")
-            cat_id = str(stream.get("category_id", ""))
-            group = cat_map.get(cat_id, "Unknown")
             epg_id = stream.get("epg_channel_id", "")
             if not epg_id:
                 continue
-            # Apply group filters
-            if group_filters:
-                include_rules = [r for r in group_filters if r.get("type") == "include"]
-                exclude_rules = [r for r in group_filters if r.get("type") == "exclude"]
-                excluded = any(matches_filter(group, r) for r in exclude_rules)
-                if excluded:
-                    continue
-                if include_rules and not any(matches_filter(group, r) for r in include_rules):
-                    continue
-            # Apply channel filters
-            if channel_filters:
-                include_rules = [r for r in channel_filters if r.get("type") == "include"]
-                exclude_rules = [r for r in channel_filters if r.get("type") == "exclude"]
-                excluded = any(matches_filter(name, r) for r in exclude_rules)
-                if excluded:
-                    continue
-                if include_rules and not any(matches_filter(name, r) for r in include_rules):
-                    continue
-            valid_epg_ids.add(f"{source_id}_{epg_id}".lower())
+            group = cat_map.get(str(stream.get("category_id", "")), UNKNOWN_GROUP)
+            if group_kept(group) and name_kept(stream.get("name", "Unknown")):
+                valid_epg_ids.add(f"{source_id}_{epg_id}".lower())
         return valid_epg_ids
 
     # ------------------------------------------------------------------
@@ -279,7 +260,7 @@ class EpgService:
             logger.info(f"Starting EPG refresh from {len(enabled_sources)} source(s)")
 
             results = await asyncio.gather(*(self._fetch_epg_from_source(s) for s in enabled_sources))
-            last_refresh = datetime.now().isoformat()
+            last_refresh = now_iso()
             merged = await asyncio.to_thread(self._merge_and_save, enabled_sources, results, last_refresh)
             if merged is None:
                 # The date stays as it was, so that the next check tries again.

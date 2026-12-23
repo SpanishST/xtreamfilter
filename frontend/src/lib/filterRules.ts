@@ -20,6 +20,7 @@ export function matchesRule(value: string, rule: GroupFilterRule): boolean {
   }
   const text = normalise(value, caseSensitive);
   const pattern = normalise(rule.value, caseSensitive);
+  if (!pattern) return false;
   switch (match) {
     case "exact":
       return text === pattern;

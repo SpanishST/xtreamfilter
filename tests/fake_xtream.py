@@ -227,6 +227,7 @@ class FakeXtream:
         return {
             "user_info": {
                 "username": account,
+                "password": PASSWORD,
                 "auth": 1,
                 "status": "Active",
                 "exp_date": expiry,

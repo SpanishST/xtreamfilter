@@ -36,7 +36,9 @@ def test_setup_keeps_the_account_and_the_other_types(client):  # noqa: F811
     client.put("/api/setup", json={**account, "content_types": {"live": False, "vod": True, "series": True}})
     client.put("/api/setup", json={"content_types": {"vod": False}})
     types = {"live": False, "vod": False, "series": True}
-    assert client.get("/api/setup").json() == {**account, "content_types": types}
+    shown = {"host": account["host"], "username": account["username"], "has_password": True}
+    assert client.get("/api/setup").json() == {**shown, "content_types": types}
+    assert client.app.state.config_service.config["xtream"]["password"] == "secret"
 
 
 def test_one_hour_of_the_schedule_can_change_alone(client):  # noqa: F811

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from rapidfuzz import fuzz, process
 
+from app.clock import now_iso
 from app.database import DB_NAME, db_connect
 from app.services.filter_service import normalize_name
 from app.services.provider_gate import maybe_background_fetch
@@ -978,7 +979,7 @@ class MonitorService:
                     "icon": entry.get("cover", ""),
                     "group": "",
                     "container_extension": ep.get("container_extension", "mp4"),
-                    "added_at": datetime.now().isoformat(),
+                    "added_at": now_iso(),
                     "status": "queued",
                     "progress": 0,
                     "error": None,
@@ -1054,10 +1055,13 @@ class MonitorService:
         Checks run after every catalogue refresh, so replacing the count each
         time would forget an episode found an hour earlier.
         """
-        now = datetime.now()
-        same_day = str(entry.get("last_checked") or "")[:10] == now.date().isoformat()
+        try:
+            last = datetime.fromisoformat(entry.get("last_checked") or "")
+        except ValueError:
+            last = None
+        same_day = last is not None and last.astimezone().date() == datetime.now().date()
         earlier = int(entry.get("last_new_count") or 0) if same_day else 0
-        entry["last_checked"] = now.isoformat()
+        entry["last_checked"] = now_iso()
         entry["last_new_count"] = earlier + found
 
     # ------------------------------------------------------------------
@@ -1172,7 +1176,7 @@ class MonitorService:
                     "icon": entry.get("cover", ""),
                     "group": "",
                     "container_extension": ep.get("container_extension", "mp4"),
-                    "added_at": datetime.now().isoformat(),
+                    "added_at": now_iso(),
                     "status": "queued",
                     "progress": 0,
                     "error": None,
@@ -1693,7 +1697,7 @@ class MonitorService:
             cat_vod_set = {(item["source_id"], item["stream_id"]) for item in cat_vod_items}
             matches = [m for m in matches if (m["source_id"], m["stream_id"]) in cat_vod_set]
 
-        entry["last_checked"] = datetime.now().isoformat()
+        entry["last_checked"] = now_iso()
 
         if not matches:
             return None
@@ -1711,7 +1715,7 @@ class MonitorService:
             "icon": entry.get("cover") or best.get("cover", ""),
             "grp": "",
             "container_extension": best.get("container_extension", "mkv"),
-            "added_at": datetime.now().isoformat(),
+            "added_at": now_iso(),
             "status": "queued",
             "progress": 0,
             "error": None,

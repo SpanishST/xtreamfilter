@@ -14,8 +14,8 @@ import logging
 import os
 import sqlite3
 import uuid
-from datetime import datetime
 
+from app.clock import now_iso
 from app.database import db_connect
 
 logger = logging.getLogger(__name__)
@@ -239,7 +239,7 @@ def _migrate_categories(conn: sqlite3.Connection, data_dir: str) -> int:
                     item_id,
                     item.get("source_id", ""),
                     item.get("content_type", ""),
-                    item.get("added_at", datetime.now().isoformat()),
+                    item.get("added_at", now_iso()),
                 ),
             )
 

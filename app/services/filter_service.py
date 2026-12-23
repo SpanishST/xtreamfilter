@@ -9,6 +9,9 @@ from rapidfuzz import fuzz
 
 _WHITESPACE_RE = re.compile(r"\s+")
 
+# Group of the titles whose category the provider does not name.
+UNKNOWN_GROUP = "Unknown"
+
 
 @functools.lru_cache(maxsize=4096)
 def _strip_accents(text: str) -> str:
@@ -69,6 +72,8 @@ def matches_filter(value: str, filter_rule: dict) -> bool:
 
     test_value = _normalise_filter_value(value, case_sensitive)
     test_pattern = _normalise_filter_pattern(pattern, case_sensitive)
+    if not test_pattern:
+        return False
 
     if match_type == "exact":
         return test_value == test_pattern
@@ -342,6 +347,8 @@ def safe_copy_category(cat) -> dict:
 # should_include()/matches_filter() exactly, including accented values.
 
 XF_NORM = "xf_filter_norm"
+# matches_filter() itself, for the rules that XF_NORM() cannot express.
+XF_MATCH = "xf_filter_match"
 
 _TRANSLATABLE_MATCH_TYPES = {
     "exact", "contains", "not_contains", "starts_with", "ends_with", "all",
@@ -361,12 +368,11 @@ def make_xf_norm() -> callable:
         cached = _NORM_MEMO.get(text)
         if cached is not None:
             return cached
-        if text.isascii() and "  " not in text and "\t" not in text and "\n" not in text:
-            # Hot path: already normalized apart from case.
-            value = text.lower()
+        if text.isascii():
+            # Hot path: no accent to look for. split() knows the same spaces.
+            value = " ".join(text.lower().split())
         else:
-            value = _strip_accents(text.lower())
-            value = re.sub(r"\s+", " ", value).strip()
+            value = _normalise_filter_value(text, False)
         if len(_NORM_MEMO) >= _NORM_MEMO_CAP:
             _NORM_MEMO.clear()
         _NORM_MEMO[text] = value
@@ -375,9 +381,24 @@ def make_xf_norm() -> callable:
     return xf_norm
 
 
-def register_xf_norm(conn) -> None:
-    """Attach XF_NORM() to a SQLite connection (idempotent, cheap)."""
+def _xf_match(value, match_type: str, pattern: str, case_sensitive: int) -> bool:
+    rule = {"match": match_type, "value": pattern, "case_sensitive": bool(case_sensitive)}
+    return matches_filter(value or "", rule)
+
+
+def register_filter_functions(conn) -> None:
+    """Attach XF_NORM() and XF_MATCH() to a SQLite connection (idempotent, cheap)."""
     conn.create_function(XF_NORM, 1, make_xf_norm(), deterministic=True)
+    conn.create_function(XF_MATCH, 4, _xf_match, deterministic=True)
+
+
+def rule_to_sql(field_expr: str, rule: dict) -> tuple[str, list]:
+    """SQL condition with the same answer as matches_filter()."""
+    atom = _norm_atom(field_expr, rule)
+    if atom is not None:
+        return atom
+    params = [rule.get("match", "contains"), str(rule.get("value") or ""), int(bool(rule.get("case_sensitive")))]
+    return f"{XF_MATCH}({field_expr}, ?, ?, ?)", params
 
 
 def _norm_atom(field_expr: str, rule: dict) -> tuple[str, list] | None:
@@ -385,12 +406,12 @@ def _norm_atom(field_expr: str, rule: dict) -> tuple[str, list] | None:
     match_type = rule.get("match", "contains")
     if match_type not in _TRANSLATABLE_MATCH_TYPES or rule.get("case_sensitive"):
         return None
-    raw_value = str(rule.get("value", ""))
+    raw_value = str(rule.get("value") or "")
     if match_type == "all":
         # The caller applies NOT(...) to exclude rules, so this must represent
         # a matching expression that is always true in either position.
         return ("1", [])
-    if not raw_value:
+    if not _normalise_filter_pattern(raw_value, False):
         # Empty patterns never match in matches_filter().
         return ("0", [])
 

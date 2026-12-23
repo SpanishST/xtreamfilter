@@ -19,7 +19,6 @@ import os
 import re
 import time
 import uuid
-from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -34,6 +33,7 @@ from telegram.ext import (
     filters,
 )
 
+from app.clock import now_iso
 from app.services.filter_service import normalize_name, should_include, source_rules_predicate
 
 if TYPE_CHECKING:
@@ -1094,7 +1094,7 @@ class TelegramBotService:
             "enabled": True,
             "known_episodes": [],
             "downloaded_episodes": [],
-            "created_at": datetime.now().isoformat(),
+            "created_at": now_iso(),
             "last_checked": None,
             "last_new_count": 0,
         }
@@ -1336,10 +1336,9 @@ class TelegramBotService:
             if item.get("status") not in ("failed", "cancelled", "move_failed"):
                 await self._edit(query, "❌ Item is not in a retryable state.")
                 return
-            cart.requeue_item(item)
-            cart.save_cart()
-            cart.start_if_allowed()
-            note = f"🔄 Re-queued: <b>{_esc(_trunc(_item_display_name(item), 70))}</b>"
+            result = await cart.retry_item(item)
+            verb = {"queued": "🔄 Re-queued", "moved": "📁 Moved into place"}.get(result, "❌ Could not be moved")
+            note = f"{verb}: <b>{_esc(_trunc(_item_display_name(item), 70))}</b>"
         elif action == "remove":
             cart.remove_item(item_id)
             note = f"🗑 Removed from cart: <b>{_esc(_trunc(_item_display_name(item), 70))}</b>"

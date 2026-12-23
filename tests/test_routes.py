@@ -33,7 +33,6 @@ def _build_app(data_dir: str):
         category_api,
         config_api,
         epg,
-        filter_api,
         health,
         log_api,
         monitor_api,
@@ -95,7 +94,7 @@ def _build_app(data_dir: str):
         return response
 
     for r in (
-        ui, health, filter_api, source_api, config_api,
+        ui, health, source_api, config_api,
         cache_api, cart_api, monitor_api, log_api, epg, category_api,
         browse_api, player_api, playlist, xtream_merged, stream_proxy, xtream_source,
     ):
@@ -136,12 +135,6 @@ def test_health(client):
     r = client.get("/health")
     assert r.status_code == 200
     assert r.json()["status"] == "ok"
-
-
-def test_preview_without_sources(client):
-    r = client.get("/preview")
-    assert r.status_code == 200
-    assert r.json() == {"stats": "# Error: No sources configured", "sample_channels": []}
 
 
 def test_version(client):
@@ -550,30 +543,6 @@ def test_jellyfin_refresh_cooldown_skips_immediate_duplicate(client, monkeypatch
     assert first["triggered"] is True
     assert second["skipped"] is True
     assert len(fake_client.calls) == 1
-
-
-# -------------------------------------------------------------------
-# Filters API
-# -------------------------------------------------------------------
-
-def test_get_filters(client):
-    r = client.get("/api/filters")
-    assert r.status_code == 200
-    data = r.json()
-    assert "live" in data
-
-
-def test_add_filter(client):
-    rule = {
-        "content_type": "live",
-        "filter_type": "groups",
-        "rule": {"type": "include", "match": "contains", "value": "sports", "case_sensitive": False},
-    }
-    r = client.post("/api/filters/add", json=rule)
-    assert r.status_code == 200
-
-    r = client.get("/api/filters")
-    assert len(r.json()["live"]["groups"]) == 1
 
 
 # -------------------------------------------------------------------

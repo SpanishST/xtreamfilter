@@ -6,11 +6,11 @@ import json
 import logging
 import os
 import uuid
-from datetime import datetime
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 
+from app.clock import now_iso
 from app.database import DB_NAME, db_connect
 from app.dependencies import get_cart_service, get_config_service, get_monitor_service, get_xtream_service
 from app.services.config_service import ConfigService
@@ -197,7 +197,7 @@ async def add_monitored(
         "known_episodes": [],
         "downloaded_episodes": [],
         "baseline_pending": [],
-        "created_at": datetime.now().isoformat(),
+        "created_at": now_iso(),
         "last_checked": None,
         "last_new_count": 0,
     }
@@ -520,7 +520,7 @@ async def redownload_episodes(
             "icon": entry.get("cover", ""),
             "group": "",
             "container_extension": ep.get("container_extension", "mp4"),
-            "added_at": datetime.now().isoformat(),
+            "added_at": now_iso(),
             "status": "queued",
             "progress": 0,
             "error": None,
@@ -759,7 +759,7 @@ async def add_monitored_movie(
         "status": "watching",
         "monitor_sources": validated_sources,
         "custom_category_ids": movie_custom_category_ids,
-        "created_at": datetime.now().isoformat(),
+        "created_at": now_iso(),
         "last_checked": None,
     }
 

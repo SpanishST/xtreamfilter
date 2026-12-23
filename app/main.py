@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 
+from app.clock import convert_local_dates
 from app.compression import TextGZipMiddleware
 from app.database import DB_NAME, init_db
 from app.migrate import run_migration_if_needed
@@ -25,7 +26,6 @@ from app.routes import (
     config_api,
     database_api,
     epg,
-    filter_api,
     health,
     log_api,
     monitor_api,
@@ -141,6 +141,7 @@ async def lifespan(app: FastAPI):
     db_path = os.path.join(data_dir, DB_NAME)
     init_db(db_path)
     run_migration_if_needed(db_path, data_dir)
+    convert_local_dates(db_path)
 
     # --- instantiate services (minimal init before yield) ---
     cfg = ConfigService(data_dir)
@@ -297,7 +298,6 @@ async def add_utf8_charset(request: Request, call_next):
 
 app.include_router(ui.router)
 app.include_router(health.router)
-app.include_router(filter_api.router)
 app.include_router(source_api.router)
 app.include_router(config_api.router)
 app.include_router(cache_api.router)

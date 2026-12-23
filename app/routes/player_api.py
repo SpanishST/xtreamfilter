@@ -1,4 +1,4 @@
-"""Player API routes — stream info, remux proxy for in-browser playback."""
+"""Player API routes — stream info and conversion for in-browser playback."""
 from __future__ import annotations
 
 import asyncio
@@ -14,7 +14,7 @@ from app.dependencies import (
 )
 from app.services.cache_service import CacheService
 from app.services.config_service import ConfigService
-from app.services.stream_service import proxy_stream, remux_stream, transcode_stream
+from app.services.stream_service import proxy_stream, transcode_stream
 from app.services.xtream_service import encode_virtual_id
 
 logger = logging.getLogger(__name__)
@@ -156,9 +156,7 @@ async def get_player_info(
 
     Response:
         stream_url: proxied stream URL (always via proxy, never redirect)
-        remux_url: remux endpoint URL (for non-native formats)
         format: detected format (ts, mp4, mkv, m3u8, ...)
-        needs_remux: whether the browser needs the remux endpoint
         content_type: live / vod / series
         epg_channel_id: EPG channel ID for live streams (if available)
     """
@@ -178,9 +176,6 @@ async def get_player_info(
         stream_url = f"/merged/series/user/pass/{encode_virtual_id(source_number, stream_id)}.{fmt}"
     else:
         return Response(content="Invalid content type", status_code=400)
-
-    needs_remux = False  # deprecated — always transcode non-native formats
-    remux_url = None
 
     # Find EPG channel ID for live streams
     epg_channel_id = None
@@ -213,37 +208,13 @@ async def get_player_info(
 
     return {
         "stream_url": stream_url,
-        "remux_url": remux_url,
         "format": fmt,
-        "needs_remux": needs_remux,
         "content_type": content_type,
         "epg_channel_id": epg_channel_id,
         "duration": duration,
         "video_codec": video_codec,
         "audio_tracks": audio_tracks,
     }
-
-
-# ------------------------------------------------------------------
-# Remux endpoint — ffmpeg remux to fMP4 for non-native containers
-# ------------------------------------------------------------------
-
-@router.get("/remux/{content_type}/{source_number}/{stream_id}")
-async def player_remux_stream(
-    request: Request,
-    content_type: str,
-    source_number: int,
-    stream_id: int,
-    ext: str = "mkv",
-    cfg: ConfigService = Depends(get_config_service),
-):
-    """Remux a stream through ffmpeg to fragmented MP4 for browser playback."""
-    source = cfg.get_source_by_number(source_number)
-    if not source:
-        return Response(content="Source not found", status_code=404)
-
-    upstream_url = _build_upstream_url(source, content_type, stream_id, ext)
-    return await remux_stream(upstream_url, request)
 
 
 # ------------------------------------------------------------------

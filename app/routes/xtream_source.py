@@ -17,9 +17,10 @@ from app.dependencies import (
 )
 from app.responses import json_list_response
 from app.services.cache_service import CacheService
-from app.services.config_service import ConfigService
+from app.services.config_service import RESERVED_ROUTES, ConfigService
 from app.services.epg_service import EpgService
 from app.services.filter_service import (
+    UNKNOWN_GROUP,
     build_category_map,
     safe_copy_category,
     safe_get_category_name,
@@ -28,11 +29,10 @@ from app.services.filter_service import (
 from app.services.http_client import HttpClientService
 from app.services.m3u_service import M3uService
 from app.services.stream_service import proxy_stream
+from app.services.xtream_service import login_answer, relayed_answer
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["xtream-source"])
-
-_RESERVED = frozenset(("full", "live", "movie", "series", "api", "static", "merged"))
 
 
 def _get_filtered_source_categories(action: str, source: dict, cache: CacheService) -> list[dict]:
@@ -71,7 +71,7 @@ def _get_filtered_source_streams(action: str, source: dict, cache: CacheService)
         category_id for category_id, group_name in category_map.items()
         if should_include(group_name, group_filters)
     }
-    include_unknown_group = should_include("", group_filters)
+    include_unknown_group = should_include(UNKNOWN_GROUP, group_filters)
 
     id_field = "series_id" if ct == "series" else "stream_id"
     matching_ids = []
@@ -151,7 +151,7 @@ async def player_api_source(
     http: HttpClientService = Depends(get_http_client),
     cache: CacheService = Depends(get_cache_service),
 ):
-    if source_route in _RESERVED:
+    if source_route in RESERVED_ROUTES:
         return Response(content="Not found", status_code=404)
     source = cfg.get_source_by_route(source_route)
     if not source:
@@ -170,13 +170,8 @@ async def player_api_source(
                 timeout=30.0,
             )
             if response.status_code == 200:
-                data = response.json()
-                if "server_info" in data:
-                    data["server_info"]["url"] = str(request.base_url).rstrip("/") + f"/{source_route}"
-                    data["server_info"]["port"] = "80"
-                    data["server_info"]["https_port"] = "443"
-                    data["server_info"]["rtmp_port"] = "80"
-                return data
+                url = str(request.base_url).rstrip("/") + f"/{source_route}"
+                return login_answer(response.json(), request.query_params, url)
             return Response(content=response.content, status_code=response.status_code)
 
         elif action in ("get_live_categories", "get_vod_categories", "get_series_categories"):
@@ -200,7 +195,8 @@ async def player_api_source(
             params["username"] = source["username"]
             params["password"] = source["password"]
             response = await client.get(f"{host}/player_api.php", params=params, timeout=60.0)
-            return Response(content=response.content, status_code=response.status_code, media_type="application/json")
+            url = str(request.base_url).rstrip("/") + f"/{source_route}"
+            return relayed_answer(response, request.query_params, url)
 
     except httpx.TimeoutException:
         return JSONResponse({"error": "Upstream server timeout"}, status_code=504)
@@ -221,7 +217,7 @@ async def player_api_source_full(
     http: HttpClientService = Depends(get_http_client),
     cache: CacheService = Depends(get_cache_service),
 ):
-    if source_route in _RESERVED:
+    if source_route in RESERVED_ROUTES:
         return Response(content="Not found", status_code=404)
     source = cfg.get_source_by_route(source_route)
     if not source:
@@ -240,13 +236,8 @@ async def player_api_source_full(
                 timeout=30.0,
             )
             if response.status_code == 200:
-                data = response.json()
-                if "server_info" in data:
-                    data["server_info"]["url"] = str(request.base_url).rstrip("/") + f"/{source_route}/full"
-                    data["server_info"]["port"] = "80"
-                    data["server_info"]["https_port"] = "443"
-                    data["server_info"]["rtmp_port"] = "80"
-                return data
+                url = str(request.base_url).rstrip("/") + f"/{source_route}/full"
+                return login_answer(response.json(), request.query_params, url)
             return Response(content=response.content, status_code=response.status_code)
 
         elif action in ("get_live_categories", "get_vod_categories", "get_series_categories"):
@@ -267,7 +258,8 @@ async def player_api_source_full(
             params["username"] = source["username"]
             params["password"] = source["password"]
             response = await client.get(f"{host}/player_api.php", params=params, timeout=60.0)
-            return Response(content=response.content, status_code=response.status_code, media_type="application/json")
+            url = str(request.base_url).rstrip("/") + f"/{source_route}/full"
+            return relayed_answer(response, request.query_params, url)
 
     except httpx.TimeoutException:
         return JSONResponse({"error": "Upstream server timeout"}, status_code=504)
@@ -288,7 +280,7 @@ async def playlist_source(
     cfg: ConfigService = Depends(get_config_service),
     m3u: M3uService = Depends(get_m3u_service),
 ):
-    if source_route in _RESERVED:
+    if source_route in RESERVED_ROUTES:
         return Response(content="Not found", status_code=404)
     source = cfg.get_source_by_route(source_route)
     if not source:
@@ -314,7 +306,7 @@ async def xmltv_source(
     cfg: ConfigService = Depends(get_config_service),
     epg: EpgService = Depends(get_epg_service),
 ):
-    if source_route in _RESERVED:
+    if source_route in RESERVED_ROUTES:
         return Response(content="Not found", status_code=404)
     source = cfg.get_source_by_route(source_route)
     if not source:
@@ -344,7 +336,7 @@ async def proxy_live_stream_source(
     request: Request, source_route: str, username: str, password: str, stream_id: str, ext: str = "ts",
     cfg: ConfigService = Depends(get_config_service),
 ):
-    if source_route in _RESERVED:
+    if source_route in RESERVED_ROUTES:
         return Response(content="Not found", status_code=404)
     source = cfg.get_source_by_route(source_route)
     if not source:
@@ -362,7 +354,7 @@ async def proxy_movie_stream_source(
     request: Request, source_route: str, username: str, password: str, stream_id: str, ext: str = "mp4",
     cfg: ConfigService = Depends(get_config_service),
 ):
-    if source_route in _RESERVED:
+    if source_route in RESERVED_ROUTES:
         return Response(content="Not found", status_code=404)
     source = cfg.get_source_by_route(source_route)
     if not source:
@@ -380,7 +372,7 @@ async def proxy_series_stream_source(
     request: Request, source_route: str, username: str, password: str, stream_id: str, ext: str = "mp4",
     cfg: ConfigService = Depends(get_config_service),
 ):
-    if source_route in _RESERVED:
+    if source_route in RESERVED_ROUTES:
         return Response(content="Not found", status_code=404)
     source = cfg.get_source_by_route(source_route)
     if not source:
@@ -405,7 +397,7 @@ async def proxy_live_stream_source_full(
     request: Request, source_route: str, username: str, password: str, stream_id: str, ext: str = "ts",
     cfg: ConfigService = Depends(get_config_service),
 ):
-    if source_route in _RESERVED:
+    if source_route in RESERVED_ROUTES:
         return Response(content="Not found", status_code=404)
     source = cfg.get_source_by_route(source_route)
     if not source:
@@ -423,7 +415,7 @@ async def proxy_movie_stream_source_full(
     request: Request, source_route: str, username: str, password: str, stream_id: str, ext: str = "mp4",
     cfg: ConfigService = Depends(get_config_service),
 ):
-    if source_route in _RESERVED:
+    if source_route in RESERVED_ROUTES:
         return Response(content="Not found", status_code=404)
     source = cfg.get_source_by_route(source_route)
     if not source:
@@ -441,7 +433,7 @@ async def proxy_series_stream_source_full(
     request: Request, source_route: str, username: str, password: str, stream_id: str, ext: str = "mp4",
     cfg: ConfigService = Depends(get_config_service),
 ):
-    if source_route in _RESERVED:
+    if source_route in RESERVED_ROUTES:
         return Response(content="Not found", status_code=404)
     source = cfg.get_source_by_route(source_route)
     if not source:

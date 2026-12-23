@@ -203,7 +203,7 @@ export function useUpdateSource() {
 
 export function useTestSource() {
   return useMutation({
-    mutationFn: (payload: { host: string; username: string; password: string }) =>
+    mutationFn: (payload: { source_id?: string; host: string; username: string; password: string }) =>
       apiSend<SourceTestResponse>("POST", "/api/sources/test", payload),
   });
 }
@@ -213,9 +213,9 @@ export function useTestSource() {
  * one aggregate query (5-minute staleness like the legacy cache).
  */
 export function useSubscriptionInfos(
-  sources: { id: string; enabled?: boolean; host?: string; username?: string; password?: string }[],
+  sources: { id: string; enabled?: boolean; host?: string; username?: string; has_password?: boolean }[],
 ) {
-  const eligible = sources.filter((s) => s.enabled !== false && s.host && s.username && s.password);
+  const eligible = sources.filter((s) => s.enabled !== false && s.host && s.username && s.has_password);
   const key = eligible.map((s) => s.id).join(",");
   return useQuery({
     queryKey: ["subscription-infos", key],

@@ -36,10 +36,10 @@
 
 | Endpoint | Method | Description |
 | --- | --- | --- |
-| `/api/sources` | `GET` | List sources |
-| `/api/sources` | `POST` | Create a source |
+| `/api/sources` | `GET` | List sources (passwords are never returned, only `has_password`) |
+| `/api/sources` | `POST` | Create a source; its `route` must be free |
 | `/api/sources/{source_id}` | `GET` | Get one source |
-| `/api/sources/{source_id}` | `PUT` | Update one source |
+| `/api/sources/{source_id}` | `PUT` | Update one source; omit `password`, or leave it empty, to keep the current one |
 | `/api/sources/{source_id}` | `DELETE` | Delete one source |
 | `/api/sources/{source_id}/filters` | `GET` | Get source filters |
 | `/api/sources/{source_id}/filters` | `POST` | Replace source filters |
@@ -128,7 +128,7 @@
 | `/api/cart/{item_id}` | `DELETE` | Remove one item |
 | `/api/cart/{item_id}/retry` | `POST` | Retry a failed, cancelled, or move-failed item |
 | `/api/cart/{item_id}/move` | `POST` | Retry only the final move step for a `move_failed` item |
-| `/api/cart/retry-all` | `POST` | Retry all failed/cancelled/move-failed items |
+| `/api/cart/retry-all` | `POST` | Retry all failed/cancelled/move-failed items; files already downloaded are only moved |
 | `/api/cart/clear` | `POST` | Clear items by mode |
 | `/api/cart/start` | `POST` | Start the worker manually |
 | `/api/cart/cancel` | `POST` | Request cancellation of the active download |

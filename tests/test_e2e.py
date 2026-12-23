@@ -546,6 +546,24 @@ def test_source_connection_is_tested(page: Page, provider: FakeXtream):
 
 
 @requires_spa
+def test_source_is_edited_without_its_password(page: Page):
+    """The page never receives the password, and saving does not erase it."""
+    page.goto("/")
+    page.get_by_role("button", name="Edit Smarters").click()
+    panel = page.get_by_role("dialog")
+    expect(panel.get_by_label("Password")).to_have_attribute("placeholder", "Saved. Type to replace it.")
+    panel.get_by_role("button", name="Test connection").click()
+    expect(panel.get_by_text("Connected", exact=True)).to_be_visible()
+    panel.get_by_label("Prefix added to group names").fill("S ")
+    panel.get_by_role("button", name="Save", exact=True).click()
+    expect(panel).to_have_count(0)
+    source = _get(page, "/api/sources/smarters")["source"]
+    assert (source["prefix"], source["has_password"], "password" in source) == ("S ", True, False)
+    assert _get(page, "/api/sources/smarters/info")["user_info"]["status"] == "Active"
+    page.request.put("/api/sources/smarters", data={"prefix": ""})
+
+
+@requires_spa
 def test_settings_are_kept(page: Page):
     page.goto("/settings")
     page.get_by_label("Automatic refresh").select_option(label="Every 6 hours")
@@ -674,22 +692,23 @@ def test_add_source_via_api(page: Page, base_url: str):
 
 
 def test_filter_add_and_list(page: Page, base_url: str):
-    """Add a filter rule via API and verify it's listed."""
+    """Add a filter rule to a source via API and verify it's listed."""
     page.goto(base_url + "/")
-    result = page.evaluate("""async () => {
-        await fetch('/api/filters/add', {
+    source = page.request.post(f"{base_url}/api/sources", data={"name": "Rules", "enabled": False}).json()["source"]
+    result = page.evaluate("""async (id) => {
+        await fetch(`/api/sources/${id}/filters/add`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                content_type: 'live',
-                filter_type: 'groups',
-                rule: { type: 'include', match: 'contains', value: 'sports', case_sensitive: false }
+                category: 'live', target: 'groups',
+                type: 'include', match: 'contains', value: 'sports', case_sensitive: false
             })
         });
-        const resp = await fetch('/api/filters');
+        const resp = await fetch(`/api/sources/${id}/filters`);
         return await resp.json();
-    }""")
-    assert len(result["live"]["groups"]) >= 1
+    }""", source["id"])
+    page.request.delete(f"{base_url}/api/sources/{source['id']}")
+    assert [rule["value"] for rule in result["filters"]["live"]["groups"]] == ["sports"]
 
 
 def test_cache_status_api(page: Page, base_url: str):
@@ -732,4 +751,6 @@ def test_setup_api_roundtrip(page: Page, base_url: str):
     assert result["putBody"]["status"] == "ok"
     assert result["getBody"]["host"] == "http://setup.example"
     assert result["getBody"]["username"] == "setupuser"
+    assert result["getBody"]["has_password"] is True
+    assert "setuppass" not in str(result["getBody"])
     assert result["getBody"]["content_types"]["vod"] is False

@@ -18,7 +18,6 @@ Async (category pattern-refresh hot-path):
 """
 from __future__ import annotations
 
-import re
 import sqlite3
 import logging
 
@@ -30,16 +29,6 @@ DB_NAME = "app.db"
 # ---------------------------------------------------------------------------
 # Low-level connection helpers
 # ---------------------------------------------------------------------------
-
-def _regexp(pattern: str, value: str | None) -> bool:
-    """SQLite user function: REGEXP(pattern, string)."""
-    if value is None:
-        return False
-    try:
-        return bool(re.search(pattern, value))
-    except re.error:
-        return False
-
 
 def db_connect(db_path: str) -> sqlite3.Connection:
     """Return a synchronous :class:`sqlite3.Connection` tuned for performance.
@@ -57,7 +46,6 @@ def db_connect(db_path: str) -> sqlite3.Connection:
     # RSS grows solely with pages actually touched.
     conn.execute("PRAGMA mmap_size=1073741824")
     conn.execute("PRAGMA recursive_triggers=ON")
-    conn.create_function("regexp", 2, _regexp)
     return conn
 
 
@@ -69,7 +57,6 @@ async def _pragma_setup_async(conn) -> None:
     await conn.execute("PRAGMA cache_size=-32768")
     await conn.execute("PRAGMA mmap_size=1073741824")
     await conn.execute("PRAGMA recursive_triggers=ON")
-    await conn.create_function("regexp", 2, _regexp)
 
 
 async def adb_connect(db_path: str) -> aiosqlite.Connection:

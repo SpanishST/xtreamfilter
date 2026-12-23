@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
+from app.clock import now_iso
 from app.dependencies import get_category_service
 from app.services.category_service import CategoryService
 
@@ -183,7 +183,7 @@ async def add_item_to_category(category_id: str, request: Request, cat_svc: Cate
         "id": item_id,
         "source_id": source_id,
         "content_type": content_type,
-        "added_at": datetime.now().isoformat(),
+        "added_at": now_iso(),
     })
     data["categories"][cat_index] = category
     cat_svc.save_categories(data)

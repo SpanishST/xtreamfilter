@@ -128,7 +128,7 @@ async def get_setup(cfg: ConfigService = Depends(get_config_service)):
     return {
         "host": xtream.get("host", ""),
         "username": xtream.get("username", ""),
-        "password": xtream.get("password", ""),
+        "has_password": bool(xtream.get("password")),
         "content_types": {
             "live": bool(content_types.get("live", True)),
             "vod": bool(content_types.get("vod", True)),

@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
 from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.clock import now_iso
 
 
 class KnownEpisode(BaseModel):
@@ -48,7 +49,7 @@ class MonitoredSeries(BaseModel):
     enabled: bool = True
     known_episodes: list[dict] = Field(default_factory=list)
     downloaded_episodes: list[dict] = Field(default_factory=list)
-    created_at: str = Field(default_factory=lambda: datetime.now().isoformat())
+    created_at: str = Field(default_factory=now_iso)
     last_checked: Optional[str] = None
     last_new_count: int = 0
 
@@ -86,5 +87,5 @@ class MonitoredMovie(BaseModel):
     # "downloaded" → found and queued for download
     status: str = "watching"
     monitor_sources: list[dict] = Field(default_factory=list)
-    created_at: str = Field(default_factory=lambda: datetime.now().isoformat())
+    created_at: str = Field(default_factory=now_iso)
     last_checked: Optional[str] = None

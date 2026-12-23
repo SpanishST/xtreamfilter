@@ -19,12 +19,12 @@ import json
 import logging
 import os
 import time
-from datetime import datetime
 from typing import TYPE_CHECKING
 
+from app.clock import now_iso
 from app.database import DB_NAME, db_connect
 from app.models.xtream import CUSTOM_CAT_ID_BASE, ICON_EMOJI_MAP
-from app.services.filter_service import should_include
+from app.services.filter_service import UNKNOWN_GROUP, register_filter_functions, rule_to_sql, should_include
 
 if TYPE_CHECKING:
     from app.services.cache_service import CacheService
@@ -38,49 +38,13 @@ logger = logging.getLogger(__name__)
 # SQL pattern builder
 # ---------------------------------------------------------------------------
 
-def _pattern_to_sql(pattern: dict) -> tuple[str, list]:
-    """Convert a PatternRule dict to a ``(sql_fragment, params)`` pair."""
-    match_type = pattern.get("match", "contains")
-    value = pattern.get("value", "")
-    case_sensitive = pattern.get("case_sensitive", False)
-
-    if match_type == "all":
-        return "1=1", []
-
-    if match_type in ("contains", "not_contains", "starts_with", "ends_with", "exact"):
-        import re
-        # Normalize continuous whitespace inside DB 'name' values
-        col = "REPLACE(REPLACE(REPLACE(name, '  ', ' '), '  ', ' '), '  ', ' ')" if case_sensitive else "REPLACE(REPLACE(REPLACE(lower(name), '  ', ' '), '  ', ' '), '  ', ' ')"
-        v = value if case_sensitive else value.lower()
-        v = re.sub(r'\s+', ' ', v).strip()
-
-        # Escape LIKE special chars in value
-        v_esc = v.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        if match_type == "contains":
-            return f"{col} LIKE ? ESCAPE '\\'", [f"%{v_esc}%"]
-        elif match_type == "not_contains":
-            return f"{col} NOT LIKE ? ESCAPE '\\'", [f"%{v_esc}%"]
-        elif match_type == "starts_with":
-            return f"{col} LIKE ? ESCAPE '\\'", [f"{v_esc}%"]
-        elif match_type == "ends_with":
-            return f"{col} LIKE ? ESCAPE '\\'", [f"%{v_esc}"]
-        else:  # exact
-            return f"{col} = ?", [v]
-    elif match_type == "regex":
-        if case_sensitive:
-            return "regexp(?, name)", [value]
-        else:
-            return "regexp(?, lower(name))", [value.lower()]
-    return "1=0", []
-
-
 def _build_pattern_where(patterns: list[dict], pattern_logic: str) -> tuple[str, list]:
     if not patterns:
         return "", []
     parts: list[str] = []
     params: list = []
     for p in patterns:
-        frag, p_params = _pattern_to_sql(p)
+        frag, p_params = rule_to_sql("name", p)
         parts.append(frag)
         params.extend(p_params)
     if not parts:
@@ -202,7 +166,7 @@ class CategoryService:
                 "INSERT OR IGNORE INTO category_manual_items "
                 "(category_id, stream_id, source_id, content_type, added_at) VALUES (?,?,?,?,?)",
                 (cat_id, item_id, item.get("source_id", ""), item.get("content_type", ""),
-                 item.get("added_at", datetime.now().isoformat())),
+                 item.get("added_at", now_iso())),
             )
         conn.execute("DELETE FROM category_cached_items WHERE category_id = ?", (cat_id,))
         cached_rows = [
@@ -608,6 +572,7 @@ class CategoryService:
 
     def _refresh_single_pattern_category(self, conn, cat_row, sources_config: dict, current_time: int) -> tuple[list[tuple[str, list]], int]:
         """Refresh a single automatic category. Returns (notifications, matched_count)."""
+        register_filter_functions(conn)
         cat_id = cat_row["id"]
         recently_added_days = cat_row["recently_added_days"] or 0
 
@@ -619,6 +584,8 @@ class CategoryService:
         patterns = [
             {"match": r["match_type"], "value": r["value"], "case_sensitive": bool(r["case_sensitive"])}
             for r in pat_rows
+            # An empty line of the form is not a condition.
+            if r["match_type"] == "all" or (r["value"] or "").strip()
         ]
 
         if not patterns and recently_added_days <= 0:
@@ -687,7 +654,7 @@ class CategoryService:
                 source_filters = source_cfg.get("filters", {}).get(ct, {})
                 group_filters = source_filters.get("groups", [])
                 channel_filters = source_filters.get("channels", [])
-                group_name = cat_name_cache[key].get(str(row["cat_id"]), "")
+                group_name = cat_name_cache[key].get(str(row["cat_id"]), UNKNOWN_GROUP)
                 if group_filters and not should_include(group_name, group_filters):
                     continue
                 if channel_filters and not should_include(row["name"] or "", channel_filters):
@@ -715,7 +682,7 @@ class CategoryService:
         )
         conn.execute(
             "UPDATE custom_categories SET last_refresh=? WHERE id=?",
-            (datetime.now().isoformat(), cat_id),
+            (now_iso(), cat_id),
         )
         conn.commit()
 

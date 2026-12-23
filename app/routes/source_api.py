@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 
 from app.dependencies import get_cache_service, get_config_service
 from app.services.cache_service import CacheService
-from app.services.config_service import ConfigService
+from app.services.config_service import ConfigService, public_source, route_problem
 
 router = APIRouter(prefix="/api/sources", tags=["sources"])
 
@@ -21,15 +21,22 @@ _DEFAULT_FILTERS = {
 }
 
 
+def _public_sources(cfg: ConfigService) -> list[dict]:
+    return [public_source(source) for source in cfg.config.get("sources", [])]
+
+
 @router.get("")
 async def get_sources(cfg: ConfigService = Depends(get_config_service)):
-    return {"sources": cfg.config.get("sources", [])}
+    return {"sources": _public_sources(cfg)}
 
 
 @router.post("")
 async def add_source(request: Request, cfg: ConfigService = Depends(get_config_service)):
     data = await request.json()
     config = cfg.config
+    problem = route_problem(str(data.get("route") or "").strip(), config.get("sources", []))
+    if problem:
+        return JSONResponse({"error": problem}, status_code=400)
     new_source = {
         "id": str(uuid.uuid4())[:8],
         "name": data.get("name", "New Source"),
@@ -44,15 +51,15 @@ async def add_source(request: Request, cfg: ConfigService = Depends(get_config_s
     }
     config.setdefault("sources", []).append(new_source)
     cfg.save()
-    return {"status": "ok", "source": new_source, "sources": config["sources"]}
+    return {"status": "ok", "source": public_source(new_source), "sources": _public_sources(cfg)}
 
 
 @router.post("/test")
-async def test_source(request: Request):
+async def test_source(request: Request, cfg: ConfigService = Depends(get_config_service)):
     """Test Xtream source credentials without triggering a cache refresh.
 
-    Body: ``{host, username, password}``. Works for both saved sources
-    (modal pre-fills the fields) and unsaved edits.
+    Body: ``{host, username, password}``. With ``source_id``, an empty password
+    stands for the one saved for that source.
     """
     try:
         data = await request.json()
@@ -62,6 +69,9 @@ async def test_source(request: Request):
     host = str(data.get("host", "") or "").strip().rstrip("/")
     username = str(data.get("username", "") or "").strip()
     password = str(data.get("password", "") or "")
+    if not password and data.get("source_id"):
+        saved = next((s for s in cfg.config.get("sources", []) if s.get("id") == data["source_id"]), {})
+        password = str(saved.get("password", "") or "")
 
     if not host or not username or not password:
         return JSONResponse(
@@ -148,7 +158,7 @@ async def test_source(request: Request):
 async def get_source(source_id: str, cfg: ConfigService = Depends(get_config_service)):
     for source in cfg.config.get("sources", []):
         if source.get("id") == source_id:
-            return {"source": source}
+            return {"source": public_source(source)}
     return JSONResponse({"error": "Source not found"}, status_code=404)
 
 
@@ -237,6 +247,8 @@ async def get_source_info(source_id: str, request: Request, cfg: ConfigService =
     if isinstance(allowed, str):
         allowed = [allowed]
     user_info = {**user_info, "allowed_output_formats": allowed}
+    # The provider repeats the password in its answer.
+    user_info.pop("password", None)
 
     return {
         "status": "ok",
@@ -253,16 +265,25 @@ async def update_source(source_id: str, request: Request, cfg: ConfigService = D
     config = cfg.config
     for i, source in enumerate(config.get("sources", [])):
         if source.get("id") == source_id:
-            for key in ("name", "host", "username", "password", "enabled", "route", "filters"):
+            if "route" in data:
+                route = str(data["route"] or "").strip()
+                problem = route_problem(route, config["sources"], source_id)
+                if problem and route != source.get("route"):
+                    return JSONResponse({"error": problem}, status_code=400)
+                source["route"] = route
+            for key in ("name", "host", "username", "enabled", "filters"):
                 if key in data:
                     source[key] = data[key]
+            # The API never shows the password: an empty one means "unchanged".
+            if data.get("password"):
+                source["password"] = data["password"]
             if "prefix" in data:
                 source["prefix"] = data["prefix"] if data["prefix"] else ""
             if "max_connections" in data:
                 source["max_connections"] = max(1, int(data["max_connections"]))
             config["sources"][i] = source
             cfg.save()
-            return {"status": "ok", "source": source, "sources": config["sources"]}
+            return {"status": "ok", "source": public_source(source), "sources": _public_sources(cfg)}
     return JSONResponse({"error": "Source not found"}, status_code=404)
 
 
@@ -283,7 +304,7 @@ async def delete_source(
             if source.get("id")
         }
         await cache.prune_sources_to_ids(remaining_ids)
-        return {"status": "ok", "sources": config["sources"]}
+        return {"status": "ok", "sources": _public_sources(cfg)}
     return JSONResponse({"error": "Source not found"}, status_code=404)
 
 

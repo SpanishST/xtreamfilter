@@ -21,6 +21,7 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 
 import httpx
 
+from app.clock import now_iso
 from app.database import DB_NAME, db_connect
 from app.models.xtream import PLAYER_PROFILES
 from app.services.config_service import resolve_download_destination
@@ -1579,7 +1580,7 @@ class CartService:
             "icon": kwargs.get("icon", ""),
             "group": kwargs.get("group", ""),
             "container_extension": kwargs.get("container_extension", "mp4"),
-            "added_at": datetime.now().isoformat(),
+            "added_at": now_iso(),
             "status": "queued",
             "progress": 0,
             "error": None,
@@ -1608,6 +1609,43 @@ class CartService:
         item["file_path"] = None
         item["file_size"] = None
         item["retried_once"] = False
+
+    async def retry_item(self, item: dict) -> str:
+        """Try a failed item again: "queued", "moved", or "failed" when the move fails again.
+
+        A file already downloaded in full is only moved, never downloaded again.
+        """
+        temp_path = item.get("temp_path")
+        downloaded = bool(temp_path) and os.path.exists(temp_path) and os.path.getsize(temp_path) > 0
+        if item.get("status") == "move_failed" and downloaded:
+            return "moved" if await self.move_item(item) else "failed"
+        self.requeue_item(item)
+        self.save_cart()
+        self.start_if_allowed()
+        return "queued"
+
+    async def move_item(self, item: dict) -> bool:
+        """Move into place a file whose move had failed."""
+        temp_path = item["temp_path"]
+        file_path = self.resolve_download_filepath(item)
+        item["status"] = "downloading"
+        if await self._move_temp_to_destination(item, temp_path, file_path):
+            await self._emit_webhook("download.item.completed", self._webhook_item(item))
+            await self._finalize_completed_download(item)
+            return True
+        await self._emit_webhook("download.item.failed", self._webhook_item(item, include_error=True))
+        return False
+
+    async def retry_all(self) -> dict[str, int]:
+        """Try again everything that failed or was cancelled."""
+        counts = {"queued": 0, "moved": 0, "failed": 0}
+        items = [i for i in self._download_cart if i.get("status") in ("failed", "cancelled", "move_failed")]
+        # The moves can be long: the downloads do not wait for them.
+        for item in sorted(items, key=lambda i: i["status"] == "move_failed"):
+            still_there = any(i is item for i in self._download_cart)
+            if still_there and item.get("status") in ("failed", "cancelled", "move_failed"):
+                counts[await self.retry_item(item)] += 1
+        return counts
 
     def remove_item(self, item_id: str) -> dict | None:
         """Remove one item, stopping its download first if it is the current one."""

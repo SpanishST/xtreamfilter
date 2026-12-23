@@ -18,6 +18,7 @@ from app.services.cache_service import CacheService
 from app.services.category_service import CategoryService
 from app.services.config_service import ConfigService
 from app.services.filter_service import (
+    UNKNOWN_GROUP,
     build_category_map,
     safe_copy_category,
     safe_get_category_id,
@@ -25,7 +26,7 @@ from app.services.filter_service import (
     should_include,
 )
 from app.services.http_client import HttpClientService
-from app.services.xtream_service import decode_virtual_id, encode_virtual_id
+from app.services.xtream_service import decode_virtual_id, encode_virtual_id, login_answer, relayed_answer
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["xtream-merged"])
@@ -88,12 +89,8 @@ async def _answer(
                 timeout=30.0,
             )
             if response.status_code == 200:
-                data = response.json()
-                if "server_info" in data:
-                    data["server_info"]["url"] = str(request.base_url).rstrip("/") + base
-                    data["server_info"]["port"] = "80"
-                    data["server_info"]["https_port"] = "443"
-                return data
+                url = str(request.base_url).rstrip("/") + base
+                return login_answer(response.json(), request.query_params, url)
             return Response(content=response.content, status_code=response.status_code)
 
         elif action in ("get_live_categories", "get_vod_categories", "get_series_categories"):
@@ -191,7 +188,7 @@ def _handle_get_streams(action: str, request: Request, enabled_sources, cache: C
             for cat_id, group_name in cat_map.items()
             if should_include(group_name, group_filters)
         }
-        include_unknown_group = should_include("", group_filters)
+        include_unknown_group = should_include(UNKNOWN_GROUP, group_filters)
 
         # First pass: filter using slim dicts to find matching stream IDs
         matching_ids: list[str] = []
@@ -325,4 +322,4 @@ async def _handle_get_guide(action: str, request: Request, client, cfg: ConfigSe
         "username": source["username"], "password": source["password"], "action": action, "stream_id": original_id,
     }
     response = await client.get(f"{host}/player_api.php", params=params, timeout=60.0)
-    return Response(content=response.content, status_code=response.status_code, media_type="application/json")
+    return relayed_answer(response, request.query_params, str(request.base_url).rstrip("/"))

@@ -23,7 +23,7 @@ from app.database import (
     backfill_streams_denormalized_sql,
     db_connect,
 )
-from app.services.filter_service import register_xf_norm
+from app.services.filter_service import register_filter_functions
 from app.services.provider_gate import maybe_background_fetch
 
 if TYPE_CHECKING:
@@ -1494,7 +1494,7 @@ class CacheService:
         try:
             self._ensure_denormalized(conn)
             if extra_where_sql:
-                register_xf_norm(conn)
+                register_filter_functions(conn)
             # Sorting — group_name/rating are denormalized columns so the
             # default and rating orders walk indexes instead of temp B-trees.
             # rating is never NULL after the backfill, so a bare column

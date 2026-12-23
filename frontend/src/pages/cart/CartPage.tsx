@@ -10,6 +10,7 @@ import {
   usePauseQueue,
   useRemoveCartItem,
   useResumeQueue,
+  useRetryAll,
   useRetryCartItem,
   useStartDownloads,
 } from "@/api/hooks/cart";
@@ -143,8 +144,7 @@ export default function CartPage() {
   const destinations = useDownloadDestinations();
   const schedule = useDownloadSchedule();
   const clear = useClearCart();
-  const retry = useRetryCartItem();
-  const move = useMoveCartItem();
+  const retryAll = useRetryAll();
   const [allFinished, setAllFinished] = useState(false);
 
   const sourceNames = useMemo(
@@ -186,14 +186,11 @@ export default function CartPage() {
   const busy = waiting + problems.length > 0;
   const split = busy && finished.length > 0;
 
-  /** A file that only failed to move is already here: never download it again. */
-  const retryAll = async () => {
-    const results = await Promise.allSettled(
-      problems.map((item) => (item.status === "move_failed" ? move : retry).mutateAsync(item.id)),
-    );
-    const failures = results.filter((result) => result.status === "rejected").length;
-    if (failures > 0) toast.error(`${plural(failures, "file")} could not be tried again.`);
-  };
+  const tryAll = () =>
+    retryAll.mutate(undefined, {
+      onSuccess: ({ failed }) => failed > 0 && toast.error(`${plural(failed, "file")} could not be moved.`),
+      onError: (error) => toast.error(errorText(error, "The files could not be tried again.")),
+    });
 
   return (
     <>
@@ -229,7 +226,7 @@ export default function CartPage() {
                 title="Needs your attention"
                 aside={
                   problems.length > 1 && (
-                    <Button variant="outline" disabled={retry.isPending || move.isPending} onClick={() => void retryAll()}>
+                    <Button variant="outline" disabled={retryAll.isPending} onClick={tryAll}>
                       <RefreshCw aria-hidden />
                       Retry all
                     </Button>

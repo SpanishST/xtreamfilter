@@ -58,7 +58,8 @@ export interface Source {
   name: string;
   host: string;
   username: string;
-  password?: string;
+  /** The password itself never comes back from the server. */
+  has_password: boolean;
   enabled: boolean;
   prefix?: string;
   route?: string;
@@ -614,9 +615,7 @@ export interface AudioTrackInfo {
 /** Response of GET /api/player/info/{type}/{sourceIndex}/{itemId}. */
 export interface PlayerInfo {
   stream_url: string;
-  remux_url: string | null;
   format: string;
-  needs_remux: boolean;
   content_type: ContentType;
   epg_channel_id?: string | null;
   duration?: number | null;
@@ -766,7 +765,7 @@ export interface MaintenanceStatus {
 export interface SetupState {
   host: string;
   username: string;
-  password: string;
+  has_password: boolean;
   content_types: { live: boolean; vod: boolean; series: boolean };
 }
 

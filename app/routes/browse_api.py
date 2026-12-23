@@ -1,10 +1,10 @@
-"""Browse API routes — channel listing, groups, search, stats, preview."""
+"""Browse API routes — channel listing, groups, search."""
 from __future__ import annotations
 
 import asyncio
 import functools
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query
 
 from app.database import db_connect
 from app.dependencies import (
@@ -12,8 +12,6 @@ from app.dependencies import (
     get_cart_service,
     get_category_service,
     get_config_service,
-    get_http_client,
-    get_m3u_service,
 )
 from app.services.cache_service import CacheService
 from app.services.cart_service import CartService
@@ -25,8 +23,6 @@ from app.services.filter_service import (
     should_include,
     source_rules_predicate,
 )
-from app.services.http_client import HttpClientService
-from app.services.m3u_service import M3uService
 
 router = APIRouter(tags=["browse"])
 
@@ -647,47 +643,3 @@ async def api_browse(
         "total_pages": (1 if total > 0 else 0) if per_page == 0 else (total + per_page - 1) // per_page if total > 0 else 0,
         "content_type": type,
     }
-
-
-@router.get("/stats")
-async def stats(
-    cfg: ConfigService = Depends(get_config_service),
-    http: HttpClientService = Depends(get_http_client),
-):
-    config = cfg.config
-    xtream = config["xtream"]
-    if not xtream["host"]:
-        return {"error": "Not configured"}
-    host = xtream["host"].rstrip("/")
-    client = await http.get_client()
-    try:
-        params_base = {"username": xtream["username"], "password": xtream["password"]}
-        live_cats = (await client.get(f"{host}/player_api.php", params={**params_base, "action": "get_live_categories"})).json()
-        vod_cats = (await client.get(f"{host}/player_api.php", params={**params_base, "action": "get_vod_categories"})).json()
-        series_cats = (await client.get(f"{host}/player_api.php", params={**params_base, "action": "get_series_categories"})).json()
-        streams = (await client.get(f"{host}/player_api.php", params={**params_base, "action": "get_live_streams"})).json()
-    except Exception:
-        return {"error": "Failed to fetch stats"}
-
-    filters = config["filters"]
-    total_group_filters = sum(len(filters.get(c, {}).get("groups", [])) for c in ["live", "vod", "series"])
-    total_channel_filters = sum(len(filters.get(c, {}).get("channels", [])) for c in ["live", "vod", "series"])
-
-    return {
-        "total_categories": len(live_cats) + len(vod_cats) + len(series_cats),
-        "total_channels": len(streams),
-        "live_categories": len(live_cats),
-        "vod_categories": len(vod_cats),
-        "series_categories": len(series_cats),
-        "group_filters": total_group_filters,
-        "channel_filters": total_channel_filters,
-    }
-
-
-@router.get("/preview")
-async def preview(
-    request: Request,
-    m3u: M3uService = Depends(get_m3u_service),
-):
-    server_url = str(request.base_url).rstrip("/")
-    return await asyncio.to_thread(m3u.generate_preview, server_url)

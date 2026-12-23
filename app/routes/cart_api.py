@@ -197,11 +197,13 @@ async def retry_cart_item(
         if item.get("id") == item_id:
             if item.get("status") not in ("failed", "cancelled", "move_failed"):
                 return JSONResponse(status_code=400, content={"error": "Item is not in a retryable state"})
-            cart.requeue_item(item)
-            cart.save_cart()
-            cart.start_if_allowed()
-            await log_service.log("cart", "info", f"Manual retry: {item.get('name', '')}", {"item_id": item_id})
-            return {"status": "ok", "message": f"Re-queued: {item.get('name', '')}"}
+            result = await cart.retry_item(item)
+            level = "error" if result == "failed" else "info"
+            await log_service.log("cart", level, f"Manual retry: {item.get('name', '')}", {"item_id": item_id, "result": result})
+            if result == "failed":
+                return JSONResponse(status_code=500, content={"error": item.get("error") or "Move failed"})
+            verb = "Moved" if result == "moved" else "Re-queued"
+            return {"status": "ok", "result": result, "message": f"{verb}: {item.get('name', '')}"}
     return JSONResponse(status_code=404, content={"error": "Item not found"})
 
 
@@ -218,15 +220,9 @@ async def move_cart_item(
             temp_path = item.get("temp_path")
             if not temp_path or not os.path.exists(temp_path):
                 return JSONResponse(status_code=400, content={"error": f"Temp file not found: {temp_path}"})
-            file_path = cart.resolve_download_filepath(item)
-            item["status"] = "downloading"
-            move_ok = await cart._move_temp_to_destination(item, temp_path, file_path)
-            if move_ok:
-                await cart._emit_webhook("download.item.completed", cart._webhook_item(item))
-                await cart._finalize_completed_download(item)
+            if await cart.move_item(item):
                 await log_service.log("cart", "info", f"Move retry succeeded: {item.get('name', '')}", {"item_id": item_id})
                 return {"status": "ok", "message": f"Moved successfully: {item.get('name', '')}"}
-            await cart._emit_webhook("download.item.failed", cart._webhook_item(item, include_error=True))
             await log_service.log("cart", "error", f"Move retry failed: {item.get('name', '')}", {"item_id": item_id, "error": item.get("error", "")})
             return JSONResponse(status_code=500, content={"error": item.get("error", "Move failed")})
     return JSONResponse(status_code=404, content={"error": "Item not found"})
@@ -237,15 +233,15 @@ async def retry_all_failed(
     cart: CartService = Depends(get_cart_service),
     log_service: LogService = Depends(get_log_service),
 ):
-    count = 0
-    for item in cart._download_cart:
-        if item.get("status") in ("failed", "cancelled", "move_failed"):
-            cart.requeue_item(item)
-            count += 1
-    cart.save_cart()
-    cart.start_if_allowed()
-    await log_service.log("cart", "info", f"Retry all: {count} item(s) re-queued", {"count": count})
-    return {"status": "ok", "retried": count}
+    counts = await cart.retry_all()
+    retried = counts["queued"] + counts["moved"]
+    await log_service.log(
+        "cart",
+        "warning" if counts["failed"] else "info",
+        f"Retry all: {counts['queued']} item(s) re-queued, {counts['moved']} moved",
+        counts,
+    )
+    return {"status": "ok", "retried": retried, **counts}
 
 
 @router.post("/api/cart/clear")

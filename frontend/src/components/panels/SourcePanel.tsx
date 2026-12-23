@@ -127,8 +127,12 @@ export function SourcePanel({
   };
 
   const route = form.route ?? suggestRoute(form.name, sources);
-  const password = form.password || source?.password || "";
-  const credentials = { host: normaliseHost(form.host), username: form.username.trim(), password };
+  // Left empty, the saved password stays.
+  const credentials = {
+    host: normaliseHost(form.host),
+    username: form.username.trim(),
+    password: form.password,
+  };
   const untouched =
     source !== undefined &&
     credentials.host === source.host &&
@@ -139,7 +143,7 @@ export function SourcePanel({
   const saved = useQuery({
     queryKey: ["subscription-info", source?.id],
     queryFn: () => apiGet<SourceInfoResponse>(`/api/sources/${source?.id}/info`),
-    enabled: Boolean(source?.host && source.username && source.password),
+    enabled: Boolean(source?.host && source.username && source.has_password),
     staleTime: 60_000,
     retry: false,
   });
@@ -148,14 +152,14 @@ export function SourcePanel({
     if (!form.name.trim()) return { field: "name", text: "Give this source a name." };
     if (!credentials.host) return { field: "host", text: "Enter the server address from your provider." };
     if (!credentials.username) return { field: "username", text: "Enter the username." };
-    if (!password) return { field: "password", text: "Enter the password." };
+    if (!form.password && !source?.has_password) return { field: "password", text: "Enter the password." };
     return null;
   };
 
   const runTest = () => {
     const issue = missing();
     if (issue && issue.field !== "name") return setProblem(issue);
-    test.mutate(credentials);
+    test.mutate({ ...credentials, source_id: source?.id });
   };
 
   const save = (event: FormEvent) => {
@@ -258,7 +262,7 @@ export function SourcePanel({
                 id={id}
                 type="password"
                 autoComplete="new-password"
-                placeholder={source?.password ? "Saved. Type to replace it." : undefined}
+                placeholder={source?.has_password ? "Saved. Type to replace it." : undefined}
                 value={form.password}
                 onChange={(event) => set({ password: event.target.value })}
               />

@@ -39,6 +39,16 @@ export function useRetryCartItem() {
   });
 }
 
+/** Files already downloaded are only moved. The server decides, as for scripts. */
+export function useRetryAll() {
+  const invalidate = useCartInvalidation();
+  return useMutation({
+    mutationFn: () =>
+      apiSend<{ status: string; queued: number; moved: number; failed: number }>("POST", "/api/cart/retry-all"),
+    onSettled: invalidate,
+  });
+}
+
 export function useMoveCartItem() {
   const invalidate = useCartInvalidation();
   return useMutation({

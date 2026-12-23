@@ -870,6 +870,40 @@ def test_player_uses_the_right_source(page: Page):
     assert re.search(rf"/vod/{expected}/1005\b", asked.value.url)
 
 
+@requires_spa
+def test_player_volume_can_be_seen_and_set(page: Page):
+    """A volume left low by an earlier film shows, and can be raised."""
+    page.route("**/api/player/info/**", lambda route: route.fulfill(json={"format": "mp4", "duration": 60}))
+    page.route("**/api/player/stream/**", lambda route: None)  # keeps loading, with the controls on screen
+    page.add_init_script("localStorage.getItem('playerVolume') ?? localStorage.setItem('playerVolume', '0.1')")
+    _open_title(page, "Movies", "Low Orbit").get_by_role("button", name="Play here").click()
+    slider = page.get_by_role("slider", name="Volume")
+    sound = "document.querySelector('video').volume"
+    expect(slider).to_have_value("10")
+
+    slider.fill("80")
+    assert page.evaluate(sound) == 0.8
+    assert page.evaluate("localStorage.getItem('playerVolume')") == "0.8"
+
+    page.get_by_role("button", name="Mute").click()
+    expect(slider).to_have_value("0")
+    page.get_by_role("dialog").focus()
+    page.keyboard.press("ArrowDown")
+    page.get_by_role("button", name="Turn sound on").click()
+    expect(slider).to_have_value("80")
+
+    # A click on the slider gives the keys back to the film.
+    slider.click()
+    expect(slider).to_have_value("50")
+    page.keyboard.press("ArrowDown")
+    expect(slider).to_have_value("40")
+
+    # Silent by volume alone: the button still brings the sound back.
+    slider.fill("0")
+    page.get_by_role("button", name="Turn sound on").click()
+    expect(slider).to_have_value("50")
+
+
 # ---------------------------------------------------------------------------
 # Monitor
 # ---------------------------------------------------------------------------

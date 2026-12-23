@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { ChevronLeft, Link as LinkIcon, LoaderCircle, Maximize, Minimize, Pause, Play, Volume2, VolumeX } from "lucide-react";
+import { ChevronLeft, Link as LinkIcon, LoaderCircle, Maximize, Minimize, Pause, Play, Volume1, Volume2, VolumeX } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { toast } from "sonner";
 
@@ -54,6 +54,7 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
   const [scrub, setScrub] = useState<number | null>(null);
   const [paused, setPaused] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(1);
   const [autoMuted, setAutoMuted] = useState(false);
   const [fullScreen, setFullScreen] = useState(false);
   const [idle, setIdle] = useState(false);
@@ -236,8 +237,20 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
   const toggleMute = () => {
     const video = videoRef.current;
     if (!video) return;
-    video.muted = !video.muted;
+    if (video.volume === 0) changeVolume(0.5);
+    else video.muted = !video.muted;
     setAutoMuted(false);
+  };
+  /** Asking for some volume also turns the sound back on. */
+  const changeVolume = (to: number) => {
+    const video = videoRef.current;
+    // Lower than muted: keep the volume to come back to.
+    if (!video || (video.muted && to <= 0)) return;
+    video.volume = Math.round(Math.max(0, Math.min(1, to)) * 100) / 100;
+    if (video.volume > 0) {
+      video.muted = false;
+      setAutoMuted(false);
+    }
   };
   const toggleFullScreen = () => {
     if (document.fullscreenElement) void document.exitFullscreen();
@@ -249,6 +262,8 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
   };
 
   const now = scrub ?? position;
+  const heard = muted ? 0 : volume;
+  const VolumeIcon = heard === 0 ? VolumeX : heard < 0.5 ? Volume1 : Volume2;
   const usable = phase === "loading" || phase === "playing";
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -262,10 +277,9 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
     else if (key === " ") togglePlay();
     else if (key === "arrowleft") seek(now - SEEK_STEP);
     else if (key === "arrowright") seek(now + SEEK_STEP);
-    else if (videoRef.current && (key === "arrowup" || key === "arrowdown")) {
-      const step = key === "arrowup" ? 0.1 : -0.1;
-      videoRef.current.volume = Math.max(0, Math.min(1, videoRef.current.volume + step));
-    } else return;
+    else if (key === "arrowup") changeVolume(heard + 0.1);
+    else if (key === "arrowdown") changeVolume(heard - 0.1);
+    else return;
     event.preventDefault();
   };
 
@@ -309,6 +323,7 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
             onWaiting={() => setPhase((current) => (current === "playing" ? "loading" : current))}
             onVolumeChange={(event) => {
               setMuted(event.currentTarget.muted);
+              setVolume(event.currentTarget.volume);
               localStorage.setItem(VOLUME_KEY, String(event.currentTarget.volume));
             }}
             onDurationChange={(event) => {
@@ -457,12 +472,26 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
                       variant="ghost"
                       size="icon"
                       className="text-foreground"
-                      aria-label={muted ? "Turn sound on" : "Mute"}
+                      aria-label={heard === 0 ? "Turn sound on" : "Mute"}
                       onClick={toggleMute}
                     >
-                      {muted ? <VolumeX aria-hidden /> : <Volume2 aria-hidden />}
+                      <VolumeIcon aria-hidden />
                     </Button>
                   )}
+                  {/* Phones and tablets have their own volume keys, and iOS ignores this setting. */}
+                  <input
+                    type="range"
+                    aria-label="Volume"
+                    aria-valuetext={`${Math.round(heard * 100)}%`}
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={Math.round(heard * 100)}
+                    onChange={(event) => changeVolume(Number(event.target.value) / 100)}
+                    // Hand the keys back to the film, and let the controls fade again.
+                    onPointerUp={() => frameRef.current?.focus()}
+                    className="mr-2 h-6 w-28 cursor-pointer accent-vod pointer-coarse:hidden"
+                  />
                   <Button
                     variant="ghost"
                     size="icon"

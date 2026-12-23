@@ -34,6 +34,7 @@ export default function FiltersPage() {
   const sourceId = sources.find((source) => source.id === params.get("source"))?.id ??
     (sources.find((source) => source.enabled !== false) ?? sources[0])?.id ??
     "";
+  const off = sources.find((source) => source.id === sourceId)?.enabled === false;
   const requested = params.get("type") ?? "";
   const type: ContentType = requested in CONTENT_TYPES ? (requested as ContentType) : "live";
 
@@ -141,7 +142,10 @@ export default function FiltersPage() {
           label="Source"
           value={sourceId}
           onChange={(value) => select("source", value)}
-          options={sources.map((source) => ({ value: source.id, label: source.name }))}
+          options={sources.map((source) => ({
+            value: source.id,
+            label: source.enabled === false ? `${source.name} (off)` : source.name,
+          }))}
         />
         <Segmented
           label="Content type"
@@ -151,6 +155,15 @@ export default function FiltersPage() {
         />
       </div>
 
+      {off && (
+        <p role="note" className="text-muted-foreground">
+          This source is turned off: it is not refreshed and your players receive nothing from it. Turn it on in{" "}
+          <Link to="/" className="text-foreground underline underline-offset-4">
+            Overview
+          </Link>
+          .
+        </p>
+      )}
       {setup.data?.content_types[type] === false && (
         <p role="note" className="text-muted-foreground">
           {CONTENT_TYPES[type].label} is turned off in{" "}
@@ -177,6 +190,7 @@ export default function FiltersPage() {
             <RuleList
               filters={current}
               groupNames={groupNames}
+              sent={!off && setup.data?.content_types[type] !== false}
               onRemove={removeRule}
             />
             <AddRuleForm
@@ -200,7 +214,11 @@ export default function FiltersPage() {
           ) : groupRows.length === 0 ? (
             <Empty
               title="No groups yet"
-              sub={`This source sent no ${CONTENT_TYPES[type].many}, or has not been refreshed yet. Rules still apply when they arrive.`}
+              sub={
+                off
+                  ? "The groups of a source show up once it is turned on and refreshed. Rules still apply when they arrive."
+                  : `This source sent no ${CONTENT_TYPES[type].many}, or has not been refreshed yet. Rules still apply when they arrive.`
+              }
             />
           ) : (
             <GroupList

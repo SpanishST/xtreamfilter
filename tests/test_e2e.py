@@ -15,9 +15,10 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import httpx
 import pytest
 import uvicorn
-from playwright.sync_api import Locator, Page, expect, sync_playwright
+from playwright.sync_api import Browser, Locator, Page, expect, sync_playwright
 
 from tests.fake_xtream import PASSWORD, FakeXtream
 
@@ -121,8 +122,6 @@ def _server(tmp_path_factory, provider):
     thread.start()
 
     # Wait for server
-    import httpx
-
     base = f"http://{host}:{port}"
     for _ in range(40):
         try:
@@ -159,8 +158,6 @@ def _empty_cart(request, provider):
     base = request.getfixturevalue("_server")
     provider.failing.clear()
     yield
-    import httpx
-
     # Cancelling moves on to the next file: empty the queue first.
     httpx.post(f"{base}/api/cart/clear", json={"mode": "all"}, timeout=10)
     httpx.post(f"{base}/api/cart/cancel", timeout=10)
@@ -366,9 +363,12 @@ def test_download_a_movie(page: Page):
     panel = _open_title(page, "Movies", "Orchard Line")
     expect(panel.get_by_text("Orchard Line (2026)/Orchard Line (2026).mkv")).to_be_visible()
     panel.get_by_role("button", name="Add to cart").click()
+    expect(page.get_by_text("1 movie added to the cart")).to_be_visible()
     expect(panel.get_by_role("button", name="In the cart")).to_be_disabled()
     panel.get_by_role("link", name="Open the cart").click()
     expect(page.get_by_role("heading", name="Finished")).to_be_visible(timeout=20_000)
+    # The cart is not empty: it lists what was downloaded.
+    expect(page.get_by_role("heading", level=1, name="Nothing is waiting")).to_be_visible()
     page.goto("/downloads")
     expect(page.get_by_text("Orchard Line (2026)")).to_be_visible()
 
@@ -529,6 +529,36 @@ def test_monitor_a_series_then_stop(page: Page):
     expect(panel.get_by_role("button", name="Save changes")).to_be_hidden()
     panel.get_by_role("button", name="Stop monitoring").click()
     expect(page.get_by_text("No series yet")).to_be_visible()
+
+
+@requires_spa
+def test_only_a_movie_is_offered_to_be_awaited(page: Page):
+    _open_browse(page, "Series")
+    page.get_by_label("Search the catalogue").fill("The Long Tide")
+    expect(page.get_by_text("Nothing matches")).to_be_visible()
+    expect(page.get_by_role("button", name="Monitor it instead")).to_have_count(0)
+    page.get_by_role("button", name="Movies", exact=True).click()
+    page.get_by_role("button", name="Monitor it instead").click()
+    expect(page.get_by_role("dialog").get_by_label("Title or TMDB ID")).to_have_value("The Long Tide")
+
+
+@requires_spa
+def test_alerts_that_are_off_are_not_promised(page: Page):
+    note = page.get_by_text("Telegram alerts are off, so no message is sent.")
+    panel = _open_title(page, "Series", "Breakwater")
+    panel.get_by_role("button", name="Monitor series").click()
+    expect(note).to_be_visible()
+    page.get_by_role("radio", name="Download only").check()
+    expect(note).to_have_count(0)
+    page.get_by_role("radio", name="Notify only").check()
+    note.get_by_role("link", name="Integrations").click()
+    expect(page.get_by_label("Token")).to_be_visible()
+    page.route("**/api/options/download_notifications", lambda route: route.fulfill(json={"telegram_configured": True}))
+    page.goto("/monitor")
+    page.get_by_role("button", name="Movies", exact=True).click()
+    page.get_by_role("button", name="Wait for a movie").first.click()
+    expect(page.get_by_role("radio", name="Notify only")).to_be_visible()
+    expect(note).to_have_count(0)
 
 
 @requires_spa
@@ -768,6 +798,27 @@ def test_source_is_edited_without_its_password(page: Page):
 
 
 @requires_spa
+def test_a_renamed_source_is_renamed_in_browse(page: Page):
+    copy = {"name": "Orchard Line", "source": "Trex 2"}
+    panel = _open_title(page, "Movies", copy["name"])
+    expect(panel.get_by_text(copy["source"], exact=True)).to_be_visible()
+    page.keyboard.press("Escape")
+    try:
+        page.get_by_role("link", name="Overview").first.click()
+        page.get_by_role("button", name="Edit Trex 2").click()
+        panel.get_by_label("Name", exact=True).fill("Attic")
+        panel.get_by_role("button", name="Save", exact=True).click()
+        expect(page.get_by_text("Attic saved", exact=True)).to_be_visible()
+        # The list seen before must not come back while the new one is on its way.
+        page.route("**/api/browse?**", lambda route: (time.sleep(0.5), route.continue_()))
+        page.get_by_role("link", name="Browse").first.click()
+        page.get_by_text(copy["name"], exact=True).first.click()
+        expect(panel.get_by_text("Attic", exact=True)).to_be_visible()
+    finally:
+        page.request.put("/api/sources/trex", data={"name": "Trex 2"})
+
+
+@requires_spa
 def test_settings_are_kept(page: Page):
     page.goto("/settings")
     page.get_by_label("Automatic refresh").select_option(label="Every 6 hours")
@@ -865,6 +916,45 @@ def test_hours_that_never_open_are_not_counted(page: Page):
 
 
 @requires_spa
+def test_opening_time_is_the_one_of_the_server(browser: Browser, base_url: str):
+    """From Tokyo, a schedule that opens today on the server must not say tomorrow."""
+    status = httpx.get(f"{base_url}/api/cart/status").json()
+    status |= {
+        "queued": 1, "total": 1, "schedule_enabled": True, "in_download_window": False, "utc_offset": 60,
+        "next_opening": {"in_days": 0, "day": "wednesday", "time": "23:00"},
+    }
+    item = {"id": "x", "status": "queued", "name": "Low Orbit", "content_type": "vod", "source_id": "strong", "stream_id": "1"}
+    for zone, text in (("Asia/Tokyo", "today at 23:00, server time."), ("Africa/Lagos", "today at 23:00.")):
+        context = browser.new_context(timezone_id=zone, base_url=base_url)
+        page = context.new_page()
+        page.route("**/api/cart/status", lambda route: route.fulfill(json=status))
+        page.route("**/api/cart", lambda route: route.fulfill(json={"items": [item]}))
+        page.route(
+            "**/api/options/download_schedule",
+            lambda route: route.fulfill(json={"enabled": True, "monday": {"enabled": True, "start": "01:00", "end": "07:00"}}),
+        )
+        page.goto("/cart")
+        expect(page.get_by_text(f"Downloads start {text}")).to_be_visible()
+        page.goto("/settings/downloads")
+        expect(page.get_by_text("1 day a week")).to_be_visible()
+        behind = page.get_by_text("These are the server's hours: its clock is 8 h behind yours.")
+        expect(behind).to_have_count(1 if zone == "Asia/Tokyo" else 0)
+        context.close()
+
+
+@requires_spa
+def test_filters_say_when_a_source_is_off(page: Page):
+    page.goto("/filters?source=off")
+    expect(page.get_by_role("button", name="Old account (off)")).to_have_attribute("aria-pressed", "true")
+    expect(page.get_by_role("note")).to_contain_text("This source is turned off")
+    expect(page.get_by_text("once it is turned on and refreshed")).to_be_visible()
+    expect(page.get_by_text(re.compile("This source sent no|Everything is sent to your players"))).to_have_count(0)
+    page.get_by_role("button", name="Strong", exact=True).click()
+    expect(page.get_by_role("region", name="Groups")).to_be_visible()
+    expect(page.get_by_role("note")).to_have_count(0)
+
+
+@requires_spa
 def test_filters_say_when_a_type_is_not_sent(page: Page):
     page.goto("/settings")
     try:
@@ -933,6 +1023,48 @@ def test_integrations_keep_what_is_not_saved(page: Page):
     page.get_by_label("Name").fill("x")
     page.get_by_label("Name").fill("")
     expect(page.get_by_text("Unsaved changes")).to_have_count(0)
+
+
+@requires_spa
+def test_a_test_uses_what_is_typed(page: Page):
+    sent = []
+    for path in ("telegram/test", "webhooks/**", "jellyfin/test"):
+        page.route(
+            f"**/api/config/{path}",
+            lambda route: (sent.append((route.request.url.split("/config/")[1], route.request.post_data_json)),
+                           route.fulfill(json={"status": "ok"}))
+            if route.request.url.endswith("/test") else route.continue_(),
+        )
+    page.goto("/settings/integrations")
+    page.get_by_label("Token").fill("123:typed")
+    page.get_by_label("Chat ID").fill("7")
+    page.get_by_role("button", name="Send a test").click()
+    expect(page.get_by_text("Test sent. Check your chat. Not saved yet.")).to_be_visible()
+    page.goto("/settings/integrations?tab=webhooks")
+    expect(page.get_by_role("button", name="Send a test")).to_be_disabled()
+    page.get_by_label("Address", exact=True).fill("https://typed.test/hook")
+    page.get_by_role("button", name="Send a test").click()
+    expect(page.get_by_text("Test sent. Not saved yet.")).to_be_visible()
+    assert sent == [
+        ("telegram/test", {"bot_token": "123:typed", "chat_id": "7"}),
+        ("webhooks/test", {"url": "https://typed.test/hook"}),
+    ]
+
+
+@requires_spa
+def test_a_webhook_that_is_off_is_not_called_on(page: Page):
+    hook = {"name": "Home", "url": "https://home.test/hook", "events": ["cart.item.added"], "enabled": False}
+    made = [page.request.post("/api/config/webhooks", data=hook).json()["endpoint"]["id"]]
+    try:
+        page.goto("/settings")
+        expect(page.get_by_text("Off. 1 address saved")).to_be_visible()
+        expect(page.get_by_role("link", name="Change Webhooks")).to_be_visible()
+        made.append(page.request.post("/api/config/webhooks", data={**hook, "enabled": True}).json()["endpoint"]["id"])
+        page.reload()
+        expect(page.get_by_text("On. Sends events to 1 address", exact=True)).to_be_visible()
+    finally:
+        for endpoint in made:
+            page.request.delete(f"/api/config/webhooks/{endpoint}")
 
 
 @requires_spa

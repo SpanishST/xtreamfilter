@@ -41,6 +41,19 @@ def _episode_key(season, episode_num) -> tuple:
     return (str(season if season is not None else ""), _safe_episode_num(episode_num))
 
 
+def _with_current_names(entry: dict, names: dict[str, str]) -> dict:
+    """The entry with the names its sources have now, not those of the day it was made."""
+
+    def renamed(ref: dict) -> dict:
+        name = names.get(ref.get("source_id") or "")
+        return {**ref, "source_name": name} if name else ref
+
+    entry = dict(renamed(entry))
+    if entry.get("monitor_sources"):
+        entry["monitor_sources"] = [renamed(ref) for ref in entry["monitor_sources"]]
+    return entry
+
+
 def _with_progress(entries: list[dict], history: list[dict]) -> list[dict]:
     """Add ``episode_total`` and ``downloaded_total`` to each monitored series.
 
@@ -83,9 +96,13 @@ def _with_progress(entries: list[dict], history: list[dict]) -> list[dict]:
 async def get_monitored(
     monitor: MonitorService = Depends(get_monitor_service),
     cart=Depends(get_cart_service),
+    cfg: ConfigService = Depends(get_config_service),
 ):
     history = await asyncio.to_thread(cart.get_downloaded_series_episodes) if monitor._monitored_series else []
-    return {"series": _with_progress(monitor._monitored_series, history)}
+    names = cfg.source_names()
+    return {
+        "series": [_with_current_names(entry, names) for entry in _with_progress(monitor._monitored_series, history)]
+    }
 
 
 @router.post("/api/monitor")
@@ -554,6 +571,7 @@ async def redownload_episodes(
 async def list_monitored_movies(
     monitor: MonitorService = Depends(get_monitor_service),
     cart=Depends(get_cart_service),
+    cfg: ConfigService = Depends(get_config_service),
 ):
     """``status`` turns to "downloaded" once a movie is in the cart.
 
@@ -570,7 +588,12 @@ async def list_monitored_movies(
             return None
         return "completed" if item_id in finished else in_cart.get(item_id, "removed")
 
-    return {"movies": [{**movie, "download_status": state(movie)} for movie in monitor._monitored_movies]}
+    names = cfg.source_names()
+    return {
+        "movies": [
+            _with_current_names({**movie, "download_status": state(movie)}, names) for movie in monitor._monitored_movies
+        ]
+    }
 
 
 @router.get("/api/monitor/movie-lookup")

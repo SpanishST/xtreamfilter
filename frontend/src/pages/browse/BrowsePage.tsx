@@ -82,6 +82,8 @@ export default function BrowsePage() {
   const sourceLost = Boolean(filters.source && sources.data && !enabled.some(({ id }) => id === filters.source));
   // Only a series can be downloaded in part.
   const withSeries = category ? category.content_types.some((type) => type === "series") : filters.type === "series";
+  // Only a movie can be awaited.
+  const withMovies = category ? category.content_types.some((type) => type === "vod") : filters.type === "vod";
   const shownFilters = {
     ...filters,
     ...(categoryLost && { category: "" }),
@@ -390,7 +392,7 @@ export default function BrowsePage() {
                 Clear filters
               </Button>
             )}
-            {search.trim().length >= 2 && !live && (
+            {search.trim().length >= 2 && withMovies && (
               <Button variant="outline" onClick={() => setPanel({ kind: "wait" })}>
                 Monitor it instead
               </Button>

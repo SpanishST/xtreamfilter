@@ -1,12 +1,13 @@
 import { Copy } from "lucide-react";
 
+import { useCartStatus } from "@/api/hooks/system";
 import type { DownloadSchedule, SchedulePatch } from "@/api/types";
 import { SettingsSection, SwitchRow } from "@/components/common/Section";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { plural } from "@/lib/format";
-import { dayOf, DAYS, isOvernight, neverOpens, openDays, openSpans } from "@/lib/schedule";
+import { formatSpan, plural } from "@/lib/format";
+import { clockGap, dayOf, DAYS, isOvernight, neverOpens, openDays, openSpans } from "@/lib/schedule";
 import { cn } from "@/lib/utils";
 
 const DAY_MINUTES = 24 * 60;
@@ -37,6 +38,7 @@ export function ScheduleSection({
   /** With no day ticked nothing would ever download, so start with all of them. */
   const everyDay = () => Object.fromEntries(DAYS.map((day) => [day, { enabled: true }]));
   const days = openDays(schedule);
+  const gap = clockGap(useCartStatus().data);
   const ticked = DAYS.some((day) => dayOf(schedule, day).enabled);
   let sub = "Off: files download as soon as they are added";
   if (schedule.enabled) sub = days > 0 ? `${plural(days, "day")} a week` : "Never opens: nothing downloads on its own";
@@ -61,6 +63,12 @@ export function ScheduleSection({
             <Copy aria-hidden />
             Copy Monday to every day
           </Button>
+          {gap !== 0 && (
+            <p className="text-sm text-muted-foreground">
+              These are the server's hours: its clock is {formatSpan(Math.abs(gap) * 60)} {gap < 0 ? "behind" : "ahead of"}{" "}
+              yours.
+            </p>
+          )}
           {DAYS.some((name) => isOvernight(dayOf(schedule, name))) && (
             <p className="text-sm text-muted-foreground">
               Hours that end before they start run into the next morning.

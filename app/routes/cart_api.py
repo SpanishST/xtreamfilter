@@ -366,6 +366,9 @@ async def cart_status(cart: CartService = Depends(get_cart_service)):
         "queue_paused": cart.queue_paused,
         "schedule_enabled": schedule_active,
         "in_download_window": in_window,
+        # The schedule follows the server's clock, which may not be the browser's.
+        "next_opening": cart.next_opening(),
+        "utc_offset": cart.utc_offset(),
         # Lets a page that shows titles notice what was just downloaded.
         "downloads": {"count": cart.downloads_recorded, "last": list(cart.last_downloads)},
     }

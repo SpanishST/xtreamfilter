@@ -98,6 +98,10 @@ export interface CartStatus {
   queue_paused: boolean;
   schedule_enabled: boolean;
   in_download_window: boolean;
+  /** When downloads can start on their own again, on the server's clock. Null if they can now, or never. */
+  next_opening: { in_days: number; day: string; time: string } | null;
+  /** Minutes between UTC and the server's clock. */
+  utc_offset: number;
   /** Files downloaded since the server started, and the last ones. */
   downloads: {
     count: number;

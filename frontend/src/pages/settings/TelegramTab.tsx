@@ -64,10 +64,14 @@ function TelegramForm({ config }: { config: TelegramConfig }) {
 
   const runTest = () => {
     setOutcome({ ok: true, text: "Sending" });
-    test.mutate(undefined, {
-      onSuccess: () => setOutcome({ ok: true, text: "Test sent. Check your chat." }),
-      onError: (error) => setOutcome({ ok: false, text: errorText(error, "The test could not be sent.") }),
-    });
+    const token = form.token.trim();
+    test.mutate(
+      { chat_id: form.chatId.trim(), ...(token ? { bot_token: token } : {}) },
+      {
+        onSuccess: () => setOutcome({ ok: true, text: `Test sent. Check your chat.${dirty ? " Not saved yet." : ""}` }),
+        onError: (error) => setOutcome({ ok: false, text: errorText(error, "The test could not be sent.") }),
+      },
+    );
   };
 
   const hint = config.bot_token_masked?.replace(/^\*+/, "••••••••••");
@@ -134,7 +138,7 @@ function TelegramForm({ config }: { config: TelegramConfig }) {
         outcome={outcome}
         testLabel="Send a test"
         onTest={runTest}
-        testDisabled={test.isPending || !config.bot_token_masked || !config.chat_id}
+        testDisabled={test.isPending || !(form.token.trim() || config.bot_token_masked) || !form.chatId.trim()}
         saving={save.isPending}
         dirty={dirty}
         onDiscard={() => {

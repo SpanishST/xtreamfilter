@@ -16,6 +16,7 @@ import { monitorName, monitorSources, shortName, type Title } from "@/lib/titles
 
 import { CategoryLimit } from "./CategoryLimit";
 import { ACTION_OPTIONS } from "./monitorOptions";
+import { useTelegramNote } from "./useTelegramNote";
 
 const SCOPES: { value: MonitorScope; title: string; sub: string }[] = [
   { value: "new_only", title: "New episodes only", sub: "Ignore everything that is already out" },
@@ -95,6 +96,7 @@ export function MonitorPanel({ title, entry, onClose }: { title: Title; entry?: 
   const name = typedName ?? (used.data?.folder || meta.data?.name || title.name);
 
   const downloads = action !== "notify";
+  const telegramNote = useTelegramNote();
   const problem = scope === "season" && !season ? "Pick a season." : !name.trim() ? "Enter a name." : null;
 
   const save = () => {
@@ -222,7 +224,13 @@ export function MonitorPanel({ title, entry, onClose }: { title: Title; entry?: 
         ))}
       </ChoiceGroup>
 
-      <RadioList<MonitorAction> label="When one appears" options={ACTION_OPTIONS} value={action} onChange={setAction} />
+      <RadioList<MonitorAction>
+        label="When one appears"
+        options={ACTION_OPTIONS}
+        value={action}
+        onChange={setAction}
+        note={action !== "download" && telegramNote}
+      />
       {downloads && scope === "season" && (
         <SwitchRow
           className="border-b"

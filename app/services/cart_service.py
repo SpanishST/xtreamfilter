@@ -714,6 +714,33 @@ class CartService:
         yesterday = self._window_minutes(schedule, now.weekday() - 1)
         return yesterday is not None and yesterday[1] < yesterday[0] and minutes < yesterday[1]
 
+    def next_opening(self) -> dict | None:
+        """When the download window opens next, on the server's clock.
+
+        None when downloads can start now, or when no day ever opens.
+        """
+        schedule = self.config_service.get_download_schedule()
+        if self.is_in_download_window():
+            return None
+        now = datetime.now()
+        for days in range(8):
+            window = self._window_minutes(schedule, now.weekday() + days)
+            if window is None or (days == 0 and window[0] <= now.hour * 60 + now.minute):
+                continue
+            start = window[0]
+            return {
+                "in_days": days,
+                "day": DAY_NAMES[(now.weekday() + days) % 7],
+                "time": f"{start // 60:02d}:{start % 60:02d}",
+            }
+        return None
+
+    @staticmethod
+    def utc_offset() -> int:
+        """How far the server's clock is ahead of UTC, in minutes."""
+        offset = datetime.now().astimezone().utcoffset()
+        return int(offset.total_seconds() // 60) if offset else 0
+
     @staticmethod
     def _window_minutes(schedule: dict, weekday: int) -> tuple[int, int] | None:
         """Start and end of a day's window in minutes, or None when it never opens."""

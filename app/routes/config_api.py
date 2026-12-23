@@ -68,12 +68,30 @@ async def delete_webhook(endpoint_id: str, webhooks: WebhookService = Depends(ge
     return {"status": "ok"}
 
 
-@router.post("/api/config/webhooks/{endpoint_id}/test")
-async def test_webhook(endpoint_id: str, webhooks: WebhookService = Depends(get_webhook_service)):
+async def _json_object(request: Request) -> dict:
+    """The JSON object sent with a request, empty when there is none."""
     try:
-        result = await webhooks.send_test(endpoint_id)
+        data = await request.json()
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+@router.post("/api/config/webhooks/test")
+@router.post("/api/config/webhooks/{endpoint_id}/test")
+async def test_webhook(
+    request: Request,
+    endpoint_id: str | None = None,
+    webhooks: WebhookService = Depends(get_webhook_service),
+):
+    """Send a test to the address given, or to the saved one when left out."""
+    typed = await _json_object(request)
+    try:
+        result = await webhooks.send_test(endpoint_id, url=typed.get("url"), secret=typed.get("secret"))
     except KeyError as exc:
         return JSONResponse(status_code=404, content={"status": "error", "message": str(exc).strip("'")})
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
     if not result.get("ok"):
         return JSONResponse(status_code=502, content={"status": "error", **result})
     return {"status": "ok", **result}
@@ -272,12 +290,15 @@ async def telegram_bot_status(request: Request, cfg: ConfigService = Depends(get
 
 @router.post("/api/config/telegram/test")
 async def test_telegram_notification(
+    request: Request,
     cfg: ConfigService = Depends(get_config_service),
     http: HttpClientService = Depends(get_http_client),
 ):
-    telegram_config = cfg.config.get("options", {}).get("telegram", {})
-    bot_token = telegram_config.get("bot_token", "")
-    chat_id = telegram_config.get("chat_id", "")
+    """Send a test with the token and chat given, or the saved ones when left out."""
+    typed = await _json_object(request)
+    saved = cfg.config.get("options", {}).get("telegram", {})
+    bot_token = str(typed.get("bot_token") or "").strip() or saved.get("bot_token", "")
+    chat_id = str(typed["chat_id"] or "").strip() if "chat_id" in typed else saved.get("chat_id", "")
     if not bot_token or not chat_id:
         return JSONResponse(status_code=400, content={"status": "error", "message": "Bot token and chat ID are required"})
     try:

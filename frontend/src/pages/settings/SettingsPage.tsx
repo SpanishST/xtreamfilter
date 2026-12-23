@@ -120,7 +120,11 @@ export default function SettingsPage() {
     saveSetup.mutate({ content_types: { [type]: on } }, { onError: failed("The setting could not be saved.") });
   };
 
-  const endpoints = webhooks.data?.endpoints?.length ?? 0;
+  const endpoints = webhooks.data?.endpoints ?? [];
+  const receiving = endpoints.filter((endpoint) => endpoint.enabled !== false).length;
+  let events = "Sends events to your own HTTP endpoints";
+  if (receiving > 0) events = `Sends events to ${plural(receiving, "address", "addresses")}`;
+  else if (endpoints.length > 0) events = `Off. ${plural(endpoints.length, "address", "addresses")} saved`;
   const integrations = [
     {
       tab: "telegram",
@@ -137,8 +141,9 @@ export default function SettingsPage() {
     {
       tab: "webhooks",
       title: "Webhooks",
-      sub: endpoints > 0 ? `Sends events to ${plural(endpoints, "address", "addresses")}` : "Sends events to your own HTTP endpoints",
-      on: endpoints > 0,
+      sub: events,
+      on: receiving > 0,
+      saved: endpoints.length > 0,
     },
   ];
 
@@ -207,14 +212,14 @@ export default function SettingsPage() {
         </SettingsSection>
 
         <SettingsSection title="Integrations" sub="Connect other tools to downloads and alerts.">
-          {integrations.map((item) => (
+          {integrations.map(({ saved = false, ...item }) => (
             <Row key={item.tab} title={item.title} sub={item.on ? `On. ${item.sub}` : item.sub}>
               <Button variant="outline" asChild>
                 <Link
                   to={`/settings/integrations?tab=${item.tab}`}
-                  aria-label={`${item.on ? "Change" : "Set up"} ${item.title}`}
+                  aria-label={`${item.on || saved ? "Change" : "Set up"} ${item.title}`}
                 >
-                  {item.on ? "Change" : "Set up"}
+                  {item.on || saved ? "Change" : "Set up"}
                 </Link>
               </Button>
             </Row>

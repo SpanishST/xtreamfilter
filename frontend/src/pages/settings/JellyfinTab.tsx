@@ -49,7 +49,7 @@ function JellyfinForm({ config }: { config: JellyfinConfig }) {
   const runTest = () => {
     setOutcome({ ok: true, text: "Contacting Jellyfin" });
     test.mutate(server(), {
-      onSuccess: (data) => setOutcome({ ok: true, text: data.message || "Connected to Jellyfin" }),
+      onSuccess: (data) => setOutcome({ ok: true, text: `${data.message || "Connected to Jellyfin"}${dirty ? ". Not saved yet." : ""}` }),
       onError: (error) => setOutcome({ ok: false, text: errorText(error, "Jellyfin could not be reached.") }),
     });
   };

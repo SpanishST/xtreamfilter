@@ -21,6 +21,8 @@ import { CONTENT_TYPES } from "@/lib/contentTypes";
 import { errorText, plural } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
+import { useTelegramNote } from "./useTelegramNote";
+
 const MATCHES: [string, string][] = [
   ["contains", "contain"],
   ["not_contains", "do not contain"],
@@ -128,6 +130,7 @@ function CategoryEditor({
   const [days, setDays] = useState(category?.recently_added_days ?? 0);
   const [follow, setFollow] = useState(category?.use_source_filters ?? true);
   const [notify, setNotify] = useState(category?.notify_telegram ?? false);
+  const telegramNote = useTelegramNote();
   const save = useSaveCategory();
   const remove = useDeleteCategory();
   const busy = save.isPending || remove.isPending;
@@ -341,6 +344,7 @@ function CategoryEditor({
               checked={notify}
               onChange={setNotify}
             />
+            {notify && telegramNote && <p className="pb-3.5 text-sm text-muted-foreground">{telegramNote}</p>}
           </div>
         </>
       )}

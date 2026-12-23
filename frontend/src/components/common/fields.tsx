@@ -70,15 +70,17 @@ export function RadioList<T extends string>({
   options,
   value,
   onChange,
+  note,
 }: {
   label: string;
   options: RadioOption<T>[];
   value: T;
   onChange: (value: T) => void;
+  note?: ReactNode;
 }) {
   const name = useId();
   return (
-    <ChoiceGroup label={label} role="radiogroup">
+    <ChoiceGroup label={label} role="radiogroup" note={note}>
       {options.map((option) => (
         <label key={option.value} className="flex min-h-[58px] cursor-pointer items-center gap-3.5 border-t py-1.5">
           <input

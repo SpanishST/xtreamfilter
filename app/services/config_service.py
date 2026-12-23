@@ -322,6 +322,10 @@ class ConfigService:
         """Whether players receive this type: "live", "vod" or "series"."""
         return bool((self.config.get("content_types") or {}).get(content_type, True))
 
+    def source_names(self) -> dict[str, str]:
+        """The name every source has now, by source id."""
+        return {source.get("id", ""): source.get("name") or "Unknown" for source in self.get_sources()}
+
     def get_enabled_sources(self) -> list[dict]:
         return [s for s in self.get_sources() if s.get("enabled", True)]
 

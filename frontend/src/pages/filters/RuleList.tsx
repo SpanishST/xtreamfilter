@@ -11,11 +11,13 @@ import { describeRule, describeRuleText, type RuleTarget } from "./ruleText";
 interface RuleListProps {
   filters: SourceFilterCategory;
   groupNames: string[];
+  /** False when the source or the type is turned off: players receive nothing, with or without rules. */
+  sent: boolean;
   onRemove: (target: RuleTarget, rule: GroupFilterRule) => void;
 }
 
 /** Rules in the order the server applies them: hide everything, then keep, then hide. */
-export function RuleList({ filters, groupNames, onRemove }: RuleListProps) {
+export function RuleList({ filters, groupNames, sent, onRemove }: RuleListProps) {
   const entries = (["groups", "channels"] as const).flatMap((target) =>
     (filters[target] ?? []).map((rule) => ({ rule, target })),
   );
@@ -28,7 +30,11 @@ export function RuleList({ filters, groupNames, onRemove }: RuleListProps) {
   const picks = (target: RuleTarget) => (filters[target] ?? []).some((rule) => rule.type === "include");
 
   if (ordered.length === 0) {
-    return <p className="border-y py-4 text-muted-foreground">No rules. Everything is sent to your players.</p>;
+    return (
+      <p className="border-y py-4 text-muted-foreground">
+        {sent ? "No rules. Everything is sent to your players." : "No rules yet."}
+      </p>
+    );
   }
   return (
     <ul className="border-b">

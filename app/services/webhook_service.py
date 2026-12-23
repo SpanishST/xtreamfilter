@@ -221,10 +221,15 @@ class WebhookService:
             "Idempotency-Key": event_id,
         }
 
-    async def send_test(self, endpoint_id: str) -> dict:
-        endpoint = next((item for item in self._endpoints() if item.get("id") == endpoint_id), None)
-        if endpoint is None:
-            raise KeyError("Webhook endpoint not found")
+    async def send_test(self, endpoint_id: str | None = None, url: str | None = None, secret: str | None = None) -> dict:
+        """Send one test event. ``url`` and ``secret`` replace the saved ones, and are not saved."""
+        endpoint: dict = {}
+        if endpoint_id:
+            endpoint = next((item for item in self._endpoints() if item.get("id") == endpoint_id), None)
+            if endpoint is None:
+                raise KeyError("Webhook endpoint not found")
+        target = _validate_url(endpoint.get("url") if url is None else url)
+        key = str(secret or endpoint.get("secret") or "")
         now = _timestamp()
         event_id = str(uuid.uuid4())
         payload = json.dumps(
@@ -232,11 +237,11 @@ class WebhookService:
             ensure_ascii=False,
             separators=(",", ":"),
         ).encode("utf-8")
-        headers = self._signature_headers(payload, endpoint.get("secret", ""), "webhook.test", event_id, event_id)
+        headers = self._signature_headers(payload, key, "webhook.test", event_id, event_id)
         try:
             client = await self.http_client.get_client()
             response = await client.post(
-                endpoint["url"],
+                target,
                 content=payload,
                 headers=headers,
                 timeout=httpx.Timeout(REQUEST_TIMEOUT_SECONDS),

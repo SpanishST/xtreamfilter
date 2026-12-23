@@ -121,14 +121,17 @@ function EndpointForm({
   };
 
   const runTest = () => {
-    if (!endpoint) return;
     setOutcome({ ok: true, text: "Sending" });
-    test.mutate(endpoint.id, {
-      onSuccess: (data) =>
-        setOutcome({ ok: true, text: data.status_code ? `Test received, answer ${data.status_code}` : "Test sent" }),
-      onError: (error) => setOutcome({ ok: false, text: errorText(error, "The test was not received.") }),
-      onSettled: () => void deliveries.refetch(),
-    });
+    test.mutate(
+      { endpointId: endpoint?.id, url: form.url.trim(), ...(form.secret ? { secret: form.secret } : {}) },
+      {
+        onSuccess: (data) => {
+          const text = data.status_code ? `Test received, answer ${data.status_code}` : "Test sent";
+          setOutcome({ ok: true, text: `${text}${dirty ? ". Not saved yet." : ""}` });
+        },
+        onError: (error) => setOutcome({ ok: false, text: errorText(error, "The test was not received.") }),
+      },
+    );
   };
 
   const history = deliveries.data?.deliveries ?? [];
@@ -212,7 +215,7 @@ function EndpointForm({
         outcome={outcome}
         testLabel="Send a test"
         onTest={runTest}
-        testDisabled={!endpoint || test.isPending}
+        testDisabled={!form.url.trim() || test.isPending}
         saving={save.isPending}
         dirty={dirty}
         onDiscard={() => {

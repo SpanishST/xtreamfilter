@@ -199,8 +199,6 @@ class CacheService:
 
         # Fast lookup index: (content_type, source_id, stream_id) → stream dict
         self._stream_index: dict[tuple[str, str, str], dict] = {}
-        # Pre-built source names
-        self._source_names: dict[str, str] = {}
 
         # Async progress save throttling
         self._progress_save_lock = asyncio.Lock()
@@ -1009,10 +1007,7 @@ class CacheService:
         This runs once at load/refresh time so that read‑time accessors
         never need to copy dicts.
         """
-        source_names: dict[str, str] = {}
-        for src in self.config_service.config.get("sources", []):
-            source_names[src.get("id")] = src.get("name", "Unknown")
-        self._source_names = source_names
+        source_names = self.config_service.source_names()
 
         STREAM_KEYS = ("live_streams", "vod_streams", "series")
         sources = self._api_cache.get("sources", {})
@@ -1438,7 +1433,7 @@ class CacheService:
             )
         } if content_types != ["live"] else None
 
-        source_names = self._source_names
+        source_names = self.config_service.source_names()
         group_counts: dict[str, int] = {}
         source_set: dict[str, str] = {}
         for row in rows:
@@ -1772,6 +1767,7 @@ class CacheService:
                         json.dumps([row["title_key"] for row in keys if row["title_key"]]),
                         json.dumps([row["version"] for row in keys if not row["title_key"]]),
                     ]
+                source_names = self.config_service.source_names()
                 for row in conn.execute(
                     f"""
                     SELECT s.rowid AS version, s.title_key, s.source_id, s.content_type, s.stream_id, s.name,
@@ -1785,7 +1781,7 @@ class CacheService:
                     # The same number can be a movie on this page and a series on another.
                     found = versions.get((row["content_type"], row["title_key"] or row["version"]))
                     if found is not None:
-                        found.append(self._browse_item_from_row(row, self._source_names))
+                        found.append(self._browse_item_from_row(row, source_names))
 
             # The first version is the one proposed: the newest, then the first source.
             sources = self.config_service.config.get("sources", [])
@@ -2024,7 +2020,7 @@ class CacheService:
                     )
 
             # Resolve source names from in-memory config
-            source_names = self._source_names
+            source_names = self.config_service.source_names()
 
             items = []
             for row in rows:

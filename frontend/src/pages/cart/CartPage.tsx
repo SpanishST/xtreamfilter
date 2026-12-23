@@ -14,10 +14,10 @@ import {
   useRetryCartItem,
   useStartDownloads,
 } from "@/api/hooks/cart";
-import { useDownloadDestinations, useDownloadSchedule } from "@/api/hooks/options";
+import { useDownloadDestinations } from "@/api/hooks/options";
 import { useSources } from "@/api/hooks/sources";
 import { useCartStatus } from "@/api/hooks/system";
-import type { CartItem, CartStatus, DownloadSchedule } from "@/api/types";
+import type { CartItem, CartStatus } from "@/api/types";
 import { ConfirmInline } from "@/components/common/ConfirmInline";
 import { PageHeader } from "@/components/common/PageHeader";
 import { Poster } from "@/components/common/Poster";
@@ -25,7 +25,7 @@ import { Section } from "@/components/common/Section";
 import { Empty, Loading, Problem } from "@/components/common/states";
 import { Button } from "@/components/ui/button";
 import { errorText, formatBytes, plural } from "@/lib/format";
-import { nextOpening } from "@/lib/schedule";
+import { openingText } from "@/lib/schedule";
 import { cn } from "@/lib/utils";
 
 import { failureText, folderName, itemFolder, itemSub, itemTitle } from "./cartItems";
@@ -40,9 +40,9 @@ function headline(
   status: CartStatus,
   waiting: number,
   problems: number,
-  schedule?: DownloadSchedule,
+  finished: number,
 ): { title: string; sub: string } {
-  const opening = status.schedule_enabled && !status.in_download_window ? nextOpening(schedule) : null;
+  const opening = openingText(status);
   if (status.queue_paused && waiting > 0) return { title: "Queue paused", sub: "Nothing downloads until you resume." };
   if (status.is_running) {
     return {
@@ -59,6 +59,7 @@ function headline(
     return { title: `${plural(waiting, "file")} waiting`, sub };
   }
   if (problems > 0) return { title: "Nothing is waiting", sub: `${plural(problems, "file")} could not be saved.` };
+  if (finished > 0) return { title: "Nothing is waiting", sub: "Everything is downloaded. Find more in Browse." };
   return { title: "Your cart is empty", sub: "Nothing is waiting. Find something in Browse." };
 }
 
@@ -142,7 +143,6 @@ export default function CartPage() {
   const status = useCartStatus(2_000);
   const sources = useSources();
   const destinations = useDownloadDestinations();
-  const schedule = useDownloadSchedule();
   const clear = useClearCart();
   const retryAll = useRetryAll();
   const [allFinished, setAllFinished] = useState(false);
@@ -181,7 +181,7 @@ export default function CartPage() {
   const problems = items.filter((item) => PROBLEM_STATES.includes(item.status));
   const finished = items.filter((item) => item.status === "completed").reverse();
   const waiting = queued.length + (current ? 1 : 0);
-  const text = headline(status.data, waiting, problems.length, schedule.data);
+  const text = headline(status.data, waiting, problems.length, finished.length);
 
   const busy = waiting + problems.length > 0;
   const split = busy && finished.length > 0;

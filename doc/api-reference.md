@@ -96,7 +96,7 @@
 | `/api/config/telegram` | `GET` | Get Telegram settings with masked token |
 | `/api/config/telegram` | `POST` | Update Telegram settings (`enabled`, `bot_token`, `chat_id`, `interactive_enabled`, `allowed_chat_ids`, `admin_chat_ids`); restarts the interactive bot when changed |
 | `/api/config/telegram/bot/status` | `GET` | Interactive bot runtime status (running, username, allowlist sizes, last error) |
-| `/api/config/telegram/test` | `POST` | Send a basic test notification |
+| `/api/config/telegram/test` | `POST` | Send a test notification; `bot_token` and `chat_id` replace the saved ones for this test |
 | `/api/config/telegram/test-diff` | `POST` | Send a sample category-style notification |
 
 ### Jellyfin
@@ -115,7 +115,8 @@
 | `/api/config/webhooks` | `POST` | Create an endpoint |
 | `/api/config/webhooks/{endpoint_id}` | `PUT` | Update an endpoint; omit `secret` to keep its current secret |
 | `/api/config/webhooks/{endpoint_id}` | `DELETE` | Remove an endpoint and cancel its pending deliveries |
-| `/api/config/webhooks/{endpoint_id}/test` | `POST` | Send a signed test event |
+| `/api/config/webhooks/{endpoint_id}/test` | `POST` | Send a signed test event; `url` and `secret` replace the saved ones for this test |
+| `/api/config/webhooks/test` | `POST` | Send a test event to a `url` that is not saved yet |
 | `/api/config/webhooks/deliveries` | `GET` | List recent delivery attempts; supports `limit` and `endpoint_id` |
 
 ## Download APIs
@@ -135,7 +136,7 @@
 | `/api/cart/cancel` | `POST` | Request cancellation of the active download |
 | `/api/cart/pause` | `POST` | Pause the queue without cancelling the active download |
 | `/api/cart/resume` | `POST` | Resume a paused queue |
-| `/api/cart/status` | `GET` | Queue and active-download status; `downloads` counts the files downloaded since the server started |
+| `/api/cart/status` | `GET` | Queue and active-download status; `downloads` counts the files downloaded since the server started, `next_opening` is when the schedule opens next on the server's clock |
 | `/api/cart/active-source-downloads` | `GET` | Count active downloads by source |
 | `/api/cart/series-folder/{source_id}/{series_id}` | `GET` | Folder name the series already has, or `null` |
 | `/api/cart/series-episodes/{source_id}/{series_id}` | `GET` | Fetch season/episode structure for a series |

@@ -56,7 +56,10 @@ export function MoviePanel({
         group: variant.group,
         container_extension: variant.ext,
       },
-      { onError: (error) => toast.error(errorText(error, "The movie could not be added.")) },
+      {
+        onSuccess: () => toast.success("1 movie added to the cart"),
+        onError: (error) => toast.error(errorText(error, "The movie could not be added.")),
+      },
     );
 
   return (

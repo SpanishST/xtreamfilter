@@ -7,7 +7,9 @@ import asyncio
 import pytest
 
 from app.database import db_connect
+from app.services.webhook_service import WebhookService
 from tests.test_api_consistency import _source, provider, start  # noqa: F401
+from tests.test_browse_titles import _movie, browse  # noqa: F401
 from tests.test_cache_refresh import _build_cache_service
 
 LISTS = {
@@ -165,3 +167,91 @@ def test_the_folder_of_the_last_download_is_used_again(series):
     )
     assert series.folder("a", 1) == "Watched"
     assert series.add("a", 1, 2) == "Watched"
+
+
+def test_a_renamed_source_has_its_new_name_at_once(browse):  # noqa: F811
+    browse.save("a", [_movie(1, "Salt (2020)", 1)])
+    ref = {"source_id": "a", "source_name": "A"}
+    series = {"series_name": "Show", "series_id": "1", "monitor_sources": [{**ref, "series_ref": "1"}]}
+    gone = {"source_id": "gone", "source_name": "Old one"}
+    assert browse.client.post("/api/monitor", json=series).status_code == 200
+    movie = {"movie_name": "Pepper", "monitor_sources": [ref, gone]}
+    assert browse.client.post("/api/monitor/movies", json=movie).status_code == 200
+
+    assert browse.client.put("/api/sources/a", json={"name": "Living room"}).status_code == 200
+    answer = browse()
+    assert [version["source_name"] for item in answer["items"] for version in item["items"]] == ["Living room"]
+    assert "Living room" in str(answer["sources"])
+    [entry] = browse.client.get("/api/monitor").json()["series"]
+    assert [found["source_name"] for found in entry["monitor_sources"]] == ["Living room"]
+    # A source that was deleted keeps the name it had.
+    [entry] = browse.client.get("/api/monitor/movies").json()["movies"]
+    assert [found["source_name"] for found in entry["monitor_sources"]] == ["Living room", "Old one"]
+
+
+class _Receiver:
+    """Stands in for Telegram and for the receiver of a webhook."""
+
+    status_code = 200
+
+    def __init__(self):
+        self.sent = []
+
+    async def get_client(self):
+        return self
+
+    async def post(self, url, json=None, **more):
+        self.sent.append((url, json, more))
+        return self
+
+    def json(self):
+        return {"ok": True}
+
+
+def test_telegram_test_uses_what_is_typed(browse, monkeypatch):  # noqa: F811
+    receiver = _Receiver()
+    monkeypatch.setattr(browse.app.state.http_client, "get_client", receiver.get_client)
+
+    def send(**typed) -> tuple:
+        status = browse.client.post("/api/config/telegram/test", json=typed).status_code
+        if status != 200:
+            return (status,)
+        url, message, _more = receiver.sent.pop()
+        return url.split("/bot")[1].split("/")[0], message["chat_id"]
+
+    assert send() == (400,)
+    assert send(bot_token="typed", chat_id="7") == ("typed", "7")
+    assert send(bot_token="typed") == (400,)
+    browse.client.post("/api/config/telegram", json={"bot_token": "saved", "chat_id": "1"})
+    assert send() == ("saved", "1")
+    assert send(chat_id="7") == ("saved", "7")
+    # An empty token means the saved one, an emptied chat means none.
+    assert send(bot_token="", chat_id="7") == ("saved", "7")
+    assert send(chat_id="") == (400,)
+    assert browse.client.post("/api/config/telegram/test").status_code == 200
+    assert browse.client.get("/api/config/telegram").json()["chat_id"] == "1"
+
+
+def test_webhook_test_uses_what_is_typed(browse, monkeypatch):  # noqa: F811
+    receiver = _Receiver()
+    state = browse.app.state
+    webhooks = state.webhook_service = WebhookService(state.config_service, receiver, browse.path)
+    keys = []
+    sign = webhooks._signature_headers
+    monkeypatch.setattr(webhooks, "_signature_headers", lambda body, key, *rest: keys.append(key) or sign(body, key, *rest))
+    saved = {"name": "Home", "url": "https://saved.test/hook", "secret": "one", "events": ["cart.item.added"]}
+    path = f"/api/config/webhooks/{browse.client.post('/api/config/webhooks', json=saved).json()['endpoint']['id']}/test"
+
+    def send(path: str, **typed) -> tuple:
+        status = browse.client.post(path, json=typed).status_code
+        return (receiver.sent.pop()[0], keys.pop()) if status == 200 else (status,)
+
+    assert send(path) == ("https://saved.test/hook", "one")
+    assert send(path, url="https://typed.test/hook") == ("https://typed.test/hook", "one")
+    assert send(path, url="https://typed.test/hook", secret="two") == ("https://typed.test/hook", "two")
+    assert send("/api/config/webhooks/test", url="https://new.test/hook") == ("https://new.test/hook", "")
+    assert send("/api/config/webhooks/test") == (400,)
+    assert send(path, url="ftp://typed.test") == (400,)
+    assert send("/api/config/webhooks/unknown/test", url="https://typed.test") == (404,)
+    [endpoint] = browse.client.get("/api/config/webhooks").json()["endpoints"]
+    assert endpoint["url"] == "https://saved.test/hook"

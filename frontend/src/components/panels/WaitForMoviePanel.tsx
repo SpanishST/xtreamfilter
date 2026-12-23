@@ -24,6 +24,7 @@ import { useDebounced } from "@/lib/useDebounced";
 
 import { CategoryLimit } from "./CategoryLimit";
 import { ACTION_OPTIONS } from "./monitorOptions";
+import { useTelegramNote } from "./useTelegramNote";
 
 const TMDB_ID = /^(tmdb:)?\d{4,}$/i;
 
@@ -95,6 +96,7 @@ export function WaitForMoviePanel({
   const [fileName, setFileName] = useState(movie?.canonical_name ?? "");
   const [categories, setCategories] = useState<string[]>(movie?.custom_category_ids ?? []);
 
+  const telegramNote = useTelegramNote();
   const settled = useDebounced(query, 300);
   const lookup = useMovieLookup(movie || picked ? "" : settled);
   const catalogue = useVodCategories();
@@ -247,7 +249,13 @@ export function WaitForMoviePanel({
         </div>
       )}
 
-      <RadioList<MonitorAction> label="When it appears" options={ACTION_OPTIONS} value={action} onChange={setAction} />
+      <RadioList<MonitorAction>
+        label="When it appears"
+        options={ACTION_OPTIONS}
+        value={action}
+        onChange={setAction}
+        note={action !== "download" && telegramNote}
+      />
 
       {catalogue.isError ? (
         <Problem error={catalogue.error} onRetry={() => void catalogue.refetch()} />

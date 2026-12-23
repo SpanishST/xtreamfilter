@@ -206,12 +206,39 @@ def test_sunday_night_runs_into_monday(tmp_path, monkeypatch):
     assert cart.is_in_download_window() is True
 
 
+@pytest.mark.parametrize(
+    ("moment", "opening"),
+    [
+        ("2026-12-23 12:00", (0, "wednesday", "23:00")),
+        ("2026-12-23 23:30", None),  # open now
+        ("2026-12-24 05:59", None),
+        ("2026-12-24 06:00", (1, "friday", "01:05")),
+        ("2026-12-25 08:00", (5, "wednesday", "23:00")),
+    ],
+)
+def test_next_opening_follows_the_clock_of_the_server(tmp_path, monkeypatch, moment, opening):
+    schedule = _schedule("wednesday", start="23:00", end="06:00")
+    schedule["friday"] = {"enabled": True, "start": "01:05", "end": "07:00"}
+    _write_config(tmp_path, "http://unused", download_schedule=schedule)
+    cart = _build_app(str(tmp_path)).state.cart_service
+    _set_clock(monkeypatch, moment)
+    assert cart.next_opening() == (opening and dict(zip(("in_days", "day", "time"), opening, strict=True)))
+
+
+def test_a_window_opening_once_a_week_opens_again_the_next(tmp_path, monkeypatch):
+    _write_config(tmp_path, "http://unused", download_schedule=_schedule("friday", start="01:00", end="07:00"))
+    cart = _build_app(str(tmp_path)).state.cart_service
+    _set_clock(monkeypatch, "2026-12-25 08:00")
+    assert cart.next_opening() == {"in_days": 7, "day": "friday", "time": "01:00"}
+
+
 @pytest.mark.parametrize("hour", ["00:00", "12:00"])
 def test_window_from_midnight_to_midnight_never_opens(tmp_path, monkeypatch, hour):
     _write_config(tmp_path, "http://unused", download_schedule=_schedule(*DAYS, start="00:00", end="00:00"))
     cart = _build_app(str(tmp_path)).state.cart_service
     _set_clock(monkeypatch, f"2026-12-23 {hour}")
     assert cart.is_in_download_window() is False
+    assert cart.next_opening() is None
 
 
 # ---------------------------------------------------------------------------

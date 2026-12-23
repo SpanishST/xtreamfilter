@@ -201,6 +201,11 @@ export function useUpdateSource() {
       apiSend<{ status: string }>("PUT", `/api/sources/${sourceId}`, payload),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["sources"] });
+      // These show the name of the source: a list kept from before would still say the old one.
+      for (const queryKey of [["browse"], ["monitor"], ["download-history"]]) {
+        queryClient.removeQueries({ queryKey, type: "inactive" });
+        void queryClient.invalidateQueries({ queryKey });
+      }
       void queryClient.invalidateQueries({ queryKey: ["subscription-infos"] });
       void queryClient.invalidateQueries({ queryKey: ["subscription-info"] });
     },
@@ -329,6 +334,7 @@ export function useSaveTelegram() {
       apiSend<{ status: string; message?: string }>("POST", "/api/config/telegram", payload),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["telegram-bot-status"] });
+      void queryClient.invalidateQueries({ queryKey: ["options", "download-notifications"] });
       return queryClient.invalidateQueries({ queryKey: ["telegram-config"] });
     },
   });
@@ -336,8 +342,9 @@ export function useSaveTelegram() {
 
 export function useTestTelegram() {
   return useMutation({
-    mutationFn: () =>
-      apiSend<{ status: string; message?: string }>("POST", "/api/config/telegram/test"),
+    /** What is left out is taken from the saved settings. */
+    mutationFn: (payload: { chat_id: string; bot_token?: string }) =>
+      apiSend<{ status: string; message?: string }>("POST", "/api/config/telegram/test", payload),
   });
 }
 
@@ -423,10 +430,12 @@ export function useDeleteWebhook() {
 
 export function useTestWebhook() {
   return useMutation({
-    mutationFn: (endpointId: string) =>
+    /** Without an id, tests an address that is not saved yet. */
+    mutationFn: ({ endpointId, ...payload }: { endpointId?: string; url: string; secret?: string }) =>
       apiSend<{ message?: string; status_code?: number }>(
         "POST",
-        `/api/config/webhooks/${encodeURIComponent(endpointId)}/test`,
+        endpointId ? `/api/config/webhooks/${encodeURIComponent(endpointId)}/test` : "/api/config/webhooks/test",
+        payload,
       ),
   });
 }

@@ -11,7 +11,7 @@ npm run lint     # oxlint
 
 | Folder | What it holds |
 | --- | --- |
-| `src/api` | Requests, their types, and the TanStack Query hooks |
+| `src/api` | Requests, their types, and the TanStack Query hooks. `live.ts` keeps the pages up to date from `/api/events`: no hook asks at intervals |
 | `src/pages` | One folder per page |
 | `src/components/panels` | Side panels: a movie, a series, a source, a category |
 | `src/components/player` | The built-in video player |

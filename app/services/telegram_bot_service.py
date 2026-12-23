@@ -35,6 +35,7 @@ from telegram.ext import (
 
 from app.clock import now_iso
 from app.journal import journal
+from app.live import announce
 from app.services.filter_service import normalize_name, source_rules_predicate
 
 if TYPE_CHECKING:
@@ -288,6 +289,7 @@ class TelegramBotService:
             reason = reason.replace(token, "***")
         self._init_error = reason
         self._worth_retrying = not isinstance(exc, (InvalidToken, Forbidden, BadRequest))
+        announce("telegram")
         logger.error(f"Interactive Telegram bot {what}: {reason}")
 
     @staticmethod
@@ -319,6 +321,8 @@ class TelegramBotService:
         if not await self._try_to_start() and self._worth_retrying:
             if self._retry_task is None or self._retry_task.done():
                 self._retry_task = asyncio.create_task(self._keep_trying())
+                self._retry_task.add_done_callback(lambda _: announce("telegram"))
+        announce("telegram")
 
     async def _try_to_start(self) -> bool:
         if not await self.initialize():
@@ -336,6 +340,7 @@ class TelegramBotService:
             self._note_failure("failed to start polling", exc)
             return False
         self._poll_error = None
+        announce("telegram")
         journal("integrations", f"Telegram bot started as @{self._bot_username}")
         return True
 
@@ -371,6 +376,7 @@ class TelegramBotService:
             if application.running:
                 await application.stop()
             await application.shutdown()
+            announce("telegram")
             journal("integrations", "Telegram bot stopped")
         except Exception as exc:
             logger.error(f"Error while stopping the interactive Telegram bot: {exc}")
@@ -399,7 +405,9 @@ class TelegramBotService:
         }
 
     def _on_poll_error(self, error: TelegramError) -> None:
-        self._poll_error = str(error)
+        if str(error) != self._poll_error:
+            self._poll_error = str(error)
+            announce("telegram")
         logger.error(f"Interactive Telegram bot polling error: {error}")
 
     def _register_handlers(self, application: Application) -> None:

@@ -9,7 +9,6 @@ export function useLogCounts() {
   return useQuery({
     queryKey: ["log-counts"],
     queryFn: () => apiGet<LogCounts>("/api/logs/counts"),
-    refetchInterval: 10_000,
   });
 }
 
@@ -19,11 +18,7 @@ export interface LogsParams {
   level: LogLevel | "";
 }
 
-/**
- * Infinite log list mirroring the legacy "load more" behaviour: auto-refresh
- * every 10s only while the user is still within the first page, so a long
- * scrolled list is never yanked around.
- */
+/** Entries, newest first. New ones come on their own while only the first page is shown, see `live.ts`. */
 export function useLogs({ category, level }: LogsParams) {
   return useInfiniteQuery({
     queryKey: ["logs", category, level],
@@ -34,12 +29,6 @@ export function useLogs({ category, level }: LogsParams) {
     initialPageParam: 0,
     getNextPageParam: (lastPage, _allPages, lastPageParam) =>
       lastPage.length === PAGE_SIZE ? (lastPageParam as number) + PAGE_SIZE : undefined,
-    refetchInterval: (query) => {
-      const data = query.state.data;
-      if (!data) return 10_000;
-      const loaded = data.pages.reduce((sum, page) => sum + page.length, 0);
-      return loaded <= PAGE_SIZE ? 10_000 : false;
-    },
   });
 }
 

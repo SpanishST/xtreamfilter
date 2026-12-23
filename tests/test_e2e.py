@@ -197,6 +197,25 @@ def _downloads_held(page: Page) -> Iterator[None]:
         page.request.post("/api/options/download_schedule", data=before)
 
 
+def _watch_requests(page: Page) -> Callable[[], None]:
+    """Gives what waits for the end of the requests. "networkidle" never comes: the live stream stays open."""
+    pending = set()
+    page.on("request", lambda request: None if request.url.endswith("/api/events") else pending.add(request))
+    page.on("requestfinished", lambda request: pending.discard(request))
+    page.on("requestfailed", lambda request: pending.discard(request))
+
+    def settle() -> None:
+        quiet = 0
+        for _ in range(300):
+            page.wait_for_timeout(100)
+            quiet = 0 if pending else quiet + 1
+            if quiet == 5:
+                return
+        pytest.fail(f"Still loading: {[request.url for request in pending]}")
+
+    return settle
+
+
 def _open_browse(page: Page, kind: str) -> None:
     page.goto("/browse")
     page.get_by_role("button", name=kind, exact=True).click()
@@ -234,6 +253,7 @@ PAGES = {
 def test_pages_load_cleanly(page: Page, size: dict):
     """Every page renders, without a script error and without scrolling sideways."""
     page.set_viewport_size(size)
+    settle = _watch_requests(page)
     problems: list[str] = []
     page.on("pageerror", lambda error: problems.append(str(error)))
     page.on(
@@ -243,7 +263,7 @@ def test_pages_load_cleanly(page: Page, size: dict):
     for path, heading in PAGES.items():
         page.goto(path)
         expect(page.get_by_role("heading", level=1, name=heading)).to_be_visible()
-        page.wait_for_load_state("networkidle")
+        settle()
         extra = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
         assert extra <= 0, f"{path} is {extra}px too wide"
     assert problems == []
@@ -288,13 +308,14 @@ def test_logs_tell_what_was_just_done(page: Page, size: dict):
 @pytest.mark.parametrize(("size", "path"), [(DESKTOP, "/"), (PHONE, "/more")], ids=["desktop", "phone"])
 def test_support_link_calls_nobody_before_the_click(page: Page, size: dict, path: str):
     page.set_viewport_size(size)
+    settle = _watch_requests(page)
     called: list[str] = []
     page.on("request", lambda request: called.append(request.url))
     page.goto(path)
     link = page.get_by_role("link", name="Buy me a coffee").locator("visible=true")
     expect(link).to_have_attribute("href", "https://buymeacoffee.com/spanishst")
     expect(link).to_have_attribute("target", "_blank")
-    page.wait_for_load_state("networkidle")
+    settle()
     assert not [url for url in called if "buymeacoffee" in url]
 
 
@@ -329,6 +350,84 @@ def test_light_mode_is_kept(page: Page):
     assert background() < 50
     other.wait_for_function("() => document.documentElement.className === 'dark'")
     assert problems == []
+
+
+def _add_low_orbit(page: Page) -> None:
+    item = {"content_type": "vod", "source_id": "strong", "stream_id": "1", "name": "Low Orbit"}
+    assert page.request.post("/api/cart", data=item).ok
+
+
+@requires_spa
+def test_pages_follow_the_server_without_asking(page: Page):
+    asked: list[str] = []
+    with _downloads_held(page):
+        page.goto("/cart")
+        expect(page.get_by_role("heading", level=1, name="Your cart is empty")).to_be_visible()
+        page.wait_for_timeout(1500)
+        page.on("request", lambda request: asked.append(request.url))
+        page.wait_for_timeout(5000)
+        assert asked == []
+        # Done elsewhere: another tab, the Telegram bot, the monitoring.
+        _add_low_orbit(page)
+        expect(page.get_by_role("heading", level=1, name="1 file waiting")).to_be_visible(timeout=4_000)
+        expect(page.get_by_text("Low Orbit").first).to_be_visible()
+        expect(page.get_by_label("1 waiting").first).to_be_visible()
+
+
+@requires_spa
+def test_long_tasks_are_followed_to_their_end(page: Page):
+    """Their progress is sent by the server: the page asks once they are over, not all along."""
+    asked: list[str] = []
+    page.on("request", lambda request: asked.append(request.url) if "/status" in request.url else None)
+    page.goto("/")
+    expect(page.get_by_role("heading", level=1, name="Your catalogue is up to date")).to_be_visible()
+    page.get_by_role("button", name="Refresh now").last.click()
+    expect(page.get_by_role("heading", level=1, name="Refreshing your catalogue")).to_be_visible()
+    # Before the 30 seconds after which the page gives up waiting.
+    expect(page.get_by_role("heading", level=1, name="Your catalogue is up to date")).to_be_visible(timeout=20_000)
+    expect(page.get_by_text(re.compile("Refreshed just now"))).to_be_visible()
+    page.goto("/settings")
+    page.get_by_role("button", name="Optimise").click()
+    expect(page.get_by_text(re.compile("Last run went from"))).to_be_visible(timeout=20_000)
+    assert len([url for url in asked if "cleanup" in url]) <= 4
+    assert len([url for url in asked if "cache" in url]) <= 8
+
+
+@requires_spa
+def test_a_hidden_page_catches_up_when_it_comes_back(page: Page):
+    def hide(hidden: bool) -> None:
+        page.evaluate(
+            """(hidden) => {
+                Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+                document.dispatchEvent(new Event("visibilitychange"));
+            }""",
+            hidden,
+        )
+
+    with _downloads_held(page):
+        page.goto("/cart")
+        expect(page.get_by_role("heading", level=1, name="Your cart is empty")).to_be_visible()
+        page.wait_for_timeout(1500)
+        hide(True)
+        _add_low_orbit(page)
+        page.wait_for_timeout(2500)
+        expect(page.get_by_role("heading", level=1, name="Your cart is empty")).to_be_visible()
+        hide(False)
+        expect(page.get_by_role("heading", level=1, name="1 file waiting")).to_be_visible(timeout=4_000)
+        expect(page.get_by_text("Low Orbit").first).to_be_visible()
+
+
+@requires_spa
+def test_a_page_without_the_live_stream_still_follows(page: Page):
+    """Some proxies refuse it: the page asks for its data now and then."""
+    page.clock.install()
+    page.route("**/api/events", lambda route: route.fulfill(status=502))
+    with _downloads_held(page):
+        page.goto("/cart")
+        expect(page.get_by_role("heading", level=1, name="Your cart is empty")).to_be_visible()
+        _add_low_orbit(page)
+        page.clock.run_for(31_000)
+        expect(page.get_by_role("heading", level=1, name="1 file waiting")).to_be_visible()
 
 
 @requires_spa
@@ -1062,6 +1161,7 @@ def test_opening_time_is_the_one_of_the_server(browser: Browser, base_url: str):
     for zone, text in (("Asia/Tokyo", "today at 23:00, server time."), ("Africa/Lagos", "today at 23:00.")):
         context = browser.new_context(timezone_id=zone, base_url=base_url)
         page = context.new_page()
+        page.route("**/api/events", lambda route: route.abort())  # it would tell the real status
         page.route("**/api/cart/status", lambda route: route.fulfill(json=status))
         page.route("**/api/cart", lambda route: route.fulfill(json={"items": [item]}))
         page.route(

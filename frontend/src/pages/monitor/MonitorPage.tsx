@@ -1,5 +1,4 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { Plus, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
@@ -295,7 +294,6 @@ type OpenPanel =
 
 export default function MonitorPage() {
   useNow();
-  const queryClient = useQueryClient();
   const [tab, setTab] = useState<Tab>("series");
   const [sort, setSort] = useState<Sort>(readSort);
   const [status, setStatus] = useState("all");
@@ -318,18 +316,13 @@ export default function MonitorPage() {
   const awaited = movies.filter((movie) => movie.status === "watching" && movie.enabled);
   const foundToday = movies.filter((movie) => movie.status !== "watching" && isToday(movie.last_checked)).length;
   const active = [...series.filter((entry) => entry.enabled), ...awaited];
-  // The check runs on the server; it is over once every active entry has a new date.
+  // The check runs on the server; it is over once every active entry has a new date. The lists follow on their own.
   const waiting = before !== null && active.some((item) => before.get(item.id) === (item.last_checked ?? ""));
   useEffect(() => {
     if (!waiting) return;
-    const poll = window.setInterval(() => void queryClient.invalidateQueries({ queryKey: ["monitor"] }), 3000);
     const giveUp = window.setTimeout(() => setBefore(null), 180_000);
-    return () => {
-      window.clearInterval(poll);
-      window.clearTimeout(giveUp);
-      void queryClient.invalidateQueries({ queryKey: ["cart-status"] });
-    };
-  }, [waiting, queryClient]);
+    return () => window.clearTimeout(giveUp);
+  }, [waiting]);
 
   const startCheck = () => {
     const follow = () => setBefore(new Map(active.map((item) => [item.id, item.last_checked ?? ""])));

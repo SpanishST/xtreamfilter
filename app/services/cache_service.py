@@ -25,6 +25,7 @@ from app.database import (
     db_write,
 )
 from app.journal import CONSOLE_ONLY, journal
+from app.live import announce
 from app.services.filter_service import register_filter_functions
 from app.services.provider_gate import maybe_background_fetch
 from app.title_keys import SAVE_KEYS_SQL, TITLE_KEY, fill_title_keys, first_keys, title_key_changes, tmdb_number
@@ -414,6 +415,7 @@ class CacheService:
         use_async = self.config_service.config.get("database", {}).get("use_async", True)
         progress_data = self._normalise_refresh_progress(progress_data)
         self._api_cache["refresh_progress"] = progress_data
+        self._announce_progress(progress_data)
         if use_async:
             try:
                 loop = asyncio.get_running_loop()
@@ -427,6 +429,12 @@ class CacheService:
             )
         else:
             self._save_refresh_progress_sync(progress_data)
+
+    @staticmethod
+    def _announce_progress(progress_data: dict) -> None:
+        announce("refresh")
+        if not progress_data["in_progress"]:
+            announce("cache")  # the run is over: the numbers of titles may have changed
 
     async def _flush_pending_progress_saves(self) -> None:
         # A save can enqueue another task while the current batch is draining.
@@ -552,6 +560,7 @@ class CacheService:
         self.invalidate_group_counts_cache()
         await self.rebuild_stream_source_map()
         await asyncio.to_thread(self._rebuild_stream_index)
+        announce("cache")
 
     def clear_refresh_progress(self, status: str = "cancelled", last_error: str = "") -> None:
         progress = self.load_refresh_progress()
@@ -607,6 +616,7 @@ class CacheService:
         progress_data = self._normalise_refresh_progress(progress_data)
         # Always update in-memory state so the UI sees the latest progress
         self._api_cache["refresh_progress"] = progress_data
+        self._announce_progress(progress_data)
         async with self._progress_save_lock:
             now = time.time()
             if not force and now - self._last_progress_save < self._progress_save_interval:
@@ -2939,6 +2949,7 @@ class CacheService:
         self.invalidate_group_counts_cache()
         async with self._db_write_lock:
             await asyncio.to_thread(self._clear_catalogue_in_db)
+        announce("cache")
         journal("cache", "Catalogue cleared", level="warning")
 
     def _clear_catalogue_in_db(self) -> None:

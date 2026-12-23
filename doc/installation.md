@@ -77,6 +77,8 @@ XtreamFilter has no login of its own. Whoever can open the page can watch and do
 
 To use it from outside, prefer a VPN. If you publish it through a reverse proxy, make the proxy ask for a password, and use HTTPS. Most players cannot answer such a request, so they need the VPN too.
 
+The pages stay up to date through one connection that remains open, `/api/events`. nginx, Traefik and Caddy pass it on without any setting. If a proxy blocks it, the pages still follow, every 30 seconds.
+
 ## User and Group Permissions
 
 The container supports `PUID` and `PGID` environment variables to control file ownership on mounted volumes. Match them to the owner of the host directories:
@@ -119,7 +121,7 @@ uv sync --extra dev
 # Build the React UI (required — the server serves frontend/dist)
 cd frontend && npm install && npm run build && cd ..
 
-uv run uvicorn app.main:app --host 0.0.0.0 --port 5000
+uv run uvicorn app.main:app --host 0.0.0.0 --port 5000 --timeout-graceful-shutdown 5
 ```
 
 The application is then available at `http://localhost:5000`. It keeps its data in `./data`; set `DATA_DIR` to use another folder. Playing most videos in the browser needs `ffmpeg` in the path.

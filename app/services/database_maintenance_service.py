@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.database import DB_NAME, db_connect
 from app.journal import CONSOLE_ONLY, journal
+from app.live import announce
 
 if TYPE_CHECKING:
     from app.services.cache_service import CacheService
@@ -218,6 +219,7 @@ class DatabaseMaintenanceService:
                 and current.get("status") in MAINTENANCE_STATUSES
             )
             self._status = current
+        announce("maintenance")
         self._persist_status_sync(current)
 
     def get_status(self) -> dict[str, Any]:
@@ -276,6 +278,7 @@ class DatabaseMaintenanceService:
         )
         with self._status_lock:
             self._status = status
+        announce("maintenance")
         self._persist_status_sync(status)
 
         stop_event = threading.Event()

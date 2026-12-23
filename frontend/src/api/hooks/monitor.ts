@@ -15,14 +15,10 @@ import type {
   VodCategoriesResponse,
 } from "../types";
 
-/** Both lists refresh every 15s, mirroring the legacy page's polling. */
-const REFRESH_MS = 15_000;
-
 export function useMonitoredSeries() {
   return useQuery({
     queryKey: ["monitor", "series"],
     queryFn: () => apiGet<SeriesMonitorResponse>("/api/monitor"),
-    refetchInterval: REFRESH_MS,
   });
 }
 
@@ -30,7 +26,6 @@ export function useMonitoredMovies() {
   return useQuery({
     queryKey: ["monitor", "movies"],
     queryFn: () => apiGet<MovieMonitorResponse>("/api/monitor/movies"),
-    refetchInterval: REFRESH_MS,
   });
 }
 

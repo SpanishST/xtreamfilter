@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from app.database import adb_connect, db_connect, db_write
 from app.journal import AREAS, CONSOLE_ONLY
+from app.live import announce
 from app.redact import hide_secrets
 
 if TYPE_CHECKING:
@@ -82,6 +83,7 @@ class LogService:
                         entry,
                     )
                     conn.commit()
+                announce("logs")
                 break
             except Exception as exc:
                 locked = isinstance(exc, sqlite3.OperationalError) and "locked" in str(exc)
@@ -151,8 +153,11 @@ class LogService:
     async def clear_logs(self, category: str | None = None) -> int:
         """Delete logs. Returns number of rows deleted."""
         if category:
-            return await db_write(self.db_path, "DELETE FROM activity_logs WHERE category = ?", (category,))
-        return await db_write(self.db_path, "DELETE FROM activity_logs")
+            deleted = await db_write(self.db_path, "DELETE FROM activity_logs WHERE category = ?", (category,))
+        else:
+            deleted = await db_write(self.db_path, "DELETE FROM activity_logs")
+        announce("logs")
+        return deleted
 
     async def prune_old_logs(self) -> int:
         """Delete entries older than the configured retention period. Then done daily."""
@@ -170,6 +175,7 @@ class LogService:
             logger.error(f"Failed to prune activity logs: {exc}")
             return 0
         if deleted:
+            announce("logs")
             logger.info(f"Pruned {deleted} activity log(s) older than {days} days")
         return deleted
 

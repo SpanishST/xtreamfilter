@@ -40,11 +40,7 @@ export interface CacheStatusPanel {
   cancelError: string | null;
 }
 
-/**
- * Cache status with the legacy polling cadence: 2s while a refresh is
- * running (or was just triggered), 5s while the cache is stale or the last
- * refresh failed, 30s otherwise.
- */
+/** State of the catalogue, and the refresh that is running. Kept up to date by `live.ts`. */
 export function useCacheStatusPanel(): CacheStatusPanel {
   const queryClient = useQueryClient();
   /** End of the run before the one just asked for; null when none was asked for. */
@@ -56,16 +52,6 @@ export function useCacheStatusPanel(): CacheStatusPanel {
   const query = useQuery({
     queryKey: ["cache-status"],
     queryFn: () => apiGet<CacheStatusResponse>("/api/cache/status"),
-    refetchInterval: (current) => {
-      if (triggered) return 2_000;
-      const data = current.state.data;
-      if (!data) return 2_000;
-      if (data.refresh_in_progress || data.refresh_progress?.in_progress) return 2_000;
-      const outcome = data.last_refresh_outcome ?? "idle";
-      if (outcome === "failed") return 5_000;
-      if (!data.cache_valid) return 5_000;
-      return 30_000;
-    },
   });
 
   // The run asked for has started, or is over already: a refresh that fails at
@@ -134,10 +120,6 @@ export function useMaintenanceStatus() {
   return useQuery({
     queryKey: ["database-maintenance-status"],
     queryFn: () => apiGet<MaintenanceStatus>("/api/database/cleanup/status"),
-    refetchInterval: (current) => {
-      const status = current.state.data?.status;
-      return status === "running" || status === "stop_requested" ? 1_500 : false;
-    },
   });
 }
 
@@ -352,10 +334,6 @@ export function useTelegramBotStatus() {
   return useQuery({
     queryKey: ["telegram-bot-status"],
     queryFn: () => apiGet<TelegramBotStatus>("/api/config/telegram/bot/status"),
-    refetchInterval: (query) => {
-      const status = query.state.data;
-      return status?.interactive_enabled && !status.running ? 5000 : false;
-    },
   });
 }
 

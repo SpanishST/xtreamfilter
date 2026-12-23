@@ -140,7 +140,7 @@ function QueueButton({ status, waiting }: { status: CartStatus; waiting: number 
 
 export default function CartPage() {
   const cart = useCart();
-  const status = useCartStatus(2_000);
+  const status = useCartStatus();
   const sources = useSources();
   const destinations = useDownloadDestinations();
   const clear = useClearCart();

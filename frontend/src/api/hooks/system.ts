@@ -13,11 +13,10 @@ export function useVersion() {
   });
 }
 
-export function useCartStatus(refetchMs?: number) {
+export function useCartStatus() {
   return useQuery({
     queryKey: ["cart-status"],
     queryFn: () => apiGet<CartStatus>("/api/cart/status"),
-    refetchInterval: refetchMs ?? ((query) => (query.state.data?.is_running ? 4_000 : 10_000)),
   });
 }
 

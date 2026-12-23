@@ -29,6 +29,7 @@ from app.routes import (
     database_api,
     epg,
     health,
+    live_api,
     log_api,
     monitor_api,
     player_api,
@@ -329,6 +330,7 @@ app.include_router(database_api.router)
 app.include_router(cart_api.router)
 app.include_router(monitor_api.router)
 app.include_router(log_api.router)
+app.include_router(live_api.router)
 app.include_router(epg.router)
 app.include_router(category_api.router)
 app.include_router(browse_api.router)
@@ -354,4 +356,4 @@ if os.path.isdir(_spa_assets):
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=5000)
+    uvicorn.run(app, host="0.0.0.0", port=5000, timeout_graceful_shutdown=5)

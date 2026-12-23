@@ -3,6 +3,7 @@ import { Ellipsis } from "lucide-react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 
 import { useCartStatus, useFollowDownloads } from "@/api/hooks/system";
+import { useLiveUpdates } from "@/api/live";
 import { cn } from "@/lib/utils";
 
 import { Logo } from "./Logo";
@@ -87,6 +88,7 @@ function PhoneTabs({ cartCount }: { cartCount: number }) {
 export function AppShell() {
   const { pathname } = useLocation();
   const cartCount = useCartCount();
+  useLiveUpdates();
   useFollowDownloads();
 
   useEffect(() => {

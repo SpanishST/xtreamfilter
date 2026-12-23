@@ -189,6 +189,7 @@ export function useSaveDownloadSchedule() {
       ),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["options", "download-schedule"] });
+      void queryClient.invalidateQueries({ queryKey: ["cart-status"] });
     },
   });
 }

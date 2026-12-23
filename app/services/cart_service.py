@@ -14,7 +14,7 @@ import subprocess
 import time
 import unicodedata
 import uuid
-from collections import deque
+from collections import Counter, deque
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Optional
 from xml.dom import minidom
@@ -25,6 +25,7 @@ import httpx
 from app.clock import now_iso
 from app.database import DB_NAME, db_connect
 from app.journal import CONSOLE_ONLY, journal
+from app.live import announce
 from app.models.xtream import PLAYER_PROFILES
 from app.services.config_service import resolve_download_destination
 from app.services.monitor_service import _normalize_imdb_id, _normalize_tmdb_id
@@ -586,6 +587,7 @@ class CartService:
         self._download_resume_event.clear()
         if not already_paused:
             self._remember_queue_paused()
+            announce("cart")
         return not already_paused
 
     def resume_downloads(self) -> bool:
@@ -595,6 +597,7 @@ class CartService:
         self._download_resume_event.set()
         if was_paused:
             self._remember_queue_paused()
+            announce("cart")
         self.start_if_allowed()
         return was_paused
 
@@ -666,6 +669,7 @@ class CartService:
         else:
             # Items added while the worker was sending its end-of-queue messages.
             self.start_if_allowed()
+        announce("cart")
 
     def is_download_active(self) -> bool:
         """Return True if a download worker is running or an item is mid-download.
@@ -814,6 +818,11 @@ class CartService:
             conn.close()
 
     def save_cart(self, items: list | None = None) -> None:
+        """Save the cart, and tell the open pages that it changed."""
+        self._write_cart(items)
+        announce("cart")
+
+    def _write_cart(self, items: list | None = None) -> None:
         if items is not None:
             self._download_cart = items
         conn = db_connect(self.db_path)
@@ -1727,6 +1736,7 @@ class CartService:
         temp_path = item["temp_path"]
         file_path = self.resolve_download_filepath(item)
         item["status"] = "downloading"
+        announce("cart")
         if await self._move_temp_to_destination(item, temp_path, file_path):
             await self._emit_webhook("download.item.completed", self._webhook_item(item))
             await self._finalize_completed_download(item)
@@ -1779,34 +1789,41 @@ class CartService:
         self.requeue_interrupted()
 
     def get_status(self) -> dict:
-        queued = len([i for i in self._download_cart if i.get("status") == "queued"])
-        downloading = len([i for i in self._download_cart if i.get("status") == "downloading"])
-        completed = len([i for i in self._download_cart if i.get("status") == "completed"])
-        failed = len([i for i in self._download_cart if i.get("status") in ("failed", "cancelled", "move_failed")])
+        """The queue and the running download, as the pages and the Telegram bot show them."""
+        states = Counter(item.get("status") for item in self._download_cart)
         current = None
         if self._download_current_item:
+            item, progress = self._download_current_item, self._download_progress
             current = {
-                "name": self._download_current_item.get("name", ""),
-                "series_name": self._download_current_item.get("series_name"),
-                "season": self._download_current_item.get("season"),
-                "episode_num": self._download_current_item.get("episode_num"),
-                "progress": self._download_current_item.get("progress", 0),
-                "bytes_downloaded": self._download_progress.get("bytes_downloaded", 0),
-                "total_bytes": self._download_progress.get("total_bytes", 0),
-                "speed": self._download_progress.get("speed", 0),
-                "paused": self._download_progress.get("paused", False),
-                "pause_remaining": self._download_progress.get("pause_remaining", 0),
+                "name": item.get("name", ""),
+                "series_name": item.get("series_name"),
+                "season": item.get("season"),
+                "episode_num": item.get("episode_num"),
+                "progress": item.get("progress", 0),
+                "bytes_downloaded": progress.get("bytes_downloaded", 0),
+                "total_bytes": progress.get("total_bytes", 0),
+                "speed": progress.get("speed", 0),
+                "eta_speed": progress.get("eta_speed", 0),
+                "paused": progress.get("paused", False),
+                "pause_remaining": progress.get("pause_remaining", 0),
             }
-        is_running = self._download_task is not None and not self._download_task.done()
+        schedule_enabled = self.config_service.get_download_schedule().get("enabled", False)
         return {
-            "is_running": is_running,
-            "queued": queued,
-            "downloading": downloading,
-            "completed": completed,
-            "failed": failed,
+            "is_running": self._download_task is not None and not self._download_task.done(),
+            "queued": states["queued"],
+            "downloading": states["downloading"],
+            "completed": states["completed"],
+            "failed": states["failed"] + states["cancelled"] + states["move_failed"],
             "total": len(self._download_cart),
             "current": current,
             "queue_paused": self._queue_paused,
+            "schedule_enabled": schedule_enabled,
+            "in_download_window": self.is_in_download_window() if schedule_enabled else True,
+            # The schedule follows the server's clock, which may not be the browser's.
+            "next_opening": self.next_opening(),
+            "utc_offset": self.utc_offset(),
+            # Lets a page that shows titles notice what was just downloaded.
+            "downloads": {"count": self.downloads_recorded, "last": list(self.last_downloads)},
         }
 
     # ------------------------------------------------------------------
@@ -1828,6 +1845,7 @@ class CartService:
             return False
         self._download_task = asyncio.create_task(self.download_worker())
         self._download_task.add_done_callback(self._download_task_done)
+        announce("cart")
         logger.info(f"_try_start_worker: created new download_worker task, task={self._download_task}")
         return True
 
@@ -2218,7 +2236,8 @@ class CartService:
                                             self._download_progress["eta_speed"] = eta_speed
                                             item["progress"] = round((downloaded / total) * 100, 1) if total > 0 else 0
                                             if time.time() - last_save > 5:
-                                                self.save_cart()
+                                                # Only the progress moved: the pages follow it in the status.
+                                                self._write_cart()
                                                 last_save = time.time()
                                             if bw_limit > 0:
                                                 now = time.time()

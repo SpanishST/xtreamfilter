@@ -328,50 +328,7 @@ async def resume_downloads(
 
 @router.get("/api/cart/status")
 async def cart_status(cart: CartService = Depends(get_cart_service)):
-    dl = cart._download_cart
-    queued = len([i for i in dl if i.get("status") == "queued"])
-    downloading = len([i for i in dl if i.get("status") == "downloading"])
-    completed = len([i for i in dl if i.get("status") == "completed"])
-    failed = len([i for i in dl if i.get("status") in ("failed", "cancelled", "move_failed")])
-
-    current = None
-    if cart._download_current_item:
-        ci = cart._download_current_item
-        current = {
-            "name": ci.get("name", ""),
-            "series_name": ci.get("series_name"),
-            "season": ci.get("season"),
-            "episode_num": ci.get("episode_num"),
-            "progress": ci.get("progress", 0),
-            "bytes_downloaded": cart._download_progress.get("bytes_downloaded", 0),
-            "total_bytes": cart._download_progress.get("total_bytes", 0),
-            "speed": cart._download_progress.get("speed", 0),
-            "eta_speed": cart._download_progress.get("eta_speed", 0),
-            "paused": cart._download_progress.get("paused", False),
-            "pause_remaining": cart._download_progress.get("pause_remaining", 0),
-        }
-
-    is_running = cart._download_task is not None and not cart._download_task.done()
-    schedule = cart.config_service.get_download_schedule()
-    schedule_active = schedule.get("enabled", False)
-    in_window = cart.is_in_download_window() if schedule_active else True
-    return {
-        "is_running": is_running,
-        "queued": queued,
-        "downloading": downloading,
-        "completed": completed,
-        "failed": failed,
-        "total": len(dl),
-        "current": current,
-        "queue_paused": cart.queue_paused,
-        "schedule_enabled": schedule_active,
-        "in_download_window": in_window,
-        # The schedule follows the server's clock, which may not be the browser's.
-        "next_opening": cart.next_opening(),
-        "utc_offset": cart.utc_offset(),
-        # Lets a page that shows titles notice what was just downloaded.
-        "downloads": {"count": cart.downloads_recorded, "last": list(cart.last_downloads)},
-    }
+    return cart.get_status()
 
 
 @router.get("/api/cart/series-folder/{source_id}/{series_id}")

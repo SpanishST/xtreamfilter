@@ -16,6 +16,7 @@ from rapidfuzz import fuzz, process
 from app.clock import now_iso
 from app.database import DB_NAME, db_connect
 from app.journal import journal
+from app.live import announce
 from app.services.filter_service import UNKNOWN_GROUP, compile_filter_rules, normalize_name
 from app.services.http_client import network_problem
 from app.services.provider_gate import maybe_background_fetch
@@ -347,6 +348,7 @@ class MonitorService:
             logger.error(f"Error saving monitored series to DB: {e}")
         finally:
             conn.close()
+        announce("monitor")
 
     def _backfill_external_ids(self) -> None:
         """Backfill tmdb/imdb ids for legacy monitored entries when possible."""
@@ -1438,6 +1440,7 @@ class MonitorService:
             logger.error(f"Error saving monitored movies to DB: {e}")
         finally:
             conn.close()
+        announce("monitor")
 
     # ------------------------------------------------------------------
     # Movie cross-source lookup

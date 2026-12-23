@@ -60,5 +60,6 @@ ENV PGID=1000
 
 ENTRYPOINT ["/entrypoint.sh"]
 
-# Run with uvicorn for async production
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "5000", "--timeout-keep-alive", "65"]
+# Run with uvicorn for async production. An open page keeps a connection for as
+# long as it is shown, and so does a player: a stop waits 5 seconds for them.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "5000", "--timeout-keep-alive", "65", "--timeout-graceful-shutdown", "5"]

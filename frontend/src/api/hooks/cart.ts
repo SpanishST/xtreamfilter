@@ -3,9 +3,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiSend } from "../client";
 import type { CartResponse } from "../types";
 
-/** The cart list refreshes every 2s while the page is open, like the legacy UI. */
-const CART_POLL_MS = 2_000;
-
 function useCartInvalidation() {
   const queryClient = useQueryClient();
   return () => {
@@ -18,7 +15,6 @@ export function useCart() {
   return useQuery({
     queryKey: ["cart"],
     queryFn: () => apiGet<CartResponse>("/api/cart"),
-    refetchInterval: CART_POLL_MS,
   });
 }
 

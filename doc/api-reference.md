@@ -119,6 +119,23 @@ Areas are `cache`, `cart`, `monitor`, `settings`, `integrations`, `players`, and
 | `/api/logs` | `DELETE` | Delete every entry, or those of one `category` |
 | `/api/logs/counts` | `GET` | Number of entries of each area |
 
+## Live Updates
+
+| Endpoint | Method | Description |
+| --- | --- | --- |
+| `/api/events` | `GET` | Stream of [Server-Sent Events](https://developer.mozilla.org/docs/Web/API/Server-sent_events) that tells the web UI what changed, once a second at most |
+
+| Event | Data |
+| --- | --- |
+| `ready` | Nothing. Changes are heard from here on: read what you need now |
+| `cart-status` | Same as `/api/cart/status`. Sent first, then whenever it changes, every second during a download |
+| `refresh` | The `refresh_progress` of `/api/cache/status` |
+| `maintenance` | Same as `/api/database/cleanup/status` |
+| `changed` | List of what to read again: `cart`, `monitor`, `logs`, `cache`, `telegram` |
+| `ping` | Nothing. Sent after 20 seconds of silence |
+
+The endpoints that give a status can still be read at any time, by scripts for example.
+
 ## Integration APIs
 
 ### Telegram

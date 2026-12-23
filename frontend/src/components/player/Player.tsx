@@ -291,7 +291,7 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
             event.preventDefault();
             frameRef.current?.focus();
           }}
-          className={cn("fixed inset-0 z-50 bg-[#08080a] text-foreground outline-none", hidden && "cursor-none")}
+          className={cn("dark fixed inset-0 z-50 bg-[#08080a] text-foreground outline-none", hidden && "cursor-none")}
         >
           <video
             ref={videoRef}
@@ -332,7 +332,7 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
             </Dialog.Close>
             <div className="min-w-0 flex-1">
               <Dialog.Title className="truncate text-lg leading-tight font-semibold">{target.name}</Dialog.Title>
-              <p className="truncate text-sm text-[#d9d6e0]">From {sourceName}</p>
+              <p className="truncate text-sm text-soft">From {sourceName}</p>
             </div>
             {number >= 0 && (
               <Button variant="outline" onClick={() => void copyLink()}>
@@ -355,7 +355,7 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
             <div role="alert" className="absolute inset-0 grid place-items-center p-5">
               <div className="w-full max-w-[500px] rounded-2xl bg-card p-6 md:p-7.5">
                 <h2 className="text-2xl leading-tight font-semibold">{sourceName} has no free connection</h2>
-                <p className="mt-2.5 text-[#d9d6e0]">
+                <p className="mt-2.5 text-soft">
                   Your account allows {plural(limit, "connection")} and{" "}
                   {busyWith === 1 ? "a download is" : `${busyWith} downloads are`} using{" "}
                   {limit === 1 ? "it" : "them"}. If you play now, the download may fail.
@@ -387,7 +387,7 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
             <div role="alert" className="absolute inset-0 grid place-items-center p-5">
               <div className="w-full max-w-[500px]">
                 <h2 className="text-2xl leading-tight font-semibold">This video can’t play in your browser</h2>
-                <p className="mt-2.5 text-[#d9d6e0]">{problem}</p>
+                <p className="mt-2.5 text-soft">{problem}</p>
                 {number >= 0 && (
                   <div className="mt-6 flex flex-wrap gap-2.5">
                     <Button asChild>
@@ -429,7 +429,7 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
                 </span>
                 <span className="ml-auto flex min-w-0 items-center gap-1">
                   {tracks.length > 1 && (
-                    <label className="mr-1.5 flex min-w-0 items-center gap-2.5 text-[#d9d6e0]">
+                    <label className="mr-1.5 flex min-w-0 items-center gap-2.5 text-soft">
                       <span className="max-md:sr-only">Audio</span>
                       <NativeSelect
                         value={Math.max(0, track)}

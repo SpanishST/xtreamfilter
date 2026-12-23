@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 
 import { Logo } from "./Logo";
 import { MAIN_NAV, SETUP_NAV, type NavItem } from "./navigation";
+import { ThemeButton } from "./ThemeButton";
 import { VersionNote } from "./VersionNote";
 
 /** Files waiting or downloading. */
@@ -107,6 +108,7 @@ export function AppShell() {
           {SETUP_NAV.map((item) => (
             <SidebarLink key={item.to} item={item} />
           ))}
+          <ThemeButton className="min-h-11 gap-3 rounded-[9px] px-3 text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground" />
         </nav>
         <div className="px-3">
           <VersionNote />

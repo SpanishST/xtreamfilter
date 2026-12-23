@@ -5,6 +5,12 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>XtreamFilter</title>
+    <script>
+      // Before the first paint, so the page never flashes dark. See src/lib/theme.ts.
+      try {
+        if (localStorage.getItem("theme") === "light") document.documentElement.className = "light";
+      } catch {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

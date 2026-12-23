@@ -63,7 +63,7 @@ export function TitleCard({
             aria-hidden
             className={cn(
               "absolute top-1.5 right-1.5 grid size-8 place-items-center rounded-lg md:top-2.5 md:right-2.5",
-              selected ? "bg-primary text-primary-foreground" : "border-2 border-primary bg-[rgba(8,7,10,0.72)]",
+              selected ? "bg-primary text-primary-foreground" : "border-2 border-white bg-[rgba(8,7,10,0.72)]",
             )}
           >
             {selected && <Check className="size-[18px]" />}

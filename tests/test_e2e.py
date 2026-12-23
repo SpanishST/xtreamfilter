@@ -12,7 +12,8 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -183,6 +184,19 @@ def _get(page: Page, path: str) -> dict:
     return page.request.get(path).json()
 
 
+@contextmanager
+def _downloads_held(page: Page) -> Iterator[None]:
+    """Files stay in the cart. An empty queue cannot be paused, so close its hours."""
+    before = _get(page, "/api/options/download_schedule")
+    closed = {day: {"enabled": False} for day in before if day != "enabled"}
+    assert page.request.post("/api/options/download_schedule", data={"enabled": True, **closed}).ok
+    assert not _get(page, "/api/cart/status")["in_download_window"]
+    try:
+        yield
+    finally:
+        page.request.post("/api/options/download_schedule", data=before)
+
+
 def _open_browse(page: Page, kind: str) -> None:
     page.goto("/browse")
     page.get_by_role("button", name=kind, exact=True).click()
@@ -247,6 +261,39 @@ def test_menu_moves_between_pages(page: Page):
         assert problems == [], name
     page.go_back()
     expect(page.get_by_role("heading", level=1, name="Logs")).to_be_visible()
+
+
+@requires_spa
+def test_light_mode_is_kept(page: Page):
+    def background() -> int:
+        return page.evaluate("() => Number(getComputedStyle(document.body).backgroundColor.match(/\\d+/)[0])")
+
+    problems: list[str] = []
+    page.on("console", lambda message: problems.append(message.text) if message.type == "error" else None)
+    page.goto("/")
+    assert background() < 50
+    page.get_by_role("button", name="Light mode").click()
+    assert background() > 200
+    # Before the app starts: the page must not flash dark.
+    page.route("**/assets/*.js", lambda route: route.abort())
+    page.reload(wait_until="domcontentloaded")
+    assert background() > 200
+    page.unroute("**/assets/*.js")
+    problems.clear()
+    page.reload()
+    # Another tab follows, and the player stays dark.
+    other = page.context.new_page()
+    other.goto("/browse")
+    other.get_by_text("Night Ferry", exact=True).first.click()
+    other.get_by_role("button", name="Play here").click()
+    colour = other.get_by_role("dialog", name=re.compile("Night Ferry")).last.evaluate("(node) => getComputedStyle(node).color")
+    assert colour == "rgb(243, 241, 246)"
+    page.set_viewport_size(PHONE)
+    page.goto("/more")
+    page.get_by_role("button", name="Dark mode").click()
+    assert background() < 50
+    other.wait_for_function("() => document.documentElement.className === 'dark'")
+    assert problems == []
 
 
 @requires_spa
@@ -390,9 +437,11 @@ def test_a_message_leaves_the_buttons_free_on_a_phone(page: Page):
             seen.append(box["y"] + box["height"])
         return seen[-1]
 
-    assert bottom() <= panel.locator("footer").bounding_box()["y"]
+    low = bottom()
+    assert low <= panel.locator("footer").bounding_box()["y"]
+    # Measured once: the message may be gone by the time the panel is closed.
     panel.get_by_role("button", name="Close").click()
-    assert bottom() <= page.get_by_role("navigation").filter(visible=True).bounding_box()["y"]
+    assert low <= page.get_by_role("navigation").filter(visible=True).bounding_box()["y"]
 
 
 @requires_spa
@@ -414,13 +463,10 @@ def test_download_chosen_episodes(page: Page):
     for title in ("Crevasse", "Thaw"):
         panel.get_by_text(title, exact=True).click()
     # Otherwise they may be downloaded before anyone sees them in the cart.
-    page.request.post("/api/cart/pause")
-    try:
+    with _downloads_held(page):
         panel.get_by_role("button", name="Add 2 episodes").click()
         expect(panel.get_by_text("In the cart")).to_have_count(2)
         items = _get(page, "/api/cart")["items"]
-    finally:
-        page.request.post("/api/cart/resume")
     assert sorted((i["source_id"], i["season"], i["episode_num"]) for i in items) == [
         ("strong", "1", 2),
         ("strong", "1", 4),
@@ -507,14 +553,13 @@ def test_several_series_get_their_missing_episodes(page: Page):
     expect(review.get_by_role("button", name="Add 7 files")).to_be_enabled()
     episodes.select_option(label="The 15 missing")
     page.request.post("/api/cart/clear", data={"mode": "all"})
-    page.request.post("/api/cart/pause")
-    try:
-        review.get_by_role("button", name="Add 15 files").click()
-        _wait(lambda: len(_get(page, "/api/cart")["items"]) == 15)
-        assert ("1", 2) not in [(item["season"], item["episode_num"]) for item in _get(page, "/api/cart")["items"]]
-    finally:
-        page.request.post("/api/cart/clear", data={"mode": "all"})
-        page.request.post("/api/cart/resume")
+    with _downloads_held(page):
+        try:
+            review.get_by_role("button", name="Add 15 files").click()
+            _wait(lambda: len(_get(page, "/api/cart")["items"]) == 15)
+            assert ("1", 2) not in [(item["season"], item["episode_num"]) for item in _get(page, "/api/cart")["items"]]
+        finally:
+            page.request.post("/api/cart/clear", data={"mode": "all"})
 
 
 # ---------------------------------------------------------------------------

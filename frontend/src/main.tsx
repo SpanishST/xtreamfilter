@@ -25,7 +25,6 @@ createRoot(document.getElementById("root")!).render(
       <BrowserRouter>
         <App />
         <Toaster
-          theme="dark"
           position="bottom-center"
           closeButton
           // Above the buttons of a panel and the navigation bar.

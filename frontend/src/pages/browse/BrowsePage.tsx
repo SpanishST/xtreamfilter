@@ -453,7 +453,7 @@ export default function BrowsePage() {
           <span className="flex gap-2.5">
             <Button
               variant="outline"
-              className="border-control text-primary-foreground hover:bg-black/5"
+              className="border-control text-primary-foreground hover:bg-primary-foreground/10"
               onClick={() => setSelection(new Map())}
             >
               Clear

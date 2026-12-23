@@ -95,7 +95,7 @@ function DownloadRow({ files }: { files: HistoryItem[] }) {
         <ul className="flex flex-col gap-1.5 pb-4 md:pl-17">
           {files.map((file) => (
             <li key={file.id} className="flex flex-wrap justify-between gap-x-6">
-              <code className="min-w-0 font-mono text-[13px] break-all text-[#d9d6e0]">
+              <code className="min-w-0 font-mono text-[13px] break-all text-soft">
                 {file.file_path || "The location was not recorded"}
               </code>
               <span className="text-sm text-muted-foreground tabular-nums">

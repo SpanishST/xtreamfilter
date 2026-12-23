@@ -14,7 +14,7 @@ function AddressRow({ title, sub, url }: { title: string; sub: ReactNode; url: s
         <div className="font-semibold">{title}</div>
         <div className="text-sm text-muted-foreground">{sub}</div>
       </div>
-      <code className="min-w-0 flex-[2_1_240px] wide:order-last wide:basis-full font-mono text-[13px] break-all text-[#d9d6e0]">{url}</code>
+      <code className="min-w-0 flex-[2_1_240px] wide:order-last wide:basis-full font-mono text-[13px] break-all text-soft">{url}</code>
       <CopyButton text={url} name={`${title} address`} />
     </li>
   );

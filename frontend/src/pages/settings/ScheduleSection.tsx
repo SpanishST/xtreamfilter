@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { plural } from "@/lib/format";
-import { activeDays, dayOf, DAYS, isOvernight, openSpans } from "@/lib/schedule";
+import { dayOf, DAYS, isOvernight, neverOpens, openDays, openSpans } from "@/lib/schedule";
 import { cn } from "@/lib/utils";
 
 const DAY_MINUTES = 24 * 60;
@@ -36,6 +36,10 @@ export function ScheduleSection({
 }) {
   /** With no day ticked nothing would ever download, so start with all of them. */
   const everyDay = () => Object.fromEntries(DAYS.map((day) => [day, { enabled: true }]));
+  const days = openDays(schedule);
+  const ticked = DAYS.some((day) => dayOf(schedule, day).enabled);
+  let sub = "Off: files download as soon as they are added";
+  if (schedule.enabled) sub = days > 0 ? `${plural(days, "day")} a week` : "Never opens: nothing downloads on its own";
   return (
     <SettingsSection
       title="Schedule"
@@ -43,9 +47,9 @@ export function ScheduleSection({
     >
       <SwitchRow
         title="Download at set times"
-        sub={schedule.enabled ? `${plural(activeDays(schedule), "day")} a week` : "Off: files download as soon as they are added"}
+        sub={sub}
         checked={schedule.enabled ?? false}
-        onChange={(enabled) => onSave({ enabled, ...(enabled && activeDays(schedule) === 0 ? everyDay() : {}) })}
+        onChange={(enabled) => onSave({ enabled, ...(enabled && !ticked ? everyDay() : {}) })}
       />
       {schedule.enabled && (
         <div className="flex flex-col gap-3 border-t pt-4 pb-5.5">
@@ -96,6 +100,11 @@ export function ScheduleSection({
                     </span>
                   ))}
                 </span>
+                {day.enabled && neverOpens(day) && (
+                  <p className="w-full text-sm text-destructive">
+                    These hours never open: they start and end at the same time. For the whole day, use 00:00 to 23:59.
+                  </p>
+                )}
               </div>
             );
           })}

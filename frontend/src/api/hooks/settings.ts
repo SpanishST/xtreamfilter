@@ -33,6 +33,8 @@ export interface CacheStatusPanel {
   /** True between clicking Refresh and the API confirming the run started. */
   triggered: boolean;
   requestRefresh: () => void;
+  /** Same after a source changed: a refresh that is running is followed by another one. */
+  refreshAfterChange: () => void;
   refreshError: string | null;
   cancelRefresh: () => void;
   cancelError: string | null;
@@ -78,12 +80,12 @@ export function useCacheStatusPanel(): CacheStatusPanel {
     setPreviousEnd(null);
   }
 
-  const requestRefresh = () => {
+  const startRefresh = (url: string) => {
     setRefreshError(null);
     setPreviousEnd(lastEnd);
     // Never wait for ever for a run that does not show up.
     window.setTimeout(() => setPreviousEnd((current) => (current === lastEnd ? null : current)), 30_000);
-    apiSend<{ status: string }>("POST", "/api/cache/refresh")
+    apiSend<{ status: string }>("POST", url)
       .then((result) => {
         if (result.status === "already_running") {
           setPreviousEnd(null);
@@ -98,6 +100,9 @@ export function useCacheStatusPanel(): CacheStatusPanel {
       });
   };
 
+  const requestRefresh = () => startRefresh("/api/cache/refresh");
+  const refreshAfterChange = () => startRefresh("/api/cache/refresh?after_change=true");
+
   const cancelRefresh = () => {
     setCancelError(null);
     apiSend<{ status: string }>("POST", "/api/cache/cancel-refresh")
@@ -110,7 +115,7 @@ export function useCacheStatusPanel(): CacheStatusPanel {
       });
   };
 
-  return { query, triggered, requestRefresh, refreshError, cancelRefresh, cancelError };
+  return { query, triggered, requestRefresh, refreshAfterChange, refreshError, cancelRefresh, cancelError };
 }
 
 export function useClearCache() {
@@ -197,6 +202,7 @@ export function useUpdateSource() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["sources"] });
       void queryClient.invalidateQueries({ queryKey: ["subscription-infos"] });
+      void queryClient.invalidateQueries({ queryKey: ["subscription-info"] });
     },
   });
 }
@@ -322,8 +328,8 @@ export function useSaveTelegram() {
     mutationFn: (payload: Record<string, unknown>) =>
       apiSend<{ status: string; message?: string }>("POST", "/api/config/telegram", payload),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["telegram-config"] });
       void queryClient.invalidateQueries({ queryKey: ["telegram-bot-status"] });
+      return queryClient.invalidateQueries({ queryKey: ["telegram-config"] });
     },
   });
 }
@@ -360,9 +366,7 @@ export function useSaveJellyfin() {
   return useMutation({
     mutationFn: (payload: Record<string, unknown>) =>
       apiSend<{ status: string; message?: string }>("POST", "/api/config/jellyfin", payload),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["jellyfin-config"] });
-    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["jellyfin-config"] }),
   });
 }
 
@@ -401,9 +405,7 @@ export function useSaveWebhook() {
             payload,
           )
         : apiSend<{ endpoint?: WebhookEndpoint }>("POST", "/api/config/webhooks", payload),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["webhooks"] });
-    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["webhooks"] }),
   });
 }
 

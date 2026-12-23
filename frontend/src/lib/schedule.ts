@@ -9,8 +9,14 @@ export function dayOf(schedule: DownloadSchedule | undefined, day: Day): DaySche
   return schedule?.[day] ?? DEFAULT_DAY;
 }
 
-export function activeDays(schedule: DownloadSchedule | undefined): number {
-  return DAYS.filter((day) => dayOf(schedule, day).enabled).length;
+/** A day whose hours start and end at the same time never opens. */
+export function neverOpens({ start, end }: DaySchedule): boolean {
+  return start === end;
+}
+
+/** Number of days a week when downloads can start. */
+export function openDays(schedule: DownloadSchedule | undefined): number {
+  return DAYS.map((day) => dayOf(schedule, day)).filter((day) => day.enabled && !neverOpens(day)).length;
 }
 
 export function toMinutes(time: string): number {
@@ -30,7 +36,7 @@ export function openSpans(schedule: DownloadSchedule | undefined, day: Day): [nu
   const spans: [number, number][] = [];
   if (isOvernight(before)) spans.push([0, toMinutes(before.end)]);
   if (isOvernight(own)) spans.push([toMinutes(own.start), 24 * 60]);
-  else if (own.enabled && own.start !== own.end) spans.push([toMinutes(own.start), toMinutes(own.end)]);
+  else if (own.enabled && !neverOpens(own)) spans.push([toMinutes(own.start), toMinutes(own.end)]);
   return spans;
 }
 
@@ -40,8 +46,9 @@ export function nextOpening(schedule: DownloadSchedule | undefined, now = new Da
   const minutes = now.getHours() * 60 + now.getMinutes();
   for (let offset = 0; offset <= 7; offset += 1) {
     const day = DAYS[(today + offset) % 7];
-    const { enabled, start, end } = dayOf(schedule, day);
-    if (!enabled || start === end) continue;
+    const hours = dayOf(schedule, day);
+    const { enabled, start } = hours;
+    if (!enabled || neverOpens(hours)) continue;
     if (offset === 0 && toMinutes(start) <= minutes) continue;
     if (offset === 0) return `today at ${start}`;
     if (offset === 1) return toMinutes(start) < 360 ? `tonight at ${start}` : `tomorrow at ${start}`;

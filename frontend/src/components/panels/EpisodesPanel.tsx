@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Activity, ExternalLink, Play } from "lucide-react";
 import { toast } from "sonner";
 
-import { useBatchCart, useSeriesEpisodesForCart } from "@/api/hooks/browse";
+import { useBatchCart, useSeriesEpisodesForCart, useSeriesFolder } from "@/api/hooks/browse";
 import { useCart } from "@/api/hooks/cart";
 import { useMonitoredSeries } from "@/api/hooks/monitor";
 import type { SeriesEpisode } from "@/api/types";
@@ -55,7 +55,8 @@ export function EpisodesPanel({
   const monitored = useMonitoredSeries();
   const monitor = findMonitor(monitored.data?.series ?? [], title);
 
-  const folder = typedFolder ?? (monitor ? monitorName(monitor) : title.name);
+  const used = useSeriesFolder(variant.sourceId, variant.itemId);
+  const folder = typedFolder ?? (monitor ? monitorName(monitor) : (used.data?.folder ?? title.name));
   const seasons = Object.entries(episodes.data?.seasons ?? {});
   const all = seasons.flatMap(([, list]) => list);
 
@@ -110,7 +111,7 @@ export function EpisodesPanel({
           series_id: variant.itemId,
           name,
           series_name: name,
-          // The typed folder always wins over names found elsewhere.
+          // The typed folder always wins. Without one, the server uses the folder this series already has.
           monitor_canonical: monitor || typedFolder !== null ? name : null,
           icon: variant.icon || title.icon,
           group: variant.group,

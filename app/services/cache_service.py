@@ -155,6 +155,8 @@ class CacheService:
         self._refresh_task: asyncio.Task | None = None
         self._refresh_cancel_requested = False
         self._refresh_cancel_reason = ""
+        #: A refresh asked for while another one ran, as (callback,).
+        self._waiting_refresh: tuple | None = None
         self._maintenance_active = False
 
         # Browse group metadata cache: (content_type, source) -> aggregates.
@@ -515,6 +517,7 @@ class CacheService:
 
     def end_maintenance(self) -> None:
         self._maintenance_active = False
+        self._start_waiting_refresh()
 
     async def prune_sources_to_ids(self, source_ids: set[str]) -> None:
         """Remove cache entries and persisted catalog rows for unknown sources."""
@@ -2275,9 +2278,26 @@ class CacheService:
         try:
             task.result()
         except asyncio.CancelledError:
+            self._waiting_refresh = None
             logger.info("Cache refresh task cancelled")
         except Exception:
             logger.exception("Unhandled exception in cache refresh task")
+        self._start_waiting_refresh()
+
+    def _start_waiting_refresh(self) -> None:
+        if self._waiting_refresh is not None:
+            (callback,), self._waiting_refresh = self._waiting_refresh, None
+            self.start_refresh(callback)
+
+    def refresh_after_change(self, on_cache_refreshed=None) -> bool:
+        """Refresh now, or as soon as the current work ends: it started with the old accounts.
+
+        Returns whether the refresh started now.
+        """
+        if self.start_refresh(on_cache_refreshed):
+            return True
+        self._waiting_refresh = (on_cache_refreshed,)
+        return False
 
     def start_refresh(self, on_cache_refreshed=None) -> bool:
         """Start one background refresh task, returning whether it was started."""

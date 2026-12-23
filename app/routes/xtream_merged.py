@@ -27,7 +27,13 @@ from app.services.filter_service import (
     should_include,
 )
 from app.services.http_client import HttpClientService
-from app.services.xtream_service import decode_virtual_id, encode_virtual_id, login_answer, relayed_answer
+from app.services.xtream_service import (
+    LIST_ACTIONS,
+    decode_virtual_id,
+    encode_virtual_id,
+    login_answer,
+    relayed_answer,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["xtream-merged"])
@@ -93,6 +99,9 @@ async def _answer(
                 url = str(request.base_url).rstrip("/") + base
                 return login_answer(response.json(), request.query_params, url)
             return Response(content=response.content, status_code=response.status_code)
+
+        elif action in LIST_ACTIONS and not cfg.sends(LIST_ACTIONS[action]):
+            return JSONResponse([])
 
         elif action in ("get_live_categories", "get_vod_categories", "get_series_categories"):
             return await json_list_response(_handle_get_categories, action, enabled_sources, cache, cat_svc)

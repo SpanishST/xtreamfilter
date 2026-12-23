@@ -218,7 +218,21 @@ export function useBatchCart() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["cart"] });
       void queryClient.invalidateQueries({ queryKey: ["cart-status"] });
+      void queryClient.invalidateQueries({ queryKey: ["series-folder"] });
     },
+  });
+}
+
+/** The folder name this series already has, null for a new one. */
+export function useSeriesFolder(sourceId: string | null, seriesId: string | null) {
+  return useQuery({
+    queryKey: ["series-folder", sourceId, seriesId],
+    queryFn: () =>
+      apiGet<{ folder: string | null }>(
+        `/api/cart/series-folder/${encodeURIComponent(sourceId as string)}/${encodeURIComponent(seriesId as string)}`,
+      ),
+    enabled: Boolean(sourceId && seriesId),
+    retry: 1,
   });
 }
 

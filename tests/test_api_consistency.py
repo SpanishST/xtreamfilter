@@ -69,6 +69,8 @@ def start(tmp_path, provider):
             source, ct, group = title.get("source", "a"), title.get("type", "vod"), title.get("group")
             category_id = str(1 + ["Films", "DRAME ", "Drâme", None].index(group))
             row = {"stream_id": number, "name": title["name"], "category_id": category_id}
+            if ct == "series":
+                row["series_id"] = row.pop("stream_id")
             if group:
                 conn.execute(
                     "INSERT OR IGNORE INTO source_categories "

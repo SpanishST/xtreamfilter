@@ -1,9 +1,12 @@
 """Tests for M3U generation."""
 
+from app.services.config_service import ConfigService
 from app.services.m3u_service import M3uService
 
 
 class _Config:
+    sends = ConfigService.sends
+
     def __init__(self, config):
         self.config = config
 

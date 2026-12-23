@@ -18,9 +18,11 @@ import { Loading, Problem } from "@/components/common/states";
 import { Input } from "@/components/ui/input";
 import { errorText, formatAgo, plural } from "@/lib/format";
 
+import { discardDraft, useDraft, useDraftKeys } from "./drafts";
 import { FormFooter, type Outcome } from "./FormFooter";
 
 const NEW = "new";
+const DRAFTS = "webhooks|";
 
 /** Keep in sync with WEBHOOK_EVENTS in `app/services/webhook_service.py`. */
 const EVENTS: Record<string, string> = {
@@ -83,7 +85,8 @@ function EndpointForm({
   const remove = useDeleteWebhook();
   const test = useTestWebhook();
   const [outcome, setOutcome] = useState<Outcome | null>(null);
-  const [form, setForm] = useState({
+  const draft = DRAFTS + (endpoint?.id ?? NEW);
+  const { form, dirty, set: change, settle } = useDraft(draft, {
     name: endpoint?.name ?? "",
     url: endpoint?.url ?? "",
     secret: "",
@@ -91,28 +94,30 @@ function EndpointForm({
     events: endpoint?.events ?? EVENT_KEYS,
   });
   const set = (patch: Partial<typeof form>) => {
-    setForm((current) => ({ ...current, ...patch }));
+    change(patch);
     setOutcome(null);
   };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    save.mutate(
-      {
+    // A promise: these run even if another tab is opened meanwhile.
+    save
+      .mutateAsync({
         endpointId: endpoint?.id ?? null,
         payload: { ...form, name: form.name.trim(), url: form.url.trim() },
-      },
-      {
-        onSuccess: (data) => {
-          set({ secret: "" });
-          // Saving a new address remounts the form under its id.
-          if (endpoint) setOutcome({ ok: true, text: "Saved" });
-          else toast.success("Address saved");
-          if (data.endpoint?.id) onSaved(data.endpoint.id);
-        },
-        onError: (error) => setOutcome({ ok: false, text: errorText(error, "The address could not be saved.") }),
-      },
-    );
+      })
+      .then((data) => {
+        // Saving a new address remounts the form under its id.
+        if (endpoint) {
+          settle(form);
+          setOutcome({ ok: true, text: "Saved" });
+        } else {
+          discardDraft(draft);
+          toast.success("Address saved");
+        }
+        if (data.endpoint?.id) onSaved(data.endpoint.id);
+      })
+      .catch((error: unknown) => setOutcome({ ok: false, text: errorText(error, "The address could not be saved.") }));
   };
 
   const runTest = () => {
@@ -209,6 +214,11 @@ function EndpointForm({
         onTest={runTest}
         testDisabled={!endpoint || test.isPending}
         saving={save.isPending}
+        dirty={dirty}
+        onDiscard={() => {
+          discardDraft(draft);
+          setOutcome(null);
+        }}
         saveDisabled={!form.name.trim() || !form.url.trim() || form.events.length === 0}
       >
         {endpoint && (
@@ -219,7 +229,10 @@ function EndpointForm({
               busy={remove.isPending}
               onConfirm={() =>
                 remove.mutate(endpoint.id, {
-                  onSuccess: onDeleted,
+                  onSuccess: () => {
+                    discardDraft(draft);
+                    onDeleted();
+                  },
                   onError: (error) => setOutcome({ ok: false, text: errorText(error, "It could not be deleted.") }),
                 })
               }
@@ -233,7 +246,11 @@ function EndpointForm({
 
 export function WebhooksTab() {
   const webhooks = useWebhooks();
-  const [chosen, setChosen] = useState<string | null>(null);
+  const drafts = useDraftKeys();
+  // Come back to the address that was being changed.
+  const [chosen, setChosen] = useState<string | null>(
+    () => drafts.find((key) => key.startsWith(DRAFTS))?.slice(DRAFTS.length) ?? null,
+  );
   if (webhooks.isError) return <Problem error={webhooks.error} onRetry={() => void webhooks.refetch()} />;
   if (!webhooks.data) return <Loading />;
   const endpoints = webhooks.data.endpoints ?? [];
@@ -246,7 +263,10 @@ export function WebhooksTab() {
         value={endpoint?.id ?? NEW}
         onChange={setChosen}
         options={[
-          ...endpoints.map((item) => ({ value: item.id, label: item.name || item.url })),
+          ...endpoints.map((item) => ({
+            value: item.id,
+            label: `${item.name || item.url}${drafts.includes(DRAFTS + item.id) ? " (unsaved)" : ""}`,
+          })),
           { value: NEW, label: "Add another" },
         ]}
       />

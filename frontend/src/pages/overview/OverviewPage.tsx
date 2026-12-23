@@ -190,7 +190,7 @@ export default function OverviewPage() {
     );
   }
   if (!sourcesQuery.data) return <Loading />;
-  if (sources.every((source) => !source.host)) return <FirstRun onConnected={cache.requestRefresh} />;
+  if (sources.every((source) => !source.host)) return <FirstRun onConnected={cache.refreshAfterChange} />;
 
   const active = sources.filter((source) => source.enabled !== false);
   const refreshing = Boolean(cache.triggered || status?.refresh_in_progress || status?.refresh_progress?.in_progress);
@@ -340,7 +340,7 @@ export default function OverviewPage() {
           source={editing === "new" ? undefined : editing}
           sources={sources}
           onClose={() => setEditing(null)}
-          onAdded={cache.requestRefresh}
+          onAccountChange={cache.refreshAfterChange}
         />
       )}
     </>

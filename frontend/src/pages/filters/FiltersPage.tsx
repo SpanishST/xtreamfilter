@@ -4,7 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { useBrowseGroups, useKeptTotals } from "@/api/hooks/browse";
-import { useSaveSourceFilters, useSourceFilters } from "@/api/hooks/settings";
+import { useSaveSourceFilters, useSetup, useSourceFilters } from "@/api/hooks/settings";
 import { useSources } from "@/api/hooks/sources";
 import type { ContentType, GroupFilterRule, SourceFilterCategory, SourceFilters } from "@/api/types";
 import { PageHeader } from "@/components/common/PageHeader";
@@ -40,6 +40,7 @@ export default function FiltersPage() {
   const saved = useSourceFilters(sourceId || null);
   const groups = useBrowseGroups(type, sourceId);
   const save = useSaveSourceFilters();
+  const setup = useSetup();
   const totals = useKeptTotals(type, sourceId);
   const queryClient = useQueryClient();
   const { drafts, saving, failed } = useRuleStore();
@@ -149,6 +150,16 @@ export default function FiltersPage() {
           options={TYPES}
         />
       </div>
+
+      {setup.data?.content_types[type] === false && (
+        <p role="note" className="text-muted-foreground">
+          {CONTENT_TYPES[type].label} is turned off in{" "}
+          <Link to="/settings" className="text-foreground underline underline-offset-4">
+            Settings
+          </Link>
+          : your players receive none of it, whatever the rules.
+        </p>
+      )}
 
       {saved.isError ? (
         <Problem error={saved.error} onRetry={() => void saved.refetch()} />

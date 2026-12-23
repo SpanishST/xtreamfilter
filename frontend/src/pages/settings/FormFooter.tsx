@@ -8,7 +8,7 @@ export interface Outcome {
   text: string;
 }
 
-/** Result of the last action, then "Send a test" and "Save". */
+/** Result of the last action or what is left to save, then "Send a test" and "Save". */
 export function FormFooter({
   outcome,
   testLabel,
@@ -16,6 +16,8 @@ export function FormFooter({
   testDisabled,
   saving,
   saveDisabled,
+  dirty,
+  onDiscard,
   children,
 }: {
   outcome: Outcome | null;
@@ -24,6 +26,9 @@ export function FormFooter({
   testDisabled: boolean;
   saving: boolean;
   saveDisabled?: boolean;
+  /** Something is typed and not saved. */
+  dirty: boolean;
+  onDiscard: () => void;
   children?: ReactNode;
 }) {
   return (
@@ -33,8 +38,13 @@ export function FormFooter({
         role="status"
         className={cn("mr-1.5 min-w-0 break-words", outcome?.ok === false ? "text-destructive" : "text-muted-foreground")}
       >
-        {outcome?.text}
+        {outcome?.text ?? (dirty && "Unsaved changes")}
       </span>
+      {dirty && (
+        <Button variant="outline" onClick={onDiscard} disabled={saving}>
+          Discard
+        </Button>
+      )}
       <Button variant="outline" onClick={onTest} disabled={testDisabled}>
         {testLabel}
       </Button>

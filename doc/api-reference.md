@@ -51,7 +51,7 @@
 | Endpoint | Method | Description |
 | --- | --- | --- |
 | `/api/cache/status` | `GET` | Cache status and counts |
-| `/api/cache/refresh` | `POST` | Trigger a background refresh |
+| `/api/cache/refresh` | `POST` | Trigger a background refresh. With `?after_change=true`, a running refresh is followed by another one |
 | `/api/cache/cancel-refresh` | `POST` | Clear refresh state |
 | `/api/cache/clear` | `POST` | Clear the cached data |
 
@@ -136,6 +136,7 @@
 | `/api/cart/resume` | `POST` | Resume a paused queue |
 | `/api/cart/status` | `GET` | Queue and active-download status |
 | `/api/cart/active-source-downloads` | `GET` | Count active downloads by source |
+| `/api/cart/series-folder/{source_id}/{series_id}` | `GET` | Folder name the series already has, or `null` |
 | `/api/cart/series-episodes/{source_id}/{series_id}` | `GET` | Fetch season/episode structure for a series |
 
 ### Options

@@ -120,7 +120,7 @@ Runtime data is stored under `/data`, including:
 Configuration is primarily stored in `/data/config.json`. Important areas include:
 
 - `sources`: provider definitions and per-source filters
-- `content_types`: global enablement of live, VOD, and series
+- `content_types`: global enablement of live, VOD, and series, for every M3U and Xtream address given to players
 - `options.proxy_streams`: stream proxy toggle
 - `options.telegram`: Telegram credentials and enablement
 - `options.jellyfin`: Jellyfin base URL, API key, and refresh triggers

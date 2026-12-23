@@ -95,13 +95,14 @@ export function SourcePanel({
   source,
   sources,
   onClose,
-  onAdded,
+  onAccountChange,
 }: {
   /** Undefined adds a new source. */
   source?: Source;
   sources: Source[];
   onClose: () => void;
-  onAdded?: () => void;
+  /** The catalogue has to be fetched again. */
+  onAccountChange: () => void;
 }) {
   const addSource = useAddSource();
   const updateSource = useUpdateSource();
@@ -175,10 +176,12 @@ export function SourcePanel({
       enabled: form.enabled,
       max_connections: Math.max(1, Number.parseInt(form.connections, 10) || 1),
     };
+    const fetchAgain = form.enabled && (!source || !untouched || source.enabled === false);
     const handlers = {
       onSuccess: () => {
-        toast.success(source ? `${payload.name} saved` : `${payload.name} added`);
-        if (!source) onAdded?.();
+        const what = source ? `${payload.name} saved` : `${payload.name} added`;
+        toast.success(fetchAgain ? `${what}. Fetching its titles.` : what);
+        if (fetchAgain) onAccountChange();
         onClose();
       },
       onError: (error: unknown) => toast.error(errorText(error, "The source could not be saved.")),

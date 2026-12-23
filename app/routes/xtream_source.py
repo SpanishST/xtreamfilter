@@ -30,7 +30,7 @@ from app.services.filter_service import (
 from app.services.http_client import HttpClientService
 from app.services.m3u_service import M3uService
 from app.services.stream_service import proxy_stream
-from app.services.xtream_service import login_answer, relayed_answer
+from app.services.xtream_service import LIST_ACTIONS, login_answer, relayed_answer
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["xtream-source"])
@@ -175,6 +175,9 @@ async def player_api_source(
                 return login_answer(response.json(), request.query_params, url)
             return Response(content=response.content, status_code=response.status_code)
 
+        elif action in LIST_ACTIONS and not cfg.sends(LIST_ACTIONS[action]):
+            return JSONResponse([])
+
         elif action in ("get_live_categories", "get_vod_categories", "get_series_categories"):
             return await json_list_response(_get_filtered_source_categories, action, source, cache)
 
@@ -240,6 +243,9 @@ async def player_api_source_full(
                 url = str(request.base_url).rstrip("/") + f"/{source_route}/full"
                 return login_answer(response.json(), request.query_params, url)
             return Response(content=response.content, status_code=response.status_code)
+
+        elif action in LIST_ACTIONS and not cfg.sends(LIST_ACTIONS[action]):
+            return JSONResponse([])
 
         elif action in ("get_live_categories", "get_vod_categories", "get_series_categories"):
             return await json_list_response(_get_full_source_categories, action, source, cache)

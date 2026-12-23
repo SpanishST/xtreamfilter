@@ -1192,6 +1192,49 @@ class CartService:
             path = f"{root} - Version {version}{ext}"
         return path
 
+    def series_folder(self, source_id: str, series_id: str) -> str | None:
+        """Folder name this series already has, whichever source its episodes came from.
+
+        The name given to its monitoring, otherwise the last one that was
+        chosen in the cart or used by a download. None for a new series.
+        """
+        if not source_id or not series_id:
+            return None
+        used: list[tuple[str, str]] = []
+        conn = db_connect(self.db_path)
+        try:
+            copies = {(source_id, str(series_id))} | {
+                (row[0], str(row[1]))
+                for row in conn.execute(
+                    "SELECT source_id, stream_id FROM streams WHERE content_type = 'series' AND title_key = "
+                    "(SELECT title_key FROM streams WHERE source_id = ? AND content_type = 'series' AND stream_id = ?)",
+                    (source_id, str(series_id)),
+                )
+            }
+            for copy in copies:
+                used += (
+                    (row[0], row[1])
+                    for row in conn.execute(
+                        "SELECT completed_at, series_name FROM download_history WHERE source_id = ? "
+                        "AND content_type = 'series' AND series_id = ? AND COALESCE(series_name, '') != '' "
+                        "ORDER BY completed_at DESC LIMIT 1",
+                        copy,
+                    )
+                )
+        finally:
+            conn.close()
+        if self.monitor_service is not None:
+            for copy in sorted(copies, key=lambda item: item[0] != source_id):
+                name = self.monitor_service.resolve_canonical_name_by_source(*copy)
+                if name:
+                    return name
+        used += (
+            (item.get("added_at") or "", item["monitor_canonical"])
+            for item in list(self._download_cart)
+            if item.get("monitor_canonical") and (item.get("source_id"), str(item.get("series_id") or "")) in copies
+        )
+        return max(used)[1] if used else None
+
     def _is_own_file(self, item: dict, path: str) -> bool:
         """True when the last download saved at *path* was this same stream."""
         conn = db_connect(self.db_path)
@@ -1336,6 +1379,10 @@ class CartService:
                     series_monitor_canon = self.monitor_service.resolve_canonical_name_by_source(source_id, series_id)
             if not series_monitor_canon and data.get("series_name"):
                 series_monitor_canon = self.monitor_service.resolve_canonical_name_by_series_name(data["series_name"])
+        if content_type == "series" and not series_monitor_canon:
+            series_monitor_canon = await asyncio.to_thread(
+                self.series_folder, data.get("source_id", ""), data.get("series_id", data.get("stream_id", ""))
+            )
 
         if content_type == "series" and add_mode in ("series", "season", "episodes"):
             series_id = data.get("series_id", data.get("stream_id", ""))

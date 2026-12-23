@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { errorText } from "@/lib/format";
 
+import { discardDraft, useDraft } from "./drafts";
 import { FormFooter, type Outcome } from "./FormFooter";
 
 const splitIds = (text: string) => text.split(/[\s,]+/).filter(Boolean);
@@ -21,12 +22,14 @@ function botState(status: TelegramBotStatus | undefined, wanted: boolean): strin
   return `Not running: ${status.error.replace(/\.$/, "")}.${status.retrying ? " Trying again on its own." : ""}`;
 }
 
+const DRAFT = "telegram";
+
 function TelegramForm({ config }: { config: TelegramConfig }) {
   const status = useTelegramBotStatus();
   const save = useSaveTelegram();
   const test = useTestTelegram();
   const [outcome, setOutcome] = useState<Outcome | null>(null);
-  const [form, setForm] = useState({
+  const { form, dirty, set: change, settle } = useDraft(DRAFT, {
     token: "",
     alerts: config.enabled ?? false,
     chatId: config.chat_id ?? "",
@@ -35,14 +38,15 @@ function TelegramForm({ config }: { config: TelegramConfig }) {
     admins: (config.admin_chat_ids ?? []).join(", "),
   });
   const set = (patch: Partial<typeof form>) => {
-    setForm((current) => ({ ...current, ...patch }));
+    change(patch);
     setOutcome(null);
   };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    save.mutate(
-      {
+    // A promise: these run even if another tab is opened meanwhile.
+    save
+      .mutateAsync({
         enabled: form.alerts,
         chat_id: form.chatId.trim(),
         interactive_enabled: form.bot,
@@ -50,15 +54,12 @@ function TelegramForm({ config }: { config: TelegramConfig }) {
         admin_chat_ids: splitIds(form.admins),
         // Left out, the saved token stays.
         ...(form.token.trim() ? { bot_token: form.token.trim() } : {}),
-      },
-      {
-        onSuccess: () => {
-          set({ token: "" });
-          setOutcome({ ok: true, text: "Saved" });
-        },
-        onError: (error) => setOutcome({ ok: false, text: errorText(error, "The settings could not be saved.") }),
-      },
-    );
+      })
+      .then(() => {
+        settle(form);
+        setOutcome({ ok: true, text: "Saved" });
+      })
+      .catch((error: unknown) => setOutcome({ ok: false, text: errorText(error, "The settings could not be saved.") }));
   };
 
   const runTest = () => {
@@ -135,6 +136,11 @@ function TelegramForm({ config }: { config: TelegramConfig }) {
         onTest={runTest}
         testDisabled={test.isPending || !config.bot_token_masked || !config.chat_id}
         saving={save.isPending}
+        dirty={dirty}
+        onDiscard={() => {
+          discardDraft(DRAFT);
+          setOutcome(null);
+        }}
       />
     </form>
   );

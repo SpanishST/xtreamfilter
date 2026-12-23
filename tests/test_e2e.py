@@ -400,6 +400,27 @@ def test_download_chosen_episodes(page: Page):
     ]
 
 
+@requires_spa
+def test_a_series_keeps_its_folder(page: Page):
+    panel = _open_title(page, "Series", "Iron Coast")
+    folder = panel.get_by_label("Folder name")
+    expect(folder).to_have_value("Iron Coast (2022)")
+    folder.fill("My Iron")
+    panel.get_by_text("Crevasse", exact=True).click()
+    panel.get_by_role("button", name="Add 1 episode").click()
+    items = lambda: [item for item in _get(page, "/api/cart")["items"] if item["series_id"] == "503"]  # noqa: E731
+    _wait(lambda: len(items()) == 1)
+    page.reload()
+    panel = _open_title(page, "Series", "Iron Coast")
+    expect(panel.get_by_label("Folder name")).to_have_value("My Iron")
+    panel.get_by_text("Thaw", exact=True).click()
+    panel.get_by_role("button", name="Add 1 episode").click()
+    _wait(lambda: len(items()) == 2)
+    assert {item["monitor_canonical"] for item in items()} == {"My Iron"}
+    panel.get_by_role("button", name="Monitor series").click()
+    expect(page.get_by_label("Series name, also used for the folder")).to_have_value("My Iron")
+
+
 # ---------------------------------------------------------------------------
 # Player
 # ---------------------------------------------------------------------------
@@ -729,6 +750,98 @@ def test_a_refresh_that_fails_at_once_is_shown_as_failed(page: Page):
     page.get_by_role("button", name="Refresh now").last.click()
     expect(page.get_by_role("heading", name="The last refresh failed")).to_be_visible(timeout=8_000)
     expect(page.get_by_text("No valid sources configured.")).to_be_visible()
+
+
+@requires_spa
+def test_hours_that_never_open_are_not_counted(page: Page):
+    before = _get(page, "/api/options/download_schedule")
+    days = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+    closed = {day: {"enabled": True, "start": "00:00", "end": "00:00"} for day in days}
+    page.request.post("/api/options/download_schedule", data={"enabled": True, **closed})
+    try:
+        page.goto("/settings")
+        expect(page.get_by_text(re.compile("on a schedule that never opens"))).to_be_visible()
+        page.goto("/settings/downloads")
+        expect(page.get_by_text("Never opens: nothing downloads on its own")).to_be_visible()
+        expect(page.get_by_text(re.compile("These hours never open"))).to_have_count(7)
+        until = page.get_by_label("Monday, to")
+        until.fill("06:00")
+        until.blur()
+        expect(page.get_by_text("1 day a week")).to_be_visible()
+        expect(page.get_by_text(re.compile("These hours never open"))).to_have_count(6)
+    finally:
+        page.request.post("/api/options/download_schedule", data=before)
+
+
+@requires_spa
+def test_filters_say_when_a_type_is_not_sent(page: Page):
+    page.goto("/settings")
+    try:
+        page.get_by_role("switch", name="Live TV").click()
+        expect(page.get_by_text("Not sent to your players")).to_be_visible()
+        assert _get(page, "/strong/player_api.php?action=get_live_streams") == []
+        page.goto("/filters?source=strong&type=live")
+        expect(page.get_by_role("note")).to_contain_text("Live TV is turned off in Settings")
+        page.goto("/filters?source=strong&type=vod")
+        expect(page.get_by_role("region", name="Groups")).to_be_visible()
+        expect(page.get_by_role("note")).to_have_count(0)
+    finally:
+        assert page.request.put("/api/setup", data={"content_types": {"live": True}}).ok
+
+
+@requires_spa
+def test_a_new_account_is_fetched_at_once(page: Page):
+    """Its titles replace those of the account before."""
+    asked = []
+    # The catalogue is shared with the other tests: the requests are enough.
+    page.route("**/api/cache/refresh**", lambda route: (asked.append(route.request.url), route.fulfill(json={"status": "refresh_queued"})))
+    page.route("**/api/sources/smarters", lambda route: route.fulfill(json={"status": "ok"}))
+    page.goto("/")
+    page.get_by_role("button", name="Edit Smarters").click()
+    panel = page.get_by_role("dialog")
+    panel.get_by_label("Prefix added to group names").fill("S ")
+    panel.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_text("Smarters saved", exact=True)).to_be_visible()
+    assert asked == []
+    page.get_by_role("button", name="Edit Smarters").click()
+    panel.get_by_label("Username").fill("someone-else")
+    panel.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_text("Smarters saved. Fetching its titles.")).to_be_visible()
+    _wait(lambda: asked)
+    assert [url.split("/api/")[1] for url in asked] == ["cache/refresh?after_change=true"]
+
+
+@requires_spa
+def test_integrations_keep_what_is_not_saved(page: Page):
+    page.goto("/settings/integrations?tab=jellyfin")
+    tab = lambda name: page.get_by_role("group", name="Integration", exact=True).get_by_role("button", name=name)  # noqa: E731
+    page.get_by_label("Server address").fill("http://media.test:8096")
+    page.get_by_label("API key").fill("typed-key")
+    expect(page.get_by_text("Unsaved changes", exact=True)).to_be_visible()
+    tab("Webhooks").click()
+    expect(page.get_by_text("Unsaved changes in Jellyfin")).to_be_visible()
+    page.get_by_label("Name").fill("Home server")
+    # Through another page and back.
+    page.get_by_role("link", name="Settings", exact=True).first.click()
+    page.get_by_role("link", name="Set up Jellyfin").click()
+    expect(page.get_by_label("Server address")).to_have_value("http://media.test:8096")
+    expect(page.get_by_text("Unsaved changes in Webhooks")).to_be_visible()
+    page.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(page.get_by_label("Server address")).to_have_value("http://media.test:8096")
+    expect(page.get_by_label("API key")).to_have_value("")
+    expect(page.get_by_role("button", name="Discard")).to_have_count(0)
+    assert _get(page, "/api/config/jellyfin")["base_url"] == "http://media.test:8096"
+
+    tab("Webhooks").click()
+    expect(page.get_by_label("Name")).to_have_value("Home server")
+    page.get_by_role("button", name="Discard").click()
+    expect(page.get_by_label("Name")).to_have_value("")
+    expect(page.get_by_text("Unsaved changes")).to_have_count(0)
+    # Typed, then put back as it was: nothing to save.
+    page.get_by_label("Name").fill("x")
+    page.get_by_label("Name").fill("")
+    expect(page.get_by_text("Unsaved changes")).to_have_count(0)
 
 
 @requires_spa

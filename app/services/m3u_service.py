@@ -35,7 +35,6 @@ class M3uService:
         """Generate filtered M3U playlist merging all enabled sources."""
         config = self.config_service.config
         sources = sources_override if sources_override is not None else config.get("sources", [])
-        content_types = config.get("content_types", {"live": True, "vod": True, "series": True})
 
         if not sources and config.get("xtream", {}).get("host"):
             sources = [{
@@ -71,21 +70,21 @@ class M3uService:
             stats["sources"] += 1
 
             # Live TV
-            if content_types.get("live", True):
+            if self.config_service.sends("live"):
                 self._append_live(
                     lines, stats, source_id, prefix, filters,
                     server_url, stream_base, use_virtual_ids, source_number,
                 )
 
             # VOD
-            if content_types.get("vod", True):
+            if self.config_service.sends("vod"):
                 self._append_vod(
                     lines, stats, source_id, prefix, filters,
                     server_url, stream_base, use_virtual_ids, source_number,
                 )
 
             # Series
-            if content_types.get("series", True):
+            if self.config_service.sends("series"):
                 self._append_series(lines, stats, source_id, prefix, filters)
 
         stats_line = (
@@ -111,15 +110,18 @@ class M3uService:
         lines = ["#EXTM3U"]
         stats = {"live": 0, "vod": 0, "series": 0, "excluded": 0}
 
-        self._append_live(
-            lines, stats, source_id, prefix, filters,
-            server_url, stream_base, False, 0,
-        )
-        self._append_vod(
-            lines, stats, source_id, prefix, filters,
-            server_url, stream_base, False, 0,
-        )
-        self._append_series(lines, stats, source_id, prefix, filters)
+        if self.config_service.sends("live"):
+            self._append_live(
+                lines, stats, source_id, prefix, filters,
+                server_url, stream_base, False, 0,
+            )
+        if self.config_service.sends("vod"):
+            self._append_vod(
+                lines, stats, source_id, prefix, filters,
+                server_url, stream_base, False, 0,
+            )
+        if self.config_service.sends("series"):
+            self._append_series(lines, stats, source_id, prefix, filters)
 
         stats_line = (
             f"# Content: {stats['live']} live, {stats['vod']} movies, {stats['series']} series "

@@ -26,7 +26,7 @@ import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/input";
 import { CONTENT_TYPES } from "@/lib/contentTypes";
 import { errorText, formatBytes, plural } from "@/lib/format";
-import { activeDays } from "@/lib/schedule";
+import { openDays } from "@/lib/schedule";
 
 const REFRESH_INTERVALS = [300, 600, 900, 1800, 3600, 7200, 14400, 21600, 43200, 86400];
 
@@ -142,15 +142,16 @@ export default function SettingsPage() {
     },
   ];
 
-  const days = activeDays(schedule.data);
-  const when = schedule.data?.enabled ? `, on a schedule ${plural(days, "day")} a week` : ", as soon as they are added";
+  const days = openDays(schedule.data);
+  let when = ", as soon as they are added";
+  if (schedule.data?.enabled) when = days > 0 ? `, on a schedule ${plural(days, "day")} a week` : ", on a schedule that never opens";
 
   return (
     <>
       <PageHeader title="Settings" sub="Switches and lists save as soon as you change them." />
 
       <SettingsColumns>
-        <SettingsSection title="Catalogue" sub="How often titles are fetched, and what goes in the M3U playlist.">
+        <SettingsSection title="Catalogue" sub="How often titles are fetched, and which ones your players receive.">
           <Row title="Automatic refresh" sub="Checks every source for new titles">
             <NativeSelect
               aria-label="Automatic refresh"
@@ -172,7 +173,11 @@ export default function SettingsPage() {
             <SwitchRow
               key={type}
               title={CONTENT_TYPES[type].label}
-              sub={plural(counts?.[COUNT_KEYS[type]] ?? 0, CONTENT_TYPES[type].one, CONTENT_TYPES[type].many)}
+              sub={
+                setup.data?.content_types[type] === false
+                  ? "Not sent to your players"
+                  : plural(counts?.[COUNT_KEYS[type]] ?? 0, CONTENT_TYPES[type].one, CONTENT_TYPES[type].many)
+              }
               checked={setup.data?.content_types[type] ?? true}
               disabled={!setup.data || saveSetup.isPending}
               onChange={(on) => toggleType(type, on)}

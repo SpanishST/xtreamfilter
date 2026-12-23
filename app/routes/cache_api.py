@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 
 from app.dependencies import get_cache_service, get_category_service
@@ -76,9 +76,18 @@ async def cache_status(cache: CacheService = Depends(get_cache_service)):
 
 @router.post("/api/cache/refresh")
 async def trigger_cache_refresh(
+    after_change: bool = Query(False),
     cache: CacheService = Depends(get_cache_service),
     cat: CategoryService = Depends(get_category_service),
 ):
+    """Start a refresh. With ``after_change``, one that is running is followed by another.
+
+    To use when an account changed: the current run may have read the old one.
+    """
+    if after_change:
+        if cache.refresh_after_change(cat.refresh_pattern_categories_async):
+            return {"status": "refresh_started", "message": "Cache refresh has been triggered in the background"}
+        return {"status": "refresh_queued", "message": "A refresh will start when the current work ends"}
     if cache.is_maintenance_active():
         return JSONResponse(
             status_code=409,

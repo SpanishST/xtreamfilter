@@ -369,6 +369,12 @@ async def cart_status(cart: CartService = Depends(get_cart_service)):
     }
 
 
+@router.get("/api/cart/series-folder/{source_id}/{series_id}")
+async def get_series_folder_api(source_id: str, series_id: str, cart: CartService = Depends(get_cart_service)):
+    """The folder name that the next episodes of this series will use, null for a new series."""
+    return {"folder": await asyncio.to_thread(cart.series_folder, source_id, series_id)}
+
+
 @router.get("/api/cart/series-episodes/{source_id}/{series_id}")
 async def get_series_episodes_api(
     source_id: str,

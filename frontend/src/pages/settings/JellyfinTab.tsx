@@ -9,13 +9,16 @@ import { Input } from "@/components/ui/input";
 import { errorText } from "@/lib/format";
 import { normaliseHost } from "@/lib/sources";
 
+import { discardDraft, useDraft } from "./drafts";
 import { FormFooter, type Outcome } from "./FormFooter";
+
+const DRAFT = "jellyfin";
 
 function JellyfinForm({ config }: { config: JellyfinConfig }) {
   const save = useSaveJellyfin();
   const test = useTestJellyfin();
   const [outcome, setOutcome] = useState<Outcome | null>(null);
-  const [form, setForm] = useState({
+  const { form, dirty, set: change, settle } = useDraft(DRAFT, {
     enabled: config.enabled ?? false,
     url: config.base_url ?? "",
     key: "",
@@ -23,7 +26,7 @@ function JellyfinForm({ config }: { config: JellyfinConfig }) {
     afterQueue: config.trigger_queue ?? false,
   });
   const set = (patch: Partial<typeof form>) => {
-    setForm((current) => ({ ...current, ...patch }));
+    change(patch);
     setOutcome(null);
   };
   const server = () => ({
@@ -33,16 +36,14 @@ function JellyfinForm({ config }: { config: JellyfinConfig }) {
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    save.mutate(
-      { ...server(), enabled: form.enabled, trigger_file: form.afterFile, trigger_queue: form.afterQueue },
-      {
-        onSuccess: () => {
-          set({ key: "" });
-          setOutcome({ ok: true, text: "Saved" });
-        },
-        onError: (error) => setOutcome({ ok: false, text: errorText(error, "The settings could not be saved.") }),
-      },
-    );
+    // A promise: these run even if another tab is opened meanwhile.
+    save
+      .mutateAsync({ ...server(), enabled: form.enabled, trigger_file: form.afterFile, trigger_queue: form.afterQueue })
+      .then(() => {
+        settle(form);
+        setOutcome({ ok: true, text: "Saved" });
+      })
+      .catch((error: unknown) => setOutcome({ ok: false, text: errorText(error, "The settings could not be saved.") }));
   };
 
   const runTest = () => {
@@ -103,6 +104,11 @@ function JellyfinForm({ config }: { config: JellyfinConfig }) {
         onTest={runTest}
         testDisabled={test.isPending || !form.url.trim()}
         saving={save.isPending}
+        dirty={dirty}
+        onDiscard={() => {
+          discardDraft(DRAFT);
+          setOutcome(null);
+        }}
       />
     </form>
   );

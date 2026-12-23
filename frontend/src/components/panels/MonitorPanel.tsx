@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { toast } from "sonner";
 
-import { seriesEpisodesQuery, useSeriesMeta } from "@/api/hooks/browse";
+import { seriesEpisodesQuery, useSeriesFolder, useSeriesMeta } from "@/api/hooks/browse";
 import { useCreateSeriesMonitor, useDeleteSeries, useSeriesLookup, useUpdateSeries } from "@/api/hooks/monitor";
 import type { MonitorAction, MonitoredSeries, MonitorScope, MonitorSourceRef } from "@/api/types";
 import { ConfirmInline } from "@/components/common/ConfirmInline";
@@ -91,7 +91,8 @@ export function MonitorPanel({ title, entry, onClose }: { title: Title; entry?: 
 
   const first = title.variants[0];
   const meta = useSeriesMeta(entry || !first ? null : first.sourceId, entry || !first ? null : first.itemId);
-  const name = typedName ?? (meta.data?.name || title.name);
+  const used = useSeriesFolder(entry || !first ? null : first.sourceId, entry || !first ? null : first.itemId);
+  const name = typedName ?? (used.data?.folder || meta.data?.name || title.name);
 
   const downloads = action !== "notify";
   const problem = scope === "season" && !season ? "Pick a season." : !name.trim() ? "Enter a name." : null;

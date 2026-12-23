@@ -318,6 +318,10 @@ class ConfigService:
     def get_sources(self) -> list[dict]:
         return self._config.get("sources", [])
 
+    def sends(self, content_type: str) -> bool:
+        """Whether players receive this type: "live", "vod" or "series"."""
+        return bool((self.config.get("content_types") or {}).get(content_type, True))
+
     def get_enabled_sources(self) -> list[dict]:
         return [s for s in self.get_sources() if s.get("enabled", True)]
 

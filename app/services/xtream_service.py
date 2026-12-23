@@ -102,6 +102,17 @@ def _normalize_episode_num(
     return parsed_ep, parsed_season
 
 
+#: The questions of a player that list a whole type, and that type.
+LIST_ACTIONS = {
+    "get_live_categories": "live",
+    "get_live_streams": "live",
+    "get_vod_categories": "vod",
+    "get_vod_streams": "vod",
+    "get_series_categories": "series",
+    "get_series": "series",
+}
+
+
 def login_answer(data: Any, query, url: str) -> Any:
     """The answer of a provider to a login, made ours before it goes to a player.
 

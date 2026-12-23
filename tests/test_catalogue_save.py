@@ -189,12 +189,12 @@ def test_tmdb_search_uses_its_index(cache):
     plan = " ".join(
         row[3]
         for row in conn.execute(
-            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM streams s WHERE s.content_type = ? AND s.tmdb_id IN (?, ?)",
-            ("vod", "42", "tmdb:42"),
+            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM streams s WHERE s.content_type = ? AND s.title_key = ?",
+            ("vod", "42"),
         )
     )
     conn.close()
-    assert "idx_streams_tmdb" in plan
+    assert "idx_streams_title (content_type=? AND title_key=?)" in plan
 
 
 # ---------------------------------------------------------------------------

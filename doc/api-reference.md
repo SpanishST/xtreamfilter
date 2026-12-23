@@ -61,8 +61,8 @@
 | --- | --- | --- |
 | `/groups` | `GET` | Lightweight group list for a content type and source |
 | `/channels` | `GET` | Lightweight channel/item list |
-| `/api/browse` | `GET` | Main browse/search endpoint |
-| `/api/browse/groups` | `GET` | Group list with counts for current source/type |
+| `/api/browse` | `GET` | Main browse/search endpoint. Movies and series are grouped by title: `total` and `page` count titles, `items[].items` lists the versions |
+| `/api/browse/groups` | `GET` | Group list with title counts for current source/type |
 
 ## Categories API
 

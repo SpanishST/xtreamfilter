@@ -1203,7 +1203,7 @@ def test_source_filter_rules_paginate_large_results_in_sql(client, data_dir, mon
     assert all(call.get("_slim") is not True for call in calls)
 
 
-def test_source_filter_regex_rules_use_bounded_slim_fallback(client, data_dir, monkeypatch):
+def test_source_filter_regex_rules_paginate_in_sql(client, data_dir, monkeypatch):
     _seed_categories(data_dir, [{"category_id": "10", "category_name": "News"}], "live")
     _seed_streams(data_dir, [
         {"stream_id": str(i), "name": f"Match-{i} x" if i % 2 else f"Other {i}", "category_id": "10"}
@@ -1233,9 +1233,7 @@ def test_source_filter_regex_rules_use_bounded_slim_fallback(client, data_dir, m
 
     assert result["total"] == 60
     assert len(result["items"]) == 25
-    slim_calls = [call for call in calls if call.get("_slim")]
-    assert slim_calls, "fallback must scan with the slim projection"
-    assert all(call["per_page"] <= 1000 for call in slim_calls)
+    assert [call["per_page"] for call in calls] == [25]
 
 
 # -------------------------------------------------------------------

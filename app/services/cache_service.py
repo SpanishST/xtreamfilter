@@ -25,6 +25,7 @@ from app.database import (
 )
 from app.services.filter_service import register_filter_functions
 from app.services.provider_gate import maybe_background_fetch
+from app.title_keys import SAVE_KEYS_SQL, TITLE_KEY, fill_title_keys, first_keys, title_key_changes, tmdb_number
 
 if TYPE_CHECKING:
     from app.services.cart_service import CartService
@@ -732,8 +733,8 @@ class CacheService:
             for source_id, source_cache in self._api_cache.get("sources", {}).items()
         }
 
-    def _write_in_batches(self, conn, statement: str, prefix: tuple, rowids: list[int], stop: threading.Event | None) -> None:
-        """Run *statement* over *rowids*, given as a JSON list in its last parameter."""
+    def _write_in_batches(self, conn, statement: str, prefix: tuple, rowids: list, stop: threading.Event | None) -> None:
+        """Run *statement* over *rowids* (or rows), given as a JSON list in its last parameter."""
         size, at = 500, 0
         while at < len(rowids):
             if stop is not None and stop.is_set():
@@ -820,6 +821,17 @@ class CacheService:
                 key,
             )
         ]
+        if content_type != "live":
+            for start in range(0, len(changed), 2000):
+                rows = conn.execute(
+                    "SELECT rowid, name, tmdb_id FROM temp.incoming WHERE rowid IN (SELECT value FROM json_each(?))",
+                    (json.dumps(changed[start : start + 2000]),),
+                ).fetchall()
+                conn.executemany(
+                    "UPDATE temp.incoming SET name_key = ?, title_key = ? WHERE rowid = ?",
+                    [(*first_keys(row["name"], row["tmdb_id"]), row["rowid"]) for row in rows],
+                )
+                conn.commit()
         gone = [
             row[0]
             for row in conn.execute(
@@ -830,11 +842,17 @@ class CacheService:
         ]
         self._write_in_batches(
             conn,
-            f"INSERT INTO main.streams (source_id, content_type, stream_id, {columns}) "
-            f"SELECT ?, ?, stream_id, {columns} FROM temp.incoming "
+            f"INSERT INTO main.streams (source_id, content_type, stream_id, {columns}, name_key, title_key) "
+            f"SELECT ?, ?, stream_id, {columns}, name_key, title_key FROM temp.incoming "
             "WHERE rowid IN (SELECT value FROM json_each(?)) "
             "ON CONFLICT (source_id, content_type, stream_id) DO UPDATE SET "
-            + ", ".join(f"{column}=excluded.{column}" for column in _STREAM_COLUMNS),
+            + ", ".join(f"{column}=excluded.{column}" for column in _STREAM_COLUMNS)
+            # A title found among the other versions keeps its key until its name or number changes.
+            + "".join(
+                f", {column} = CASE WHEN excluded.name IS streams.name AND excluded.tmdb_id IS streams.tmdb_id "
+                f"AND streams.name_key IS NOT NULL THEN streams.{column} ELSE excluded.{column} END"
+                for column in ("name_key", "title_key")
+            ),
             key,
             changed,
             stop,
@@ -886,7 +904,8 @@ class CacheService:
             # Same column types as streams, or a name sent as a number would never compare equal.
             conn.execute(
                 "CREATE TEMP TABLE incoming (stream_id TEXT NOT NULL UNIQUE, name TEXT, category_id TEXT, "
-                "added INTEGER, data TEXT, group_name TEXT, rating REAL, icon TEXT, tmdb_id TEXT, container_ext TEXT)"
+                "added INTEGER, data TEXT, group_name TEXT, rating REAL, icon TEXT, tmdb_id TEXT, container_ext TEXT, "
+                "name_key TEXT, title_key TEXT)"
             )
             changed += self._delete_other_sources(conn, snapshot, stop)
 
@@ -915,6 +934,9 @@ class CacheService:
                         (source_id, source_cache["last_refresh"]),
                     )
                     conn.commit()
+
+            # Last: a title is recognised among the versions of every source.
+            self._write_in_batches(conn, SAVE_KEYS_SQL, (), title_key_changes(conn), stop)
 
             if last_refresh:
                 conn.execute(
@@ -1116,7 +1138,8 @@ class CacheService:
         ).fetchone()[0]
         if missing:
             conn.execute(backfill_streams_denormalized_sql())
-            conn.commit()
+        fill_title_keys(conn)
+        conn.commit()
         self._denormalized_checked = True
 
     def browse_channels_db(
@@ -1192,8 +1215,8 @@ class CacheService:
         category_id: str = "",
         category_mode: str = "manual",
         download_status: str = "all",
-    ) -> tuple[dict[str, int], dict[str, str]]:
-        """Aggregate browse group/source metadata for the given scope."""
+    ) -> tuple[dict[str, int], dict[str, str], dict[str, int]]:
+        """Versions per group, sources, and titles per group for the given scope."""
         self._ensure_denormalized(conn)
         current_time = int(time.time())
         news_cutoff = current_time - (news_days * 86400) if news_days > 0 else 0
@@ -1230,8 +1253,8 @@ class CacheService:
             conditions.append("s.added >= ?")
             params.append(added_cutoff)
         if tmdb_search_id is not None:
-            conditions.append("s.tmdb_id IN (?, ?)")
-            params.extend([tmdb_search_id, f"tmdb:{tmdb_search_id}"])
+            conditions.append("s.title_key = ?")
+            params.append(tmdb_number(tmdb_search_id) or "")
         if download_status in ("downloaded", "not_downloaded"):
             conditions.append("s.content_type IN ('vod', 'series')")
             exists = "EXISTS" if download_status == "downloaded" else "NOT EXISTS"
@@ -1257,6 +1280,20 @@ class CacheService:
             params,
         ).fetchall()
 
+        # A title can be in the same group on several sources: count it once.
+        title_counts = {
+            row["grp"]: row["cnt"]
+            for row in conn.execute(
+                f"""
+                SELECT COALESCE(NULLIF(s.group_name, ''), 'Unknown') as grp, COUNT(DISTINCT {TITLE_KEY}) as cnt
+                FROM {from_clause}
+                WHERE {where_clause}
+                GROUP BY grp
+                """,
+                params,
+            )
+        } if content_types != ["live"] else None
+
         source_names = self._source_names
         group_counts: dict[str, int] = {}
         source_set: dict[str, str] = {}
@@ -1266,7 +1303,7 @@ class CacheService:
             src_id = row["source_id"]
             if src_id:
                 source_set[src_id] = source_names.get(src_id, "Unknown")
-        return group_counts, source_set
+        return group_counts, source_set, group_counts if title_counts is None else title_counts
 
     def _scope_count(
         self,
@@ -1325,7 +1362,7 @@ class CacheService:
         category_id: str = "",
         category_mode: str = "manual",
         download_status: str = "all",
-    ) -> tuple[int, dict[str, int], dict[str, str]]:
+    ) -> tuple[int, dict[str, int], dict[str, str], dict[str, int]]:
         """Return baseline totals/facets via the metadata cache.
 
         The generation counter guards against writing aggregates that were
@@ -1341,7 +1378,7 @@ class CacheService:
             entry = self._group_counts_cache.get(key)
             generation = self._group_counts_generation
         if entry is not None:
-            return entry["total"], entry["group_counts"], entry["source_set"]
+            return entry["total"], entry["group_counts"], entry["source_set"], entry["title_counts"]
 
         conn = db_connect(self.db_path)
         try:
@@ -1351,7 +1388,7 @@ class CacheService:
                 category_id=category_id, category_mode=category_mode,
                 download_status=download_status,
             )
-            group_counts, source_set = self._query_group_counts(
+            group_counts, source_set, title_counts = self._query_group_counts(
                 conn, content_types,
                 source=source, category_id=category_id, category_mode=category_mode,
                 download_status=download_status,
@@ -1365,18 +1402,15 @@ class CacheService:
                     "total": total,
                     "group_counts": group_counts,
                     "source_set": source_set,
+                    "title_counts": title_counts,
                 }
-        return total, group_counts, source_set
+        return total, group_counts, source_set, title_counts
 
-    def _get_group_counts(self, content_type: str, source: str = "") -> tuple[dict[str, int], dict[str, str]]:
-        """Return baseline group/source metadata via the metadata cache."""
-        _total, group_counts, source_set = self._get_scope_metadata([content_type], source=source)
-        return group_counts, source_set
-
-    def browse_group_counts_db(self, content_type: str, source: str = "") -> list[dict]:
-        """Aggregate browse groups in SQLite without loading stream rows."""
-        _total, group_counts, _source_set = self._get_scope_metadata([content_type], source=source)
-        return [{"name": name, "count": count} for name, count in sorted(group_counts.items())]
+    def browse_group_counts_db(self, content_type: str, source: str = "", titles: bool = False) -> list[dict]:
+        """Count what each group holds: versions, or titles with all their versions."""
+        _total, group_counts, _source_set, title_counts = self._get_scope_metadata([content_type], source=source)
+        counts = title_counts if titles else group_counts
+        return [{"name": name, "count": count} for name, count in sorted(counts.items())]
 
     def _browse_item_from_row(self, row, source_names: dict[str, str]) -> dict:
         """Shape a full (non-slim) streams row into the browse item contract."""
@@ -1400,47 +1434,232 @@ class CacheService:
             item_data["container_extension"] = row["container_ext"] or "mp4"
         return item_data
 
-    def hydrate_browse_items(self, keys: list[tuple[str, str, str]]) -> list[dict]:
-        """Fetch full browse items for (stream_id, source_id, content_type) keys.
+    @staticmethod
+    def _scope_sql(
+        content_types: list[str],
+        search_mode: str = "",
+        search: str = "",
+        group: str = "",
+        source: str = "",
+        news_days: int = 0,
+        min_rating: float = 0,
+        max_added_days: int = 0,
+        tmdb_search_id: str | None = None,
+        category_id: str = "",
+        category_mode: str = "manual",
+        extra_where_sql: str = "",
+        extra_where_params: list | None = None,
+        download_status: str = "all",
+    ) -> tuple[str, str, list]:
+        """The (FROM, WHERE, params) of what Browse is asked to show.
 
-        Preserves the caller's key order; used to rebuild final pages after
-        slim catalog scans without ever materializing the whole catalog.
+        Category scopes are driven by the membership table joined to
+        streams by primary key, so their cost scales with category
+        size rather than catalog size. search_mode selects the
+        two-phase strategy: 'fts' matches stream names via the FTS5
+        index, 'group' falls back to a group-name LIKE scan, ''
+        applies no search predicate.
         """
-        if not keys:
-            return []
+        category_table = "category_cached_items" if category_mode == "automatic" else "category_manual_items"
+        params: list = []
+        if category_id:
+            from_clause = (
+                f"{category_table} ci JOIN streams s "
+                "ON s.source_id = ci.source_id "
+                "AND s.content_type = ci.content_type "
+                "AND s.stream_id = ci.stream_id"
+            )
+            conditions: list[str] = ["ci.category_id = ?"]
+            params.append(category_id)
+        else:
+            from_clause = "streams s"
+            if len(content_types) == 1:
+                conditions = ["s.content_type = ?"]
+                params.append(content_types[0])
+            else:
+                placeholders = ",".join("?" * len(content_types))
+                conditions = [f"s.content_type IN ({placeholders})"]
+                params.extend(content_types)
+
+        if source:
+            conditions.append("s.source_id = ?")
+            params.append(source)
+        if news_days > 0:
+            conditions.append("s.added >= ?")
+            params.append(int(time.time()) - news_days * 86400)
+        if max_added_days > 0:
+            conditions.append("s.added >= ?")
+            params.append(int(time.time()) - max_added_days * 86400)
+        if tmdb_search_id is not None:
+            # Also finds the versions whose provider sends no number.
+            conditions.append("s.title_key = ?")
+            params.append(tmdb_number(tmdb_search_id) or "")
+        elif search:
+            if search_mode == "fts":
+                conditions.append(
+                    "s.rowid IN (SELECT rowid FROM streams_fts WHERE streams_fts MATCH ?)"
+                )
+                params.append(_fts_literal_query(search))
+            elif search_mode == "group":
+                conditions.append("lower(s.group_name) LIKE lower(?)")
+                params.append(f"%{search}%")
+        if group:
+            conditions.append("s.group_name = ?")
+            params.append(group)
+        if min_rating > 0:
+            conditions.append("s.rating >= ?")
+            params.append(min_rating)
+        if download_status in ("downloaded", "not_downloaded"):
+            conditions.append("s.content_type IN ('vod', 'series')")
+            exists = "EXISTS" if download_status == "downloaded" else "NOT EXISTS"
+            conditions.append(
+                f"""{exists} (
+                    SELECT 1 FROM download_history dh
+                    WHERE dh.source_id = s.source_id
+                      AND dh.content_type = s.content_type
+                      AND ((s.content_type = 'vod' AND dh.stream_id = s.stream_id)
+                           OR (s.content_type = 'series' AND dh.series_id = s.stream_id))
+                )"""
+            )
+        if extra_where_sql:
+            conditions.append(f"({extra_where_sql})")
+            params.extend(extra_where_params or [])
+        return from_clause, " AND ".join(conditions), params
+
+    def browse_titles_db(
+        self,
+        content_types: list[str],
+        page: int = 1,
+        per_page: int = 50,
+        sort_by: str = "",
+        sort_order: str = "desc",
+        download_status: str = "all",
+        **scope: Any,
+    ) -> dict:
+        """One page of titles, each with all its versions that match.
+
+        Pages and total count titles. ``scope`` takes the filters of _scope_sql().
+        A title is downloaded as soon as one of its versions is.
+        """
+        if not content_types:
+            return {"items": [], "total": 0, "group_counts": {}, "source_set": {}}
+        descending = sort_order == "desc"
+        direction = "DESC" if descending else "ASC"
+        # The shortest name is the one shown: see _title_from_versions().
+        shown_name = "lower(substr(MIN(printf('%05d', length(s.name)) || s.name), 6))"
+        if sort_by in ("added", "rating"):
+            order = f"MAX(s.{sort_by}) {direction}"
+        elif sort_by == "name":
+            order = f"{shown_name} {direction}"
+        elif scope.get("news_days", 0) > 0:
+            order = "MAX(s.added) DESC"
+        else:
+            order = f"MIN(lower(s.group_name)), {shown_name}"
+        having = ""
+        if download_status in ("downloaded", "not_downloaded"):
+            content_types = [kind for kind in content_types if kind != "live"]
+            having = f"""HAVING s.content_type != 'live' AND MAX((s.content_type, s.source_id, s.stream_id) IN (
+                SELECT content_type, source_id, CASE content_type WHEN 'series' THEN series_id ELSE stream_id END
+                FROM download_history WHERE content_type != 'series' OR series_id IS NOT NULL
+            )) = {int(download_status == "downloaded")}"""
+        limit = f"LIMIT {int(per_page)} OFFSET {(page - 1) * int(per_page)}" if per_page > 0 else ""
+
         conn = db_connect(self.db_path)
-        source_names = self._source_names
-        found: dict[tuple[str, str, str], dict] = {}
         try:
             self._ensure_denormalized(conn)
-            chunk_size = 300
-            for start in range(0, len(keys), chunk_size):
-                chunk = keys[start : start + chunk_size]
-                conditions = " OR ".join(
-                    "(s.stream_id=? AND s.source_id=? AND s.content_type=?)"
-                    for _ in chunk
-                )
-                params: list = []
-                for stream_id, source_id, content_type in chunk:
-                    params.extend([stream_id, source_id, content_type])
-                rows = conn.execute(
-                    f"""
-                    SELECT s.source_id, s.content_type, s.stream_id, s.name,
-                           s.category_id, s.added, s.rating, s.icon, s.tmdb_id,
-                           s.container_ext,
-                           COALESCE(NULLIF(s.group_name, ''), 'Unknown') as group_name
-                    FROM streams s
-                    WHERE {conditions}
-                    """,
+            register_filter_functions(conn)
+            searching = bool(scope.get("search")) and scope.get("tmdb_search_id") is None
+            total, keys = 0, []
+            # Groups are only searched when no title has the words in its name.
+            for search_mode in ("fts", "group") if searching else ("",):
+                from_clause, where, params = self._scope_sql(content_types, search_mode, **scope)
+                grouped = f"FROM {from_clause} WHERE {where} GROUP BY s.content_type, {TITLE_KEY} {having}"
+                keys = conn.execute(
+                    f"SELECT s.content_type, s.title_key, MAX(s.rowid) AS version, COUNT(*) OVER () AS total "
+                    f"{grouped} ORDER BY {order}, s.content_type, {TITLE_KEY} {limit}",
                     params,
                 ).fetchall()
-                for row in rows:
-                    found[(row["stream_id"], row["source_id"], row["content_type"])] = (
-                        self._browse_item_from_row(row, source_names)
+                if keys:
+                    total = keys[0]["total"]
+                elif page > 1:
+                    total = conn.execute(f"SELECT COUNT(*) FROM (SELECT 1 {grouped})", params).fetchone()[0]
+                if total:
+                    break
+
+            versions: dict[tuple[str, str | int], list] = {
+                (row["content_type"], row["title_key"] or row["version"]): [] for row in keys
+            }
+            if keys:
+                wanted, extra = "", []
+                if per_page > 0:
+                    # A channel has no title key: it is found by its own row.
+                    wanted = (
+                        "AND (s.title_key IN (SELECT value FROM json_each(?)) "
+                        "OR s.rowid IN (SELECT value FROM json_each(?)))"
                     )
+                    extra = [
+                        json.dumps([row["title_key"] for row in keys if row["title_key"]]),
+                        json.dumps([row["version"] for row in keys if not row["title_key"]]),
+                    ]
+                for row in conn.execute(
+                    f"""
+                    SELECT s.rowid AS version, s.title_key, s.source_id, s.content_type, s.stream_id, s.name,
+                           s.added, s.rating, s.icon, s.tmdb_id, s.container_ext,
+                           COALESCE(NULLIF(s.group_name, ''), 'Unknown') AS group_name
+                    FROM {from_clause} WHERE {where} {wanted}
+                    ORDER BY s.stream_id
+                    """,
+                    params + extra,
+                ):
+                    # The same number can be a movie on this page and a series on another.
+                    found = versions.get((row["content_type"], row["title_key"] or row["version"]))
+                    if found is not None:
+                        found.append(self._browse_item_from_row(row, self._source_names))
+
+            # The first version is the one proposed: the newest, then the first source.
+            sources = self.config_service.config.get("sources", [])
+            rank = {source.get("id"): at for at, source in enumerate(sources)}
+            for found in versions.values():
+                found.sort(key=lambda item: (-item["added"], rank.get(item["source_id"], len(rank))))
+
+            narrowed = any(scope.get(name) for name in ("news_days", "max_added_days", "tmdb_search_id"))
+            facets = {
+                "source": scope.get("source", ""),
+                "category_id": scope.get("category_id", ""),
+                "category_mode": scope.get("category_mode", "manual"),
+                "download_status": download_status,
+            }
+            if narrowed:
+                _, source_set, group_counts = self._query_group_counts(
+                    conn, content_types, news_days=scope.get("news_days", 0),
+                    max_added_days=scope.get("max_added_days", 0),
+                    tmdb_search_id=scope.get("tmdb_search_id"), **facets,
+                )
+            else:
+                _, _, source_set, group_counts = self._get_scope_metadata(
+                    content_types, group=scope.get("group", ""), **facets
+                )
+            return {
+                "items": [self._title_from_versions(found) for found in versions.values() if found],
+                "total": total,
+                "group_counts": group_counts,
+                "source_set": source_set,
+            }
         finally:
             conn.close()
-        return [found[key] for key in keys if key in found]
+
+    @staticmethod
+    def _title_from_versions(versions: list[dict]) -> dict:
+        """What Browse shows of a title, from its versions."""
+        return {
+            "name": min((item["name"] for item in versions), key=lambda name: (len(name), name)),
+            "icon": next((item["icon"] for item in versions if item["icon"]), ""),
+            "items": versions,
+            "count": len(versions),
+            "rating": max(item["rating"] for item in versions),
+            "added": max(item["added"] for item in versions),
+            "tmdb_id": next((number for item in versions if (number := tmdb_number(item.get("tmdb_id")))), None),
+        }
 
     def browse_streams_db(
         self,
@@ -1460,7 +1679,6 @@ class CacheService:
         category_mode: str = "manual",
         extra_where_sql: str = "",
         extra_where_params: list | None = None,
-        _slim: bool = False,
         download_status: str = "all",
     ) -> dict:
         """Query streams directly from SQLite with filters, sort and pagination.
@@ -1471,12 +1689,8 @@ class CacheService:
 
         extra_where_sql/params inject caller-built predicates (e.g. source
         filter rules) into count and page queries; facets intentionally stay
-        rule-agnostic. _slim skips the wide JSON column entirely for cheap
-        catalog scans; hydrated rows must then be rebuilt by the caller.
+        rule-agnostic.
         """
-        current_time = int(time.time())
-        news_cutoff = current_time - (news_days * 86400) if news_days > 0 else 0
-        added_cutoff = current_time - (max_added_days * 86400) if max_added_days > 0 else 0
         search = search.strip()
         content_types = [content_type] if isinstance(content_type, str) else list(content_type)
         if not content_types:
@@ -1521,107 +1735,21 @@ class CacheService:
                 limit_clause = ""
                 limit_params = []
 
-            category_table = (
-                "category_cached_items" if category_mode == "automatic" else "category_manual_items"
-            )
-
             def build_scope_queries(search_mode: str):
-                """Build count/page SQL for this scope.
-
-                Category scopes are driven by the membership table joined to
-                streams by primary key, so their cost scales with category
-                size rather than catalog size. search_mode selects the
-                two-phase strategy: 'fts' matches stream names via the FTS5
-                index, 'group' falls back to a group-name LIKE scan, ''
-                applies no search predicate.
-                """
-                params: list = []
-                if category_id:
-                    from_clause = (
-                        f"{category_table} ci JOIN streams s "
-                        "ON s.source_id = ci.source_id "
-                        "AND s.content_type = ci.content_type "
-                        "AND s.stream_id = ci.stream_id"
-                    )
-                    conditions: list[str] = ["ci.category_id = ?"]
-                    params.append(category_id)
-                else:
-                    from_clause = "streams s"
-                    if len(content_types) == 1:
-                        conditions = ["s.content_type = ?"]
-                        params.append(content_types[0])
-                    else:
-                        placeholders = ",".join("?" * len(content_types))
-                        conditions = [f"s.content_type IN ({placeholders})"]
-                        params.extend(content_types)
-
-                if source:
-                    conditions.append("s.source_id = ?")
-                    params.append(source)
-                if news_days > 0:
-                    conditions.append("s.added >= ?")
-                    params.append(news_cutoff)
-                if max_added_days > 0:
-                    conditions.append("s.added >= ?")
-                    params.append(added_cutoff)
-                if tmdb_search_id is not None:
-                    # Denormalized column stores first-nonempty(tmdb_id, tmdb),
-                    # matching the legacy json_extract precedence; both plain
-                    # and tmdb:-prefixed stored forms are matched.
-                    conditions.append("s.tmdb_id IN (?, ?)")
-                    params.extend([tmdb_search_id, f"tmdb:{tmdb_search_id}"])
-                elif search:
-                    if search_mode == "fts":
-                        conditions.append(
-                            "s.rowid IN (SELECT rowid FROM streams_fts WHERE streams_fts MATCH ?)"
-                        )
-                        params.append(_fts_literal_query(search))
-                    elif search_mode == "group":
-                        conditions.append("lower(s.group_name) LIKE lower(?)")
-                        params.append(f"%{search}%")
-                if group:
-                    conditions.append("s.group_name = ?")
-                    params.append(group)
-                if min_rating > 0:
-                    conditions.append("s.rating >= ?")
-                    params.append(min_rating)
-                if download_status in ("downloaded", "not_downloaded"):
-                    conditions.append("s.content_type IN ('vod', 'series')")
-                    exists = "EXISTS" if download_status == "downloaded" else "NOT EXISTS"
-                    conditions.append(
-                        f"""{exists} (
-                            SELECT 1 FROM download_history dh
-                            WHERE dh.source_id = s.source_id
-                              AND dh.content_type = s.content_type
-                              AND ((s.content_type = 'vod' AND dh.stream_id = s.stream_id)
-                                   OR (s.content_type = 'series' AND dh.series_id = s.stream_id))
-                        )"""
-                    )
-                if extra_where_sql:
-                    conditions.append(f"({extra_where_sql})")
-                    params.extend(extra_where_params or [])
-
-                where_clause = " AND ".join(conditions) if conditions else "1=1"
-                if _slim:
-                    data_columns = (
-                        "s.source_id, s.content_type, s.stream_id, s.name, "
-                        "s.category_id, s.added, s.rating, "
-                        "COALESCE(NULLIF(s.group_name, ''), 'Unknown') as group_name"
-                    )
-                else:
-                    data_columns = (
-                        "s.source_id, s.content_type, s.stream_id, s.name, "
-                        "s.category_id, s.added, s.rating, s.icon, s.tmdb_id, "
-                        "s.container_ext, "
-                        "COALESCE(NULLIF(s.group_name, ''), 'Unknown') as group_name"
-                    )
-                count_sql = f"""
-                    SELECT COUNT(*) as cnt
-                    FROM {from_clause}
-                    WHERE {where_clause}
-                """
+                """Build count/page SQL for this scope."""
+                from_clause, where_clause, params = self._scope_sql(
+                    content_types, search_mode, search=search, group=group, source=source,
+                    news_days=news_days, min_rating=min_rating, max_added_days=max_added_days,
+                    tmdb_search_id=tmdb_search_id, category_id=category_id, category_mode=category_mode,
+                    extra_where_sql=extra_where_sql, extra_where_params=extra_where_params,
+                    download_status=download_status,
+                )
+                count_sql = f"SELECT COUNT(*) as cnt FROM {from_clause} WHERE {where_clause}"
                 data_sql = f"""
-                    SELECT {data_columns}
+                    SELECT s.source_id, s.content_type, s.stream_id, s.name,
+                           s.category_id, s.added, s.rating, s.icon, s.tmdb_id,
+                           s.container_ext,
+                           COALESCE(NULLIF(s.group_name, ''), 'Unknown') as group_name
                     FROM {from_clause}
                     WHERE {where_clause}
                     ORDER BY {order_clause}
@@ -1641,7 +1769,7 @@ class CacheService:
                 and not extra_where_sql
             )
             if cacheable_scope:
-                total, group_counts, source_set = self._get_scope_metadata(
+                total, group_counts, source_set, _ = self._get_scope_metadata(
                     content_types,
                     source=source,
                     group=group,
@@ -1699,7 +1827,7 @@ class CacheService:
                     and min_rating <= 0
                 )
                 if facet_cacheable:
-                    _fc_total, group_counts, source_set = self._get_scope_metadata(
+                    _fc_total, group_counts, source_set, _ = self._get_scope_metadata(
                         content_types,
                         source=source,
                         group=group,
@@ -1708,7 +1836,7 @@ class CacheService:
                         download_status=download_status,
                     )
                 else:
-                    group_counts, source_set = self._query_group_counts(
+                    group_counts, source_set, _ = self._query_group_counts(
                         conn,
                         content_types,
                         source=source,
@@ -1725,16 +1853,6 @@ class CacheService:
 
             items = []
             for row in rows:
-                if _slim:
-                    items.append({
-                        "id": str(row["stream_id"]),
-                        "name": row["name"] or "Untitled",
-                        "group": row["group_name"],
-                        "source_id": row["source_id"],
-                        "content_type": row["content_type"],
-                        "added": row["added"] or 0,
-                    })
-                    continue
                 items.append(self._browse_item_from_row(row, source_names))
 
             total_pages = (total + per_page - 1) // per_page if total > 0 and per_page > 0 else 0

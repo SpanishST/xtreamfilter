@@ -21,6 +21,8 @@ from __future__ import annotations
 import sqlite3
 import logging
 
+from app.title_keys import fill_title_keys
+
 logger = logging.getLogger(__name__)
 
 DB_NAME = "app.db"
@@ -145,6 +147,7 @@ CREATE TABLE IF NOT EXISTS source_last_refresh (
 -- 'group_name'/'rating' are denormalised from source_categories/data JSON so that
 -- browse sorting/filtering can use plain indexes instead of joins and json_extract.
 -- 'data' holds the full upstream JSON blob so no API signature changes.
+-- 'title_key' is shared by the versions of one title: see app/title_keys.py.
 CREATE TABLE IF NOT EXISTS streams (
     source_id    TEXT NOT NULL,
     content_type TEXT NOT NULL,
@@ -158,6 +161,8 @@ CREATE TABLE IF NOT EXISTS streams (
     icon         TEXT,
     tmdb_id      TEXT,
     container_ext TEXT,
+    name_key     TEXT,
+    title_key    TEXT,
     PRIMARY KEY (source_id, content_type, stream_id)
 );
 
@@ -167,6 +172,7 @@ DROP INDEX IF EXISTS idx_streams_source_ct;
 DROP INDEX IF EXISTS idx_streams_source_ct_cat;
 DROP INDEX IF EXISTS idx_streams_name_lower;
 DROP INDEX IF EXISTS idx_streams_ct;
+DROP INDEX IF EXISTS idx_streams_tmdb;
 CREATE INDEX IF NOT EXISTS idx_streams_ct_added
     ON streams (content_type, added);
 CREATE INDEX IF NOT EXISTS idx_streams_ct_name
@@ -539,8 +545,9 @@ def init_db(db_path: str) -> None:
         _apply_column_upgrades(conn)
         _backfill_cart_order(conn)
         _backfill_download_history(conn)
-        _create_denormalized_browse_indexes(conn)
         _backfill_streams_denormalized(conn)
+        fill_title_keys(conn)
+        _create_denormalized_browse_indexes(conn)
         conn.commit()
         logger.info(f"Database initialised at {db_path}")
     finally:
@@ -558,10 +565,12 @@ _BROWSE_DENORMALIZED_INDEXES: list[tuple[str, str]] = [
         "CREATE INDEX IF NOT EXISTS idx_streams_ct_rating "
         "ON streams (content_type, rating, source_id, stream_id)",
     ),
+    # Holds all that Browse needs to sort and filter titles: grouping a whole
+    # catalogue never reads the table itself.
     (
-        "idx_streams_tmdb",
-        "CREATE INDEX IF NOT EXISTS idx_streams_tmdb "
-        "ON streams (tmdb_id, content_type) WHERE tmdb_id IS NOT NULL",
+        "idx_streams_title",
+        "CREATE INDEX IF NOT EXISTS idx_streams_title "
+        "ON streams (content_type, title_key, added, rating, source_id, stream_id, name, group_name)",
     ),
 ]
 
@@ -655,6 +664,8 @@ _COLUMN_UPGRADES: list[tuple[str, str, str]] = [
     ("streams", "icon", "TEXT"),
     ("streams", "tmdb_id", "TEXT"),
     ("streams", "container_ext", "TEXT"),
+    ("streams", "name_key", "TEXT"),
+    ("streams", "title_key", "TEXT"),
 ]
 
 

@@ -13,7 +13,7 @@ export function TitleCategories({ title, variant }: { title: Title; variant: Tit
         <CheckRow
           key={category.id}
           title={category.name}
-          sub={plural(category.item_count ?? category.items?.length ?? 0, "title")}
+          sub={plural(category.title_count ?? 0, "title")}
           checked={isIn(category)}
           onChange={() => void toggle(category, variant)}
         />

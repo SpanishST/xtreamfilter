@@ -25,6 +25,7 @@ from app.clock import now_iso
 from app.database import DB_NAME, db_connect
 from app.models.xtream import CUSTOM_CAT_ID_BASE, ICON_EMOJI_MAP
 from app.services.filter_service import UNKNOWN_GROUP, register_filter_functions, rule_to_sql, should_include
+from app.title_keys import TITLE_KEY
 
 if TYPE_CHECKING:
     from app.services.cache_service import CacheService
@@ -282,6 +283,7 @@ class CategoryService:
     def load_categories_summary(self) -> list[dict]:
         """Return a lightweight list of categories with item counts only.
 
+        ``item_count`` counts versions, ``title_count`` movies, series and channels.
         Uses ``COUNT(*)`` aggregation instead of loading all items — much
         cheaper than ``load_categories()`` for rendering nav pills.
         """
@@ -324,6 +326,18 @@ class CategoryService:
             ).fetchall():
                 cached_counts[r["category_id"]] = r["cnt"]
 
+            # Titles as Browse shows them: all the versions of a movie count once.
+            title_counts: dict[str, int] = {}
+            for mode, table in (("manual", "category_manual_items"), ("automatic", "category_cached_items")):
+                for r in conn.execute(
+                    f"SELECT ci.category_id, COUNT(DISTINCT s.content_type || {TITLE_KEY}) AS cnt "
+                    f"FROM custom_categories c JOIN {table} ci ON ci.category_id = c.id "
+                    "JOIN streams s ON s.source_id = ci.source_id AND s.content_type = ci.content_type "
+                    "AND s.stream_id = ci.stream_id WHERE (c.mode = 'manual') = ? GROUP BY ci.category_id",
+                    (mode == "manual",),
+                ):
+                    title_counts[r["category_id"]] = r["cnt"]
+
             result = []
             for row in cat_rows:
                 cat_id = row["id"]
@@ -350,6 +364,7 @@ class CategoryService:
                     "patterns": all_patterns.get(cat_id, []),
                     "items": items,
                     "item_count": count,
+                    "title_count": title_counts.get(cat_id, 0),
                 })
             return result
         except Exception as e:

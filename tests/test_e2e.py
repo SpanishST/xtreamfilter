@@ -287,12 +287,11 @@ def test_browse_groups_copies_and_follows_filters(page: Page):
 def test_browse_keeps_a_group_with_pipes_after_a_reload(page: Page):
     _open_browse(page, "Movies")
     group = page.get_by_label("Group").first
-    group.select_option(label="FR| 4K | DOLBY (5)")
+    group.select_option(label="FR| 4K | DOLBY (3)")
     count = page.get_by_text(re.compile(r"^\d+ movies?$"))
-    expect(count).to_have_text(re.compile("^[1-5] "))
-    before = count.inner_text()
+    expect(count).to_have_text("3 movies")
     page.reload()
-    expect(count).to_have_text(before)
+    expect(count).to_have_text("3 movies")
 
 
 @requires_spa

@@ -5,8 +5,6 @@ import functools
 import re
 import unicodedata
 
-from rapidfuzz import fuzz
-
 _WHITESPACE_RE = re.compile(r"\s+")
 
 # Group of the titles whose category the provider does not name.
@@ -197,108 +195,6 @@ def normalize_name(name: str) -> str:
     return n
 
 
-def _normalize_tmdb_id_for_grouping(value) -> str | None:
-    """Return a normalised TMDB ID string (digits only) or None."""
-    if value is None:
-        return None
-    raw = str(value).strip().lower()
-    if raw.startswith("tmdb:"):
-        raw = raw[5:].strip()
-    if raw.isdigit() and raw != "0":
-        return raw
-    return None
-
-
-def group_similar_items(items: list, threshold: int = 85, fuzzy_limit: int = 0) -> list:
-    """Group items by TMDB ID first, then by fuzzy name similarity as fallback.
-
-    The fuzzy pass is O(n²) and is skipped when the number of items without a
-    TMDB ID exceeds *fuzzy_limit* to avoid blocking the event loop on large
-    result sets.  Grouping by TMDB ID is always performed regardless of size.
-
-    Returns list of group dicts: {name, icon, items, count, rating, added}.
-    """
-    if not items:
-        return []
-
-    groups: list[dict] = []
-    # Fast lookup: tmdb_id -> group dict (only for groups that have a TMDB ID)
-    tmdb_index: dict[str, dict] = {}
-
-    # Count items lacking a TMDB ID to decide whether fuzzy is safe
-    without_tmdb = sum(
-        1 for it in items
-        if not _normalize_tmdb_id_for_grouping(it.get("tmdb_id") or it.get("tmdb"))
-    )
-    use_fuzzy = without_tmdb <= fuzzy_limit
-
-    for item in items:
-        item_name = item.get("name", "")
-        item_normalized = normalize_name(item_name)
-        item_tmdb = _normalize_tmdb_id_for_grouping(
-            item.get("tmdb_id") or item.get("tmdb")
-        )
-
-        matched_group = None
-
-        # 1) Try TMDB ID grouping (O(1))
-        if item_tmdb:
-            matched_group = tmdb_index.get(item_tmdb)
-
-        # 2) Fallback: fuzzy name similarity (only when set is small enough)
-        if matched_group is None and use_fuzzy:
-            best_score = 0
-            for group in groups:
-                score = fuzz.token_sort_ratio(item_normalized, group["normalized"])
-                if score >= threshold and score > best_score:
-                    best_score = score
-                    matched_group = group
-
-        if matched_group is not None:
-            matched_group["items"].append(item)
-            if len(item_name) < len(matched_group["name"]):
-                matched_group["name"] = item_name
-            if not matched_group["icon"] and item.get("icon"):
-                matched_group["icon"] = item["icon"]
-            # Track best rating and newest added date
-            item_rating = item.get("rating", 0) or 0
-            item_added = item.get("added", 0) or 0
-            if item_rating > matched_group["rating"]:
-                matched_group["rating"] = item_rating
-            if item_added > matched_group["added"]:
-                matched_group["added"] = item_added
-            # Promote TMDB ID to the group index if the group didn't have one yet
-            if item_tmdb and matched_group.get("tmdb_id") is None:
-                matched_group["tmdb_id"] = item_tmdb
-                tmdb_index[item_tmdb] = matched_group
-        else:
-            new_group: dict = {
-                "normalized": item_normalized,
-                "name": item_name,
-                "icon": item.get("icon", ""),
-                "items": [item],
-                "rating": item.get("rating", 0) or 0,
-                "added": item.get("added", 0) or 0,
-                "tmdb_id": item_tmdb,
-            }
-            groups.append(new_group)
-            if item_tmdb:
-                tmdb_index[item_tmdb] = new_group
-
-    return [
-        {
-            "name": g["name"],
-            "icon": g["icon"],
-            "items": g["items"],
-            "count": len(g["items"]),
-            "rating": g["rating"],
-            "added": g["added"],
-            "tmdb_id": g["tmdb_id"],
-        }
-        for g in groups
-    ]
-
-
 def build_category_map(categories: list) -> dict:
     """Build a category_id -> category_name map."""
     cat_map = {}
@@ -434,38 +330,14 @@ def _norm_atom(field_expr: str, rule: dict) -> tuple[str, list] | None:
     return None
 
 
-def _field_predicate(field_expr: str, rules: list[dict] | None) -> tuple[str, list] | None:
-    """Translate one field's rule list; ('1', []) when no rules apply."""
-    if not rules:
-        return ("1", [])
-    includes = [r for r in rules if r.get("type") == "include"]
-    excludes = [r for r in rules if r.get("type") == "exclude"]
-
-    parts: list[str] = []
-    params: list = []
-    for rule in includes:
-        atom = _norm_atom(field_expr, rule)
-        if atom is None:
-            return None
-        parts.append(atom[0])
-        params.extend(atom[1])
-    if includes:
-        parts = ["(" + " OR ".join(parts) + ")"]
-        for rule in excludes:
-            atom = _norm_atom(field_expr, rule)
-            if atom is None:
-                return None
-            parts.append(f"NOT ({atom[0]})")
-            params.extend(atom[1])
-        return (" AND ".join(parts), params)
-
-    for rule in excludes:
-        atom = _norm_atom(field_expr, rule)
-        if atom is None:
-            return None
-        parts.append(f"NOT ({atom[0]})")
-        params.extend(atom[1])
-    return (" AND ".join(parts) if parts else "1", params)
+def _field_predicate(field_expr: str, rules: list[dict] | None) -> tuple[str, list]:
+    """SQL of should_include() for one field; ('1', []) when no rules apply."""
+    includes = [rule_to_sql(field_expr, r) for r in rules or [] if r.get("type") == "include"]
+    excludes = [rule_to_sql(field_expr, r) for r in rules or [] if r.get("type") == "exclude"]
+    parts = ["(" + " OR ".join(sql for sql, _ in includes) + ")"] if includes else []
+    parts += [f"NOT ({sql})" for sql, _ in excludes]
+    params = [value for _, values in includes + excludes for value in values]
+    return (" AND ".join(parts) or "1", params)
 
 
 def source_rules_predicate(
@@ -474,8 +346,7 @@ def source_rules_predicate(
 ) -> tuple[str, list] | None:
     """Build a WHERE fragment applying every source's rules across types.
 
-    Returns None when any active rule cannot be translated to SQL (regex,
-    case-sensitive, …); callers then fall back to bounded Python scanning.
+    Returns None when there is no source or no type to look at.
     """
     if not sources_config or not content_types:
         return None
@@ -487,8 +358,6 @@ def source_rules_predicate(
             content_filters = all_filters.get(content_type) or {}
             group_pred = _field_predicate("s.group_name", content_filters.get("groups"))
             name_pred = _field_predicate("s.name", content_filters.get("channels"))
-            if group_pred is None or name_pred is None:
-                return None
             term = "(s.source_id = ? AND s.content_type = ?"
             term_params: list = [source_id, content_type]
             if group_pred[0] != "1":

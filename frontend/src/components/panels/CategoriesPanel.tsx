@@ -32,7 +32,7 @@ const MATCHES: [string, string][] = [
 const DAYS = [0, 1, 3, 7, 14, 30, 90];
 const TYPES: ContentType[] = ["vod", "series", "live"];
 
-const countOf = (category: BrowseCategory) => category.item_count ?? category.items?.length ?? 0;
+const countOf = (category: BrowseCategory) => category.title_count ?? 0;
 
 /** List of categories, and the editor of one of them. */
 export function CategoriesPanel({ onClose }: { onClose: () => void }) {

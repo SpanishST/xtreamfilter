@@ -15,6 +15,14 @@ The Browse page is available at `/browse` and supports:
 
 The built-in player supports MPEG-TS and HLS playback, audio track switching when available, keyboard shortcuts, and episode playback from the series browser.
 
+### Versions of the Same Title
+
+A movie or series shows up once in Browse, with all its versions, whatever the number of sources. Page sizes, totals, and group and category counts are in titles, not in versions.
+
+Two versions belong together when they have the same TMDB ID. A version without a TMDB ID joins the only title with the same name and year, once language prefixes and quality tags are left out. If several TMDB IDs share that name and year, it stays on its own.
+
+A title counts as downloaded as soon as one of its versions is.
+
 ## Custom Categories
 
 Custom categories help organize content across all sources.

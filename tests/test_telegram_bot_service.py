@@ -77,7 +77,6 @@ class FakeCacheService:
         self.refresh_callback = None
         self.last_search_content_types: list[str] | None = None
         self.last_browse_kwargs: dict = {}
-        self.hydrate_calls: list[list] = []
         self._cache_lock = asyncio.Lock()
         self._api_cache = {
             "sources": {
@@ -94,31 +93,10 @@ class FakeCacheService:
         items = self.items
         if kwargs.get("group"):
             items = [item for item in items if item.get("group") == kwargs["group"]]
-        if kwargs.get("_slim"):
-            slim = [
-                {
-                    "id": item.get("id"),
-                    "name": item.get("name"),
-                    "group": item.get("group"),
-                    "source_id": item.get("source_id"),
-                    "content_type": item.get("content_type"),
-                    "added": 0,
-                }
-                for item in items
-            ]
-            return {"items": slim, "total": len(slim)}
         return {"items": items, "total": len(items)}
 
     def browse_group_counts_db(self, content_type, source=""):
         return list(self.group_counts)
-
-    def hydrate_browse_items(self, keys):
-        self.hydrate_calls.append(keys)
-        by_key = {
-            (str(item.get("id")), item.get("source_id"), item.get("content_type")): item
-            for item in self.items
-        }
-        return [by_key[key] for key in keys if key in by_key]
 
     def load_refresh_progress(self) -> dict:
         return {"in_progress": False}
@@ -684,39 +662,13 @@ async def test_search_filtered_short_flag_alias():
 
 
 @pytest.mark.asyncio
-async def test_search_filtered_python_fallback_for_regex_rules():
-    items = [
-        {
-            "name": "Keep Show",
-            "id": "s1",
-            "source_id": "src1",
-            "source_name": "Main",
-            "content_type": "series",
-            "icon": "",
-            "group": "Drama",
-        },
-        {
-            "name": "Drop Show",
-            "id": "s2",
-            "source_id": "src1",
-            "source_name": "Main",
-            "content_type": "series",
-            "icon": "",
-            "group": "Comedy",
-        },
-    ]
-    cache = FakeCacheService(items)
-    service, _, _ = make_service(INTERACTIVE_TELEGRAM, cache=cache, config=REGEX_SOURCES_CONFIG)
-    update = FakeUpdate("222")
+async def test_search_filtered_pushes_regex_rules_to_sql():
+    service, cache, _ = make_service(INTERACTIVE_TELEGRAM, config=REGEX_SOURCES_CONFIG)
 
-    await service._cmd_search(update, SimpleNamespace(args=["show", "--filtered"]))
+    await service._cmd_search(FakeUpdate("222"), SimpleNamespace(args=["show", "--filtered", "series"]))
 
-    # Untranslatable (regex) rule → bounded slim scan + hydration of the window
-    assert cache.last_browse_kwargs.get("_slim") is True
-    assert cache.hydrate_calls and cache.hydrate_calls[0] == [("s1", "src1", "series")]
-    text, _ = update.effective_message.replies[0]
-    assert "Keep Show" in text
-    assert "Drop Show" not in text
+    assert "xf_filter_match" in cache.last_browse_kwargs["extra_where_sql"]
+    assert cache.last_browse_kwargs["extra_where_params"] == ["src1", "series", "regex", "^Drama", 0]
 
 
 def test_search_filter_flag_detection_is_dash_tolerant():

@@ -506,7 +506,10 @@ export interface BrowseCategory {
   patterns?: CategoryPattern[];
   /** Manual categories only. */
   items?: CategoryItemRef[];
+  /** Every version on every source. */
   item_count?: number;
+  /** Titles as Browse shows them. */
+  title_count?: number;
 }
 
 export interface CategoriesSummaryResponse {

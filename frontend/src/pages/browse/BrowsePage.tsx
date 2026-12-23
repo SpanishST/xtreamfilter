@@ -171,7 +171,7 @@ export default function BrowsePage() {
         title="Browse"
         sub={
           total > 0 && !isPhone
-            ? `${formatCount(total)} titles from ${plural(enabled.length, "source")}. Pick one to play it, download it or monitor it.`
+            ? `Movies, series and channels from ${plural(enabled.length, "source")}. Pick one to play it, download it or monitor it.`
             : undefined
         }
       >
@@ -228,7 +228,7 @@ export default function BrowsePage() {
         {filtersShown && (
           <div className="flex flex-col gap-4 wide:flex-row wide:flex-wrap wide:items-start wide:justify-between wide:gap-x-10">
             <div role="group" aria-label="Your categories" className="flex flex-wrap items-center gap-1.5">
-              {[{ id: "", name: "Everything", count: null }, ...categories.map((item) => ({ id: item.id, name: item.name, count: item.item_count ?? item.items?.length ?? 0 }))].map(
+              {[{ id: "", name: "Everything", count: null }, ...categories.map((item) => ({ id: item.id, name: item.name, count: item.title_count ?? 0 }))].map(
                 (chip) => (
                   <button
                     key={chip.id}

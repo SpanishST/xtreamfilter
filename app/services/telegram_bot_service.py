@@ -34,7 +34,7 @@ from telegram.ext import (
 )
 
 from app.clock import now_iso
-from app.services.filter_service import normalize_name, should_include, source_rules_predicate
+from app.services.filter_service import normalize_name, source_rules_predicate
 
 if TYPE_CHECKING:
     from app.services.cache_service import CacheService
@@ -78,8 +78,6 @@ def _is_search_filter_flag(token: str) -> bool:
 
 # Bounded Python-scan fallback for source rules SQL cannot express
 # (mirrors the web browse route fallback semantics).
-_FILTERED_SCAN_BATCH = 500
-_FILTERED_SCAN_CAP = 20000
 
 _CONTENT_TYPE_ICONS = {"live": "📡", "vod": "🎬", "series": "📺"}
 _STATUS_ICONS = {
@@ -151,24 +149,6 @@ def _item_display_name(item: dict) -> str:
             name += f" - {item['episode_title']}"
         return name
     return item.get("name") or "Unknown"
-
-
-def _passes_source_filters(item: dict, sources_config: dict) -> bool:
-    """Python-side source filter check (mirrors the web browse route fallback).
-
-    Items from sources without configured rules always pass through; configured
-    sources apply their include/exclude group and channel rules.
-    """
-    src_id = item.get("source_id", "")
-    if src_id not in sources_config:
-        return True
-    source_cfg = sources_config[src_id]
-    content_filters = source_cfg.get("filters", {}).get(item.get("content_type", ""), {})
-    if content_filters.get("groups") and not should_include(item.get("group", ""), content_filters["groups"]):
-        return False
-    if content_filters.get("channels") and not should_include(item.get("name", ""), content_filters["channels"]):
-        return False
-    return True
 
 
 class TelegramBotService:
@@ -559,7 +539,7 @@ class TelegramBotService:
     ) -> None:
         sources_config = self._sources_config() if use_source_filters else {}
         try:
-            items, total, _capped = await self._query_browse(
+            items, total = await self._query_browse(
                 content_types, sources_config, 1, _SEARCH_PAGE_SIZE, search=query_text
             )
         except Exception as exc:
@@ -640,86 +620,19 @@ class TelegramBotService:
         page: int,
         per_page: int,
         **browse_kwargs: Any,
-    ) -> tuple[list[dict], int, bool]:
-        """Query browse items, applying source filter rules when requested.
-
-        Returns ``(items, total, capped)``. Uses SQL pushdown when every rule
-        is translatable, otherwise falls back to a bounded Python scan — the
-        same two strategies as the web browse route.
-        """
-        if not sources_config:
-            result = await asyncio.to_thread(
-                self.cache_service.browse_streams_db,
-                content_types,
-                page=page,
-                per_page=per_page,
-                **browse_kwargs,
-            )
-            return result.get("items") or [], int(result.get("total", 0)), False
-
+    ) -> tuple[list[dict], int]:
+        """Query browse items, applying source filter rules when requested."""
         predicate = source_rules_predicate(sources_config, list(content_types))
         if predicate is not None:
-            rules_sql, rules_params = predicate
-            result = await asyncio.to_thread(
-                self.cache_service.browse_streams_db,
-                content_types,
-                page=page,
-                per_page=per_page,
-                extra_where_sql=rules_sql,
-                extra_where_params=rules_params,
-                **browse_kwargs,
-            )
-            return result.get("items") or [], int(result.get("total", 0)), False
-
-        return await self._scan_filtered_items(content_types, sources_config, browse_kwargs, page, per_page)
-
-    async def _scan_filtered_items(
-        self,
-        content_types: list[str],
-        sources_config: dict,
-        browse_kwargs: dict,
-        page: int,
-        per_page: int,
-    ) -> tuple[list[dict], int, bool]:
-        """Bounded Python scan for source rules SQL cannot express (regex,
-        case-sensitive, …). Scans slim rows in batches, keeps matching keys and
-        hydrates only the requested page window."""
-        matched_keys: list[tuple[str, str, str]] = []
-        raw_page = 1
-        raw_total: int | None = None
-        scanned = 0
-        capped = False
-        requested_start = max(0, (page - 1) * per_page)
-
-        while raw_total is None or (raw_page - 1) * _FILTERED_SCAN_BATCH < raw_total:
-            result = await asyncio.to_thread(
-                self.cache_service.browse_streams_db,
-                content_types,
-                page=raw_page,
-                per_page=_FILTERED_SCAN_BATCH,
-                _slim=True,
-                **browse_kwargs,
-            )
-            if raw_total is None:
-                raw_total = int(result.get("total", 0))
-            rows = result.get("items") or []
-            if not rows:
-                break
-            for item in rows:
-                scanned += 1
-                if not _passes_source_filters(item, sources_config):
-                    continue
-                matched_keys.append(
-                    (str(item.get("id", "")), item.get("source_id", ""), item.get("content_type", ""))
-                )
-            if scanned >= _FILTERED_SCAN_CAP:
-                capped = True
-                break
-            raw_page += 1
-
-        window = matched_keys[requested_start : requested_start + per_page]
-        items = await asyncio.to_thread(self.cache_service.hydrate_browse_items, window)
-        return items, len(matched_keys), capped
+            browse_kwargs["extra_where_sql"], browse_kwargs["extra_where_params"] = predicate
+        result = await asyncio.to_thread(
+            self.cache_service.browse_streams_db,
+            content_types,
+            page=page,
+            per_page=per_page,
+            **browse_kwargs,
+        )
+        return result.get("items") or [], int(result.get("total", 0))
 
     async def _cmd_categories(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if await self._guard(update) is None:
@@ -868,18 +781,15 @@ class TelegramBotService:
             title = f"{icon} {_esc(_trunc(group_name, 60))}"
 
         try:
-            items, total, capped = await self._query_browse(content_types, sources_config, page, _BROWSE_PAGE_SIZE, **browse_kwargs)
+            items, total = await self._query_browse(content_types, sources_config, page, _BROWSE_PAGE_SIZE, **browse_kwargs)
         except Exception as exc:
             logger.error(f"Telegram bot browse failed: {exc}")
             return "❌ Browse failed. Is the catalogue cache populated?", None
 
         total_pages = (total + _BROWSE_PAGE_SIZE - 1) // _BROWSE_PAGE_SIZE if total > 0 else 0
-        total_label = f"~{total}" if capped else str(total)
-        header = f"📂 <b>{title}</b> — {total_label} item(s)"
+        header = f"📂 <b>{title}</b> — {total} item(s)"
         if total_pages > 1:
             header += f", page {page}/{total_pages}"
-        if capped:
-            header += " (partial scan)"
         lines = [header, ""]
         if not items:
             lines.append("No items found.")

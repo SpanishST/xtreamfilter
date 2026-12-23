@@ -11,7 +11,7 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from app.database import adb_connect, db_connect
+from app.database import adb_connect, db_connect, db_write
 from app.journal import AREAS, CONSOLE_ONLY
 from app.redact import hide_secrets
 
@@ -150,16 +150,9 @@ class LogService:
 
     async def clear_logs(self, category: str | None = None) -> int:
         """Delete logs. Returns number of rows deleted."""
-        db = await adb_connect(self.db_path)
-        try:
-            if category:
-                cursor = await db.execute("DELETE FROM activity_logs WHERE category = ?", (category,))
-            else:
-                cursor = await db.execute("DELETE FROM activity_logs")
-            await db.commit()
-            return cursor.rowcount
-        finally:
-            await db.close()
+        if category:
+            return await db_write(self.db_path, "DELETE FROM activity_logs WHERE category = ?", (category,))
+        return await db_write(self.db_path, "DELETE FROM activity_logs")
 
     async def prune_old_logs(self) -> int:
         """Delete entries older than the configured retention period. Then done daily."""

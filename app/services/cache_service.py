@@ -19,9 +19,10 @@ import httpx
 from app.database import (
     DB_NAME,
     _row_to_dict,
-    adb_transaction,
+    adb_connect,
     backfill_streams_denormalized_sql,
     db_connect,
+    db_write,
 )
 from app.journal import CONSOLE_ONLY, journal
 from app.services.filter_service import register_filter_functions
@@ -572,30 +573,30 @@ class CacheService:
         """Persist progress with bounded retries for transient SQLite locks."""
         for attempt in range(4):
             try:
-                async with adb_transaction(self.db_path) as conn:
-                    await conn.execute(
-                        """INSERT OR REPLACE INTO refresh_progress
-                           (id, in_progress, current_source, total_sources,
-                            current_source_name, current_step, percent, started_at,
-                            heartbeat_at, status, phase, source_results, summary, finished_at, last_error)
-                           VALUES (1,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                        (
-                            int(progress_data.get("in_progress", False)),
-                            progress_data.get("current_source", 0),
-                            progress_data.get("total_sources", 0),
-                            progress_data.get("current_source_name", ""),
-                            progress_data.get("current_step", ""),
-                            progress_data.get("percent", 0),
-                            progress_data.get("started_at"),
-                            progress_data.get("heartbeat_at"),
-                            progress_data.get("status", "idle"),
-                            progress_data.get("phase", "sources"),
-                            json.dumps(progress_data.get("source_results", []), ensure_ascii=False),
-                            json.dumps(progress_data.get("summary", {}), ensure_ascii=False),
-                            progress_data.get("finished_at"),
-                            progress_data.get("last_error", ""),
-                        ),
-                    )
+                await db_write(
+                    self.db_path,
+                    """INSERT OR REPLACE INTO refresh_progress
+                       (id, in_progress, current_source, total_sources,
+                        current_source_name, current_step, percent, started_at,
+                        heartbeat_at, status, phase, source_results, summary, finished_at, last_error)
+                       VALUES (1,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        int(progress_data.get("in_progress", False)),
+                        progress_data.get("current_source", 0),
+                        progress_data.get("total_sources", 0),
+                        progress_data.get("current_source_name", ""),
+                        progress_data.get("current_step", ""),
+                        progress_data.get("percent", 0),
+                        progress_data.get("started_at"),
+                        progress_data.get("heartbeat_at"),
+                        progress_data.get("status", "idle"),
+                        progress_data.get("phase", "sources"),
+                        json.dumps(progress_data.get("source_results", []), ensure_ascii=False),
+                        json.dumps(progress_data.get("summary", {}), ensure_ascii=False),
+                        progress_data.get("finished_at"),
+                        progress_data.get("last_error", ""),
+                    ),
+                )
                 return
             except sqlite3.OperationalError as exc:
                 if "locked" not in str(exc).lower() or attempt == 3:
@@ -618,7 +619,8 @@ class CacheService:
 
     async def load_refresh_progress_async(self) -> dict:
         try:
-            async with adb_transaction(self.db_path) as conn:
+            conn = await adb_connect(self.db_path)
+            try:
                 async with conn.execute(
                     "SELECT in_progress, current_source, total_sources, "
                     "current_source_name, current_step, percent, started_at, "
@@ -646,6 +648,8 @@ class CacheService:
                                 "last_error": d["last_error"],
                             }
                         )
+            finally:
+                await conn.close()
         except Exception:
             pass
         return self._default_refresh_progress()

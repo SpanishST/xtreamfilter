@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from app.database import adb_connect, adb_transaction, db_connect
+from app.database import adb_connect, db_connect, db_write
 from app.journal import journal
 
 if TYPE_CHECKING:
@@ -191,17 +191,18 @@ class WebhookService:
         if not endpoint_ids:
             return event_id
         try:
-            async with adb_transaction(self.db_path) as conn:
-                await conn.executemany(
-                    """INSERT INTO webhook_deliveries
-                    (id, event_id, endpoint_id, event_name, payload, status, attempts,
-                     next_attempt_at, created_at)
-                    VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?)""",
-                    [
-                        (str(uuid.uuid4()), event_id, endpoint_id, event_name, serialized, created_at, created_at)
-                        for endpoint_id in endpoint_ids
-                    ],
-                )
+            await db_write(
+                self.db_path,
+                """INSERT INTO webhook_deliveries
+                (id, event_id, endpoint_id, event_name, payload, status, attempts,
+                 next_attempt_at, created_at)
+                VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?)""",
+                [
+                    (str(uuid.uuid4()), event_id, endpoint_id, event_name, serialized, created_at, created_at)
+                    for endpoint_id in endpoint_ids
+                ],
+                many=True,
+            )
             self._wake.set()
         except Exception:
             logger.exception("Could not persist webhook event %s", event_name)
@@ -269,15 +270,11 @@ class WebhookService:
 
     async def _update_delivery(self, delivery_id: str, **values) -> None:
         columns = ", ".join(f"{column} = ?" for column in values)
-        conn = await adb_connect(self.db_path)
-        try:
-            await conn.execute(
-                f"UPDATE webhook_deliveries SET {columns} WHERE id = ?",
-                (*values.values(), delivery_id),
-            )
-            await conn.commit()
-        finally:
-            await conn.close()
+        await db_write(
+            self.db_path,
+            f"UPDATE webhook_deliveries SET {columns} WHERE id = ?",
+            (*values.values(), delivery_id),
+        )
 
     async def _deliver(self, delivery: dict) -> None:
         endpoint = next(
@@ -358,15 +355,11 @@ class WebhookService:
 
     async def prune_old_deliveries(self) -> None:
         cutoff = _timestamp(_utc_now() - timedelta(days=DELIVERY_RETENTION_DAYS))
-        conn = await adb_connect(self.db_path)
-        try:
-            await conn.execute(
-                "DELETE FROM webhook_deliveries WHERE status IN ('delivered', 'failed', 'cancelled') AND created_at < ?",
-                (cutoff,),
-            )
-            await conn.commit()
-        finally:
-            await conn.close()
+        await db_write(
+            self.db_path,
+            "DELETE FROM webhook_deliveries WHERE status IN ('delivered', 'failed', 'cancelled') AND created_at < ?",
+            (cutoff,),
+        )
 
     async def run(self) -> None:
         """Background outbox worker. Pending deliveries survive app restarts."""

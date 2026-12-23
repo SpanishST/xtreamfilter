@@ -18,8 +18,11 @@ Async (category pattern-refresh hot-path):
 """
 from __future__ import annotations
 
-import sqlite3
+import asyncio
 import logging
+import sqlite3
+from collections.abc import Sequence
+from contextlib import closing
 
 from app.title_keys import fill_title_keys
 
@@ -64,11 +67,7 @@ async def _pragma_setup_async(conn) -> None:
 async def adb_connect(db_path: str) -> aiosqlite.Connection:
     """Return an async :class:`aiosqlite.Connection` tuned for performance.
 
-    Usage::
-
-        async with adb_connect(db_path) as conn:
-            await conn.execute(...)
-            await conn.commit()
+    For reading only: use :func:`db_write` to write.
     """
     import aiosqlite
     conn = await aiosqlite.connect(db_path, timeout=30)
@@ -77,47 +76,29 @@ async def adb_connect(db_path: str) -> aiosqlite.Connection:
     return conn
 
 
-class adb_transaction:
-    """Async context manager for transactional SQLite operations.
+async def db_write(db_path: str, sql: str, params: Sequence = (), *, many: bool = False) -> int:
+    """Run one write statement in a thread, from the opening to the commit. Returns the number of rows.
 
-    Usage::
-
-        async with adb_transaction(conn) as tx:
-            await tx.execute(...)
-        # auto-commits on success, rolls back on exception
-
-    Or with a db_path directly::
-
-        async with adb_transaction(db_path) as tx:
-            await tx.execute(...)
+    Not with an async connection: it needs the event loop between the statement
+    and the commit, while it holds the database. A route that saves on the event
+    loop at that moment waits for the database, and both wait for each other.
     """
 
-    def __init__(self, conn_or_path):
-        if isinstance(conn_or_path, str):
-            self._db_path = conn_or_path
-            self.conn: aiosqlite.Connection | None = None
-        else:
-            self._db_path = None
-            self.conn = conn_or_path
-        self._committed = False
+    def write() -> int:
+        with closing(db_connect(db_path)) as conn:
+            cursor = conn.executemany(sql, params) if many else conn.execute(sql, params)
+            conn.commit()
+            return cursor.rowcount
 
-    async def __aenter__(self) -> aiosqlite.Connection:
-        if self.conn is None:
-            self.conn = await adb_connect(self._db_path)
-        return self.conn
-
-    async def __aexit__(self, exc_type, exc_val, exc_tb) -> bool | None:
-        if self.conn is None:
-            return False
-        try:
-            if exc_type is not None:
-                await self.conn.rollback()
-                return False
-            await self.conn.commit()
-            self._committed = True
-            return False
-        finally:
-            await self.conn.close()
+    writing = asyncio.ensure_future(asyncio.to_thread(write))
+    try:
+        return await asyncio.shield(writing)
+    except asyncio.CancelledError:
+        # A thread cannot be stopped: let it end, or it could undo what the caller saves next.
+        await asyncio.wait({writing})
+        if not writing.cancelled():
+            writing.exception()  # taken, so that nobody reports it as forgotten
+        raise
 
 
 def _row_to_dict(row: aiosqlite.Row) -> dict:

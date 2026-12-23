@@ -810,6 +810,31 @@ def test_pages_count_titles_and_not_versions(page: Page):
 
 
 @requires_spa
+@pytest.mark.parametrize("viewport", [DESKTOP, PHONE], ids=["desktop", "phone"])
+def test_the_overview_shows_that_titles_are_being_counted(page: Page, viewport: dict):
+    page.set_viewport_size(viewport)
+    held: list | None = []
+    page.route("**/api/cache/status", lambda route: route.continue_() if held is None else held.append(route))
+    page.goto("/")
+    size = page.get_by_label("Catalogue size")
+    sources = page.get_by_role("heading", name="Sources", exact=True)
+    expect(size.get_by_text("Counting your titles")).to_be_visible()
+    expect(sources).to_be_visible()
+    # Nothing is said about the sources before it is known.
+    expect(page.get_by_label("Not fetched yet")).to_have_count(0)
+    expect(page.get_by_text("0 titles", exact=True)).to_have_count(0)
+    height = size.bounding_box()["height"]
+
+    waiting, held = held, None
+    for route in waiting:
+        route.continue_()
+    expect(size.get_by_text(re.compile("titles from"))).to_be_visible()
+    expect(page.get_by_text("Counting your titles")).to_have_count(0)
+    # The numbers take the place that was kept for them.
+    assert size.bounding_box()["height"] == pytest.approx(height, abs=1)
+
+
+@requires_spa
 def test_a_finished_download_shows_without_reloading(page: Page):
     panel = _open_title(page, "Movies", "Low Orbit")
     panel.get_by_role("button", name="Add to cart").click()

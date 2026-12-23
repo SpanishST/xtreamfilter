@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Copy, Plus, RefreshCw } from "lucide-react";
+import { Copy, LoaderCircle, Plus, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
@@ -8,7 +8,7 @@ import { useSources } from "@/api/hooks/sources";
 import type { CacheStatusResponse, RefreshSourceResult, Source } from "@/api/types";
 import { PageHeader } from "@/components/common/PageHeader";
 import { Row, Section } from "@/components/common/Section";
-import { Loading, Problem } from "@/components/common/states";
+import { Loading, Placeholder, Problem } from "@/components/common/states";
 import { Logo } from "@/components/layout/Logo";
 import { SourcePanel } from "@/components/panels/SourcePanel";
 import { Button } from "@/components/ui/button";
@@ -29,23 +29,32 @@ const PARTS = [
   { key: "series", label: "Series", short: "Series", bar: "bg-series" },
 ] as const;
 
-function CatalogueSize({ status, sourceCount }: { status: CacheStatusResponse; sourceCount: number }) {
-  const total = PARTS.reduce((sum, part) => sum + status.titles[part.key], 0);
-  const present = PARTS.filter((part) => status.titles[part.key] > 0);
+/** Without *titles*, they are still being counted: the section already takes its place. */
+function CatalogueSize({ titles, sourceCount }: { titles?: CacheStatusResponse["titles"]; sourceCount: number }) {
+  const total = PARTS.reduce((sum, part) => sum + (titles?.[part.key] ?? 0), 0);
+  const present = PARTS.filter((part) => (titles?.[part.key] ?? 0) > 0);
   return (
-    <section aria-label="Catalogue size">
+    <section aria-label="Catalogue size" aria-busy={!titles}>
       <p className="flex flex-wrap items-baseline gap-x-3.5">
         <strong className="text-[46px] leading-none font-semibold tracking-[-0.04em] tabular-nums md:text-[60px]">
-          {formatCount(total)}
+          {titles ? formatCount(total) : <Placeholder width={3.6} />}
         </strong>
-        <span className="text-muted-foreground md:text-[17px]">titles from {plural(sourceCount, "source")}</span>
+        {titles ? (
+          <span className="text-muted-foreground md:text-[17px]">titles from {plural(sourceCount, "source")}</span>
+        ) : (
+          <span role="status" className="flex items-center gap-2.5 text-muted-foreground md:text-[17px]">
+            <LoaderCircle className="size-[18px] animate-spin" aria-hidden />
+            <span className="self-baseline">Counting your titles</span>
+          </span>
+        )}
       </p>
       <div aria-hidden className="mt-4 flex h-[52px] gap-1 md:mt-5 md:h-[76px]">
+        {!titles && <span className="flex-1 animate-pulse rounded-xl bg-secondary" />}
         {present.map((part) => (
           <span
             key={part.key}
             className={cn("min-w-2 rounded-[3px] first:rounded-l-xl last:rounded-r-xl", part.bar)}
-            style={{ flex: `${status.titles[part.key]} 1 0` }}
+            style={{ flex: `${titles?.[part.key] ?? 0} 1 0` }}
           />
         ))}
       </div>
@@ -59,7 +68,7 @@ function CatalogueSize({ status, sourceCount }: { status: CacheStatusResponse; s
             </dt>
             <dd className="flex items-center gap-[11px] text-[17px] font-semibold tabular-nums md:text-xl">
               <span aria-hidden className={cn("hidden size-3 rounded-[3px] md:block", part.bar)} />
-              {formatCount(status.titles[part.key])}
+              {titles ? formatCount(titles[part.key]) : <Placeholder width={3} />}
             </dd>
           </div>
         ))}
@@ -149,7 +158,7 @@ export default function OverviewPage() {
       : { title: "Refreshing your catalogue", sub: "Your current titles stay available meanwhile." }
     : status
       ? headline(status, failing, active.length, now)
-      : { title: "Your catalogue", sub: "" };
+      : { title: "Your catalogue", sub: cache.query.isPending ? "Checking when it was last refreshed." : "" };
   const hasTitles = PARTS.some((part) => (status?.titles[part.key] ?? 0) > 0);
   const failed = failing[0];
   const problem = Boolean(failed) || (!refreshing && status?.last_refresh_outcome === "failed");
@@ -192,10 +201,10 @@ export default function OverviewPage() {
           stopError={cache.cancelError}
         />
       )}
-      {status && hasTitles && !failed && (
+      {(cache.query.isPending || (hasTitles && !failed)) && (
         <CatalogueSize
-          status={status}
-          sourceCount={active.filter((source) => status.sources[source.id]).length}
+          titles={status?.titles}
+          sourceCount={active.filter((source) => status?.sources[source.id]).length}
         />
       )}
 
@@ -213,6 +222,7 @@ export default function OverviewPage() {
           <SourcesTable
             sources={sources}
             status={status}
+            statusPending={cache.query.isPending}
             subscriptions={subscriptions.data}
             subscriptionsPending={subscriptions.isLoading}
             failures={Object.fromEntries(failing.map(({ source, result }) => [source.id, result]))}

@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
-import { Check, Clock, Minus, TriangleAlert } from "lucide-react";
+import { Check, Clock, LoaderCircle, Minus, TriangleAlert } from "lucide-react";
 import { Link } from "react-router-dom";
 
 import type { CacheStatusResponse, RefreshSourceResult, Source, SourceUserInfo } from "@/api/types";
+import { Placeholder } from "@/components/common/states";
 import { Button } from "@/components/ui/button";
 import { CONTENT_TYPES } from "@/lib/contentTypes";
 import { describeExpiry, formatCount, plural } from "@/lib/format";
@@ -19,9 +20,20 @@ const COLUMNS = [
 
 export type Subscriptions = Record<string, { user_info: SourceUserInfo } | null>;
 
-function StateIcon({ source, failed, loaded }: { source: Source; failed: boolean; loaded: boolean }) {
+function StateIcon({
+  source,
+  failed,
+  loaded,
+  pending,
+}: {
+  source: Source;
+  failed: boolean;
+  loaded: boolean;
+  pending: boolean;
+}) {
   const className = "size-[18px] shrink-0";
   if (source.enabled === false) return <Minus className={cn(className, "text-muted-foreground")} aria-label="Off" />;
+  if (pending) return <LoaderCircle className={cn(className, "animate-spin text-muted-foreground")} aria-label="Checking" />;
   if (failed) return <TriangleAlert className={cn(className, "text-destructive")} aria-label="Problem" />;
   if (!loaded) return <Clock className={cn(className, "text-muted-foreground")} aria-label="Not fetched yet" />;
   return <Check className={cn(className, "text-success")} aria-label="Working" />;
@@ -30,6 +42,7 @@ function StateIcon({ source, failed, loaded }: { source: Source; failed: boolean
 interface SourcesTableProps {
   sources: Source[];
   status?: CacheStatusResponse;
+  statusPending: boolean;
   subscriptions?: Subscriptions;
   subscriptionsPending: boolean;
   /** Results of failing sources by id; when set, per-type freshness replaces the subscription. */
@@ -40,6 +53,7 @@ interface SourcesTableProps {
 export function SourcesTable({
   sources,
   status,
+  statusPending,
   subscriptions,
   subscriptionsPending,
   failures,
@@ -85,11 +99,22 @@ export function SourcesTable({
                 aria-label={`Edit ${source.name}`}
                 className="flex min-h-[60px] w-full items-center gap-3 text-left"
               >
-                <StateIcon source={source} failed={failed} loaded={Boolean(status?.sources[source.id]?.last_refresh)} />
+                <StateIcon
+                  source={source}
+                  failed={failed}
+                  loaded={Boolean(status?.sources[source.id]?.last_refresh)}
+                  pending={statusPending}
+                />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-semibold">{source.name}</span>
                   <span className={cn("block text-sm", failed ? "text-destructive" : "text-muted-foreground")}>
-                    {failed ? failureReason(failures[source.id]) : plural(total, "title")}
+                    {statusPending ? (
+                      <Placeholder width={6} />
+                    ) : failed ? (
+                      failureReason(failures[source.id])
+                    ) : (
+                      plural(total, "title")
+                    )}
                   </span>
                 </span>
                 <span className={cn("shrink-0 text-sm", state.urgent && "text-destructive")}>{state.label}</span>
@@ -128,7 +153,7 @@ export function SourcesTable({
               <tr key={source.id} className={cn("border-t", source.enabled === false && "text-muted-foreground")}>
                 <th scope="row" className="py-3.5 pl-3 font-normal">
                   <span className="flex items-center gap-3">
-                    <StateIcon source={source} failed={failed} loaded={Boolean(lastRefresh)} />
+                    <StateIcon source={source} failed={failed} loaded={Boolean(lastRefresh)} pending={statusPending} />
                     <span className="min-w-0">
                       <span className="block font-semibold">{source.name}</span>
                       <span className="block max-w-[32ch] text-sm text-muted-foreground">
@@ -147,7 +172,9 @@ export function SourcesTable({
                 </th>
                 {COLUMNS.map((column) => (
                   <td key={column.key} className={cn("px-3", !troubled && "text-right")}>
-                    <span className="block">{formatCount(counts?.[column.key])}</span>
+                    <span className="block">
+                      {statusPending ? <Placeholder width={3} /> : formatCount(counts?.[column.key])}
+                    </span>
                     {troubled && source.enabled !== false && (
                       <span className="block text-sm">{freshness(source, column.key)}</span>
                     )}

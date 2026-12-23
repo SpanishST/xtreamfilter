@@ -14,6 +14,19 @@ export function Loading({ label = "Loading", className }: { label?: string; clas
   );
 }
 
+/** Stands for a text that is on its way, *width* em wide: the line keeps its height when it comes. */
+export function Placeholder({ width }: { width: number }) {
+  return (
+    <span
+      aria-hidden
+      className="inline-block max-w-full animate-pulse rounded-md bg-secondary"
+      style={{ width: `${width}em` }}
+    >
+      &nbsp;
+    </span>
+  );
+}
+
 export function Empty({ title, sub, children }: { title: string; sub?: ReactNode; children?: ReactNode }) {
   return (
     <div className="py-12 text-center">

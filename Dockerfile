@@ -17,7 +17,17 @@ COPY frontend/ ./
 RUN npm run build
 
 # ---------------------------------------------------------------------------
-# Stage 2 — runtime image.
+# Stage 2 — list the Python packages, in the exact versions of uv.lock: those
+# the tests run with. "uv lock --upgrade" moves them.
+# ---------------------------------------------------------------------------
+FROM --platform=$BUILDPLATFORM python:3.13-slim AS requirements
+WORKDIR /build
+RUN pip install --no-cache-dir uv
+COPY pyproject.toml uv.lock ./
+RUN uv export --locked --no-dev --no-emit-project --output-file requirements.txt
+
+# ---------------------------------------------------------------------------
+# Stage 3 — runtime image.
 # ---------------------------------------------------------------------------
 FROM python:3.13-slim
 
@@ -38,8 +48,9 @@ RUN apt-get update \
 # Create default user/group (will be remapped at runtime by entrypoint)
 RUN groupadd -g 1000 appuser && useradd -u 1000 -g 1000 -m appuser
 
-# Install dependencies (keep in sync with pyproject.toml)
-RUN pip install --no-cache-dir fastapi uvicorn[standard] httpx lxml rapidfuzz packaging aiosqlite "python-telegram-bot>=21,<23"
+# Install dependencies
+COPY --from=requirements /build/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
 # Copy application as a proper Python package
 COPY app/ /src/app/

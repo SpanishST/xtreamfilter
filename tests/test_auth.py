@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import importlib
 import json
+import pkgutil
 import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +14,7 @@ import pytest
 from fastapi.routing import APIRoute
 from starlette.testclient import TestClient
 
+import app.routes
 from app import reset_account
 from app.access import OPEN_API, SESSION_COOKIE
 from app.database import DB_NAME, init_db
@@ -54,7 +57,9 @@ def _rows(tmp_path, sql: str) -> list[tuple]:
 def test_only_players_and_pages_work_without_an_account(client):
     """Goes through every route, so that a new one cannot be left open by mistake."""
     open_modules = {f"app.routes.{name}" for name in ("ui", "playlist", "stream_proxy", "xtream_merged", "xtream_source")}
-    routes = [route for route in client.app.routes if isinstance(route, APIRoute)]
+    # Read from the modules: how the application itself keeps them depends on the version of FastAPI.
+    modules = [importlib.import_module(f"app.routes.{module.name}") for module in pkgutil.iter_modules(app.routes.__path__)]
+    routes = [route for module in modules for route in module.router.routes if isinstance(route, APIRoute)]
     closed = set()
     for route in routes:
         guide = route.path.endswith((".php", ".xml"))

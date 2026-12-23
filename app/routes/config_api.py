@@ -1,20 +1,27 @@
 """Configuration and options API routes."""
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import copy
 import os
+import re
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 
 from app.dependencies import (
+    get_cart_service,
     get_config_service,
     get_http_client,
     get_jellyfin_service,
     get_notification_service,
     get_webhook_service,
 )
+from app.journal import journal
+from app.models.config import ContentTypes, SetupPayload
 from app.models.xtream import PLAYER_PROFILES
+from app.services.cart_service import CartService
 from app.services.config_service import ConfigService, resolve_download_destination
 from app.services.http_client import HttpClientService
 from app.services.jellyfin_service import JellyfinService
@@ -62,12 +69,38 @@ async def delete_webhook(endpoint_id: str, webhooks: WebhookService = Depends(ge
     return {"status": "ok"}
 
 
-@router.post("/api/config/webhooks/{endpoint_id}/test")
-async def test_webhook(endpoint_id: str, webhooks: WebhookService = Depends(get_webhook_service)):
+def _tell_test(what: str, ok: bool, answer: str) -> None:
+    """Write the result of a test asked for in the settings."""
+    outcome = "succeeded" if ok else "failed"
+    journal("integrations", f"{what} test {outcome}", {"answer": answer}, "info" if ok else "warning")
+
+
+async def _json_object(request: Request) -> dict:
+    """The JSON object sent with a request, empty when there is none."""
     try:
-        result = await webhooks.send_test(endpoint_id)
+        data = await request.json()
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+@router.post("/api/config/webhooks/test")
+@router.post("/api/config/webhooks/{endpoint_id}/test")
+async def test_webhook(
+    request: Request,
+    endpoint_id: str | None = None,
+    webhooks: WebhookService = Depends(get_webhook_service),
+):
+    """Send a test to the address given, or to the saved one when left out."""
+    typed = await _json_object(request)
+    try:
+        result = await webhooks.send_test(endpoint_id, url=typed.get("url"), secret=typed.get("secret"))
     except KeyError as exc:
         return JSONResponse(status_code=404, content={"status": "error", "message": str(exc).strip("'")})
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
+    name = next((hook["name"] for hook in webhooks.list_endpoints() if hook["id"] == endpoint_id), "not saved yet")
+    _tell_test(f"Webhook ({name})", bool(result.get("ok")), result.get("message", ""))
     if not result.get("ok"):
         return JSONResponse(status_code=502, content={"status": "error", **result})
     return {"status": "ok", **result}
@@ -89,6 +122,10 @@ def _public_options(options: dict) -> dict:
     for endpoint in public.get("webhooks", []) or []:
         if isinstance(endpoint, dict):
             endpoint.pop("secret", None)
+    if isinstance(public.get("telegram"), dict):
+        public["telegram"].pop("bot_token", None)
+    if isinstance(public.get("jellyfin"), dict):
+        public["jellyfin"].pop("api_key", None)
     return public
 
 
@@ -108,6 +145,53 @@ async def update_options(request: Request, cfg: ConfigService = Depends(get_conf
     return {"status": "ok", "options": _public_options(cfg.config["options"])}
 
 
+# ---- Setup (first-run wizard / Settings page) ----
+
+@router.get("/api/setup")
+async def get_setup(cfg: ConfigService = Depends(get_config_service)):
+    """Return the legacy single-source Xtream credentials + content types."""
+    xtream = cfg.config.get("xtream") or {}
+    content_types = cfg.config.get("content_types") or {}
+    return {
+        "host": xtream.get("host", ""),
+        "username": xtream.get("username", ""),
+        "has_password": bool(xtream.get("password")),
+        "content_types": {
+            "live": bool(content_types.get("live", True)),
+            "vod": bool(content_types.get("vod", True)),
+            "series": bool(content_types.get("series", True)),
+        },
+    }
+
+
+@router.put("/api/setup")
+async def update_setup(payload: SetupPayload, cfg: ConfigService = Depends(get_config_service)):
+    """Save Xtream credentials + content types; invalidates the API cache.
+
+    Fields that are not sent keep their value.
+    """
+    config = cfg.config
+    xtream = config.get("xtream")
+    if not isinstance(xtream, dict):
+        xtream = {}
+        config["xtream"] = xtream
+    for field in ("host", "username", "password"):
+        if field in payload.model_fields_set:
+            xtream[field] = getattr(payload, field).strip()
+    config["content_types"] = {
+        **ContentTypes().model_dump(),
+        **(config.get("content_types") or {}),
+        **payload.content_types.model_dump(exclude_unset=True),
+    }
+    cfg.save()
+
+    cache_file = os.path.join(cfg.data_dir, "api_cache.json")
+    if os.path.exists(cache_file):
+        os.remove(cache_file)
+
+    return {"status": "ok"}
+
+
 # ---- Proxy streaming ----
 
 @router.get("/api/options/proxy")
@@ -120,7 +204,7 @@ async def set_proxy_status(request: Request, cfg: ConfigService = Depends(get_co
     data = await request.json()
     if "options" not in cfg.config:
         cfg.config["options"] = {}
-    cfg.config["options"]["proxy_streams"] = data.get("enabled", True)
+    cfg.config["options"]["proxy_streams"] = data.get("enabled", cfg.proxy_enabled)
     cfg.save()
     return {"status": "ok", "proxy_enabled": cfg.config["options"]["proxy_streams"]}
 
@@ -137,8 +221,11 @@ async def set_refresh_interval_api(request: Request, cfg: ConfigService = Depend
     data = await request.json()
     if "options" not in cfg.config:
         cfg.config["options"] = {}
-    interval = max(int(data.get("refresh_interval", 3600)), 300)
+    interval = max(int(data.get("refresh_interval", cfg.refresh_interval)), 300)
     cfg.config["options"]["refresh_interval"] = interval
+    # The cache must expire on the same schedule, otherwise intervals shorter
+    # than cache_ttl never trigger and longer ones look overdue.
+    cfg.config["options"]["cache_ttl"] = interval
     cfg.save()
     return {"status": "ok", "refresh_interval": interval}
 
@@ -151,8 +238,9 @@ async def get_telegram_config(cfg: ConfigService = Depends(get_config_service)):
         "enabled": False, "bot_token": "", "chat_id": ""
     })
     masked = telegram_config.copy()
-    if masked.get("bot_token"):
-        token = masked["bot_token"]
+    # The token is a credential: only a masked hint ever leaves the server.
+    token = masked.pop("bot_token", "")
+    if token:
         masked["bot_token_masked"] = f"***{token[-4:]}" if len(token) > 4 else "***"
     return masked
 
@@ -171,18 +259,55 @@ async def update_telegram_config(request: Request, cfg: ConfigService = Depends(
         tg["bot_token"] = data["bot_token"]
     if "chat_id" in data:
         tg["chat_id"] = data["chat_id"]
+    if "interactive_enabled" in data:
+        tg["interactive_enabled"] = bool(data["interactive_enabled"])
+    if "allowed_chat_ids" in data:
+        tg["allowed_chat_ids"] = _parse_chat_id_list(data["allowed_chat_ids"])
+    if "admin_chat_ids" in data:
+        tg["admin_chat_ids"] = _parse_chat_id_list(data["admin_chat_ids"])
     cfg.save()
+    # Restart the interactive bot so config changes apply without a restart.
+    bot_service = getattr(request.app.state, "telegram_bot_service", None)
+    if bot_service is not None:
+        await bot_service.reload()
     return {"status": "ok", "message": "Telegram settings updated"}
+
+
+def _parse_chat_id_list(value) -> list[str]:
+    """Normalize a chat ID input (list or comma/newline/space separated string)."""
+    if isinstance(value, str):
+        items = re.split(r"[\s,]+", value)
+    elif isinstance(value, list):
+        items = [str(v) for v in value]
+    else:
+        items = []
+    seen: list[str] = []
+    for item in items:
+        cleaned = str(item).strip()
+        if cleaned and cleaned not in seen:
+            seen.append(cleaned)
+    return seen
+
+
+@router.get("/api/config/telegram/bot/status")
+async def telegram_bot_status(request: Request, cfg: ConfigService = Depends(get_config_service)):
+    bot_service = getattr(request.app.state, "telegram_bot_service", None)
+    if bot_service is None:
+        return {"interactive_enabled": False, "running": False, "error": "Bot service unavailable"}
+    return bot_service.get_status()
 
 
 @router.post("/api/config/telegram/test")
 async def test_telegram_notification(
+    request: Request,
     cfg: ConfigService = Depends(get_config_service),
     http: HttpClientService = Depends(get_http_client),
 ):
-    telegram_config = cfg.config.get("options", {}).get("telegram", {})
-    bot_token = telegram_config.get("bot_token", "")
-    chat_id = telegram_config.get("chat_id", "")
+    """Send a test with the token and chat given, or the saved ones when left out."""
+    typed = await _json_object(request)
+    saved = cfg.config.get("options", {}).get("telegram", {})
+    bot_token = str(typed.get("bot_token") or "").strip() or saved.get("bot_token", "")
+    chat_id = str(typed["chat_id"] or "").strip() if "chat_id" in typed else saved.get("chat_id", "")
     if not bot_token or not chat_id:
         return JSONResponse(status_code=400, content={"status": "error", "message": "Bot token and chat ID are required"})
     try:
@@ -195,10 +320,13 @@ async def test_telegram_notification(
         }
         response = await client.post(url, json=payload)
         result = response.json()
-        if response.status_code == 200 and result.get("ok"):
+        ok = response.status_code == 200 and bool(result.get("ok"))
+        _tell_test("Telegram", ok, result.get("description") or f"HTTP {response.status_code}")
+        if ok:
             return {"status": "ok", "message": "Test notification sent successfully"}
         return JSONResponse(status_code=400, content={"status": "error", "message": f"Telegram API error: {result.get('description', 'Unknown error')}"})
     except Exception as e:
+        _tell_test("Telegram", False, str(e) or type(e).__name__)
         return JSONResponse(status_code=500, content={"status": "error", "message": f"Failed to send test: {e}"})
 
 
@@ -234,8 +362,16 @@ async def test_telegram_diff_notification(
         msg = "Test notification sent with 3 items (text list)"
 
     try:
-        await notif.send_telegram_notification("🧪 Test Category", sample_items)
-        return {"status": "ok", "message": msg}
+        if await notif.send_category_notification("🧪 Test Category", sample_items):
+            return {"status": "ok", "message": msg}
+        return JSONResponse(
+            status_code=502,
+            content={
+                "status": "error",
+                "message": "Not sent: alerts are off, the same test left less than two minutes ago, "
+                "or Telegram did not accept it (see the logs)",
+            },
+        )
     except Exception as e:
         return JSONResponse(status_code=500, content={"status": "error", "message": f"Failed to send: {e}"})
 
@@ -297,6 +433,7 @@ async def test_jellyfin_connection(
         api_key = None
 
     result = await jellyfin.test_connection(base_url=base_url, api_key=api_key)
+    _tell_test("Jellyfin", bool(result.get("ok")), result.get("message", ""))
     if result.get("ok"):
         return {
             "status": "ok",
@@ -389,6 +526,7 @@ async def create_download_folder_api(request: Request, cfg: ConfigService = Depe
     data = await request.json()
     try:
         _, target = resolve_download_destination(cfg.download_path, data.get("path", ""))
+        is_new = not os.path.isdir(target)
         os.makedirs(target, exist_ok=True)
     except (TypeError, ValueError) as exc:
         return JSONResponse(status_code=400, content={"error": str(exc)})
@@ -399,6 +537,8 @@ async def create_download_folder_api(request: Request, cfg: ConfigService = Depe
         if target != os.path.realpath(cfg.download_path)
         else ""
     )
+    if is_new:
+        journal("settings", f"Download folder created: {relative_path}")
     return {"status": "ok", "path": relative_path}
 
 @router.get("/api/options/download_path")
@@ -409,7 +549,7 @@ async def get_download_path_api(cfg: ConfigService = Depends(get_config_service)
 @router.post("/api/options/download_path")
 async def set_download_path_api(request: Request, cfg: ConfigService = Depends(get_config_service)):
     data = await request.json()
-    path = data.get("download_path", "/downloads").strip()
+    path = str(data.get("download_path") or "").strip()
     if not path:
         return JSONResponse(status_code=400, content={"error": "Path cannot be empty"})
     try:
@@ -431,7 +571,7 @@ async def get_download_temp_path_api(cfg: ConfigService = Depends(get_config_ser
 @router.post("/api/options/download_temp_path")
 async def set_download_temp_path_api(request: Request, cfg: ConfigService = Depends(get_config_service)):
     data = await request.json()
-    path = data.get("download_temp_path", "/downloads/.tmp").strip()
+    path = str(data.get("download_temp_path") or "").strip()
     if not path:
         return JSONResponse(status_code=400, content={"error": "Path cannot be empty"})
     try:
@@ -447,10 +587,25 @@ async def set_download_temp_path_api(request: Request, cfg: ConfigService = Depe
 
 @router.post("/api/options/test_path")
 async def test_path_write(request: Request):
+    """Try to write in a folder. One that does not exist is not left behind."""
     data = await request.json()
     path = data.get("path", "").strip()
     if not path:
         return JSONResponse(status_code=400, content={"error": "Path cannot be empty"})
+    missing: list[str] = []
+    folder = os.path.abspath(path)
+    while not os.path.exists(folder) and os.path.dirname(folder) != folder:
+        missing.append(folder)
+        folder = os.path.dirname(folder)
+    try:
+        return await asyncio.to_thread(_try_folder, path, bool(missing))
+    finally:
+        for folder in missing:
+            with contextlib.suppress(OSError):
+                os.rmdir(folder)
+
+
+def _try_folder(path: str, is_new: bool) -> dict | JSONResponse:
     try:
         os.makedirs(path, exist_ok=True)
     except OSError as e:
@@ -473,10 +628,11 @@ async def test_path_write(request: Request):
     try:
         stat = os.statvfs(path)
         free_gb = (stat.f_bavail * stat.f_frsize) / (1024 ** 3)
-        msg = f"Writable, {free_gb:.1f} GB free"
+        space = f", {free_gb:.1f} GB free"
     except Exception:
-        msg = "Writable"
-    return {"writable": True, "message": msg}
+        space = ""
+    msg = f"New folder, it can be created{space}" if is_new else f"Writable{space}"
+    return {"writable": True, "message": msg, "exists": not is_new}
 
 
 # ---- Download throttle ----
@@ -488,26 +644,21 @@ async def get_download_throttle_api(cfg: ConfigService = Depends(get_config_serv
 
 @router.post("/api/options/download_throttle")
 async def set_download_throttle_api(request: Request, cfg: ConfigService = Depends(get_config_service)):
+    """Change the settings that are sent; the others keep their value."""
     data = await request.json()
+    changes: dict[str, int | str] = {}
     try:
-        bw = max(0, int(data.get("bandwidth_limit", 0)))
-        interval = max(0, int(data.get("pause_interval", 0)))
-        duration = max(0, int(data.get("pause_duration", 0)))
-        burst = max(0, int(data.get("burst_reconnect", 0)))
+        for field in ("bandwidth_limit", "pause_interval", "pause_duration", "burst_reconnect"):
+            if field in data:
+                changes[f"download_{field}"] = max(0, int(data[field]))
     except (ValueError, TypeError):
         return JSONResponse(status_code=400, content={"error": "Invalid numeric values"})
-    profile = data.get("player_profile", "tivimate")
-    if profile not in PLAYER_PROFILES:
-        profile = "tivimate"
-    if "options" not in cfg.config:
-        cfg.config["options"] = {}
-    cfg.config["options"]["download_bandwidth_limit"] = bw
-    cfg.config["options"]["download_pause_interval"] = interval
-    cfg.config["options"]["download_pause_duration"] = duration
-    cfg.config["options"]["download_player_profile"] = profile
-    cfg.config["options"]["download_burst_reconnect"] = burst
+    if "player_profile" in data:
+        profile = data["player_profile"]
+        changes["download_player_profile"] = profile if profile in PLAYER_PROFILES else "tivimate"
+    cfg.config.setdefault("options", {}).update(changes)
     cfg.save()
-    return {"status": "ok", "bandwidth_limit": bw, "pause_interval": interval, "pause_duration": duration, "player_profile": profile, "burst_reconnect": burst}
+    return {"status": "ok", **cfg.download_throttle}
 
 
 @router.get("/api/options/player_profiles")
@@ -517,33 +668,37 @@ async def get_player_profiles_api():
 
 # ---- Download notifications ----
 
-@router.get("/api/options/download_notifications")
-async def get_download_notifications_api(cfg: ConfigService = Depends(get_config_service)):
+_NOTIFICATION_OPTIONS = {
+    "notify_file": "download_notify_file",
+    "notify_queue": "download_notify_queue",
+    "clear_on_queue_complete": "download_clear_on_queue_complete",
+}
+
+
+def _download_notifications(cfg: ConfigService) -> dict:
     opts = cfg.config.get("options", {})
     tg = opts.get("telegram", {})
     return {
         "telegram_configured": bool(tg.get("enabled") and tg.get("bot_token") and tg.get("chat_id")),
-        "notify_file": opts.get("download_notify_file", False),
-        "notify_queue": opts.get("download_notify_queue", False),
-        "clear_on_queue_complete": opts.get("download_clear_on_queue_complete", False),
+        **{field: opts.get(key, False) for field, key in _NOTIFICATION_OPTIONS.items()},
     }
+
+
+@router.get("/api/options/download_notifications")
+async def get_download_notifications_api(cfg: ConfigService = Depends(get_config_service)):
+    return _download_notifications(cfg)
 
 
 @router.post("/api/options/download_notifications")
 async def set_download_notifications_api(request: Request, cfg: ConfigService = Depends(get_config_service)):
+    """Change the settings that are sent; the others keep their value."""
     data = await request.json()
-    if "options" not in cfg.config:
-        cfg.config["options"] = {}
-    cfg.config["options"]["download_notify_file"] = bool(data.get("notify_file", False))
-    cfg.config["options"]["download_notify_queue"] = bool(data.get("notify_queue", False))
-    cfg.config["options"]["download_clear_on_queue_complete"] = bool(data.get("clear_on_queue_complete", False))
+    options = cfg.config.setdefault("options", {})
+    for field, key in _NOTIFICATION_OPTIONS.items():
+        if field in data:
+            options[key] = bool(data[field])
     cfg.save()
-    return {
-        "status": "ok",
-        "notify_file": cfg.config["options"]["download_notify_file"],
-        "notify_queue": cfg.config["options"]["download_notify_queue"],
-        "clear_on_queue_complete": cfg.config["options"]["download_clear_on_queue_complete"],
-    }
+    return {"status": "ok", **_download_notifications(cfg)}
 
 
 # ---- Download schedule ----
@@ -557,7 +712,11 @@ async def get_download_schedule_api(cfg: ConfigService = Depends(get_config_serv
 
 
 @router.post("/api/options/download_schedule")
-async def set_download_schedule_api(request: Request, cfg: ConfigService = Depends(get_config_service)):
+async def set_download_schedule_api(
+    request: Request,
+    cfg: ConfigService = Depends(get_config_service),
+    cart: CartService = Depends(get_cart_service),
+):
     data = await request.json()
     if "options" not in cfg.config:
         cfg.config["options"] = {}
@@ -577,4 +736,5 @@ async def set_download_schedule_api(request: Request, cfg: ConfigService = Depen
                 schedule[day]["end"] = str(day_data["end"]).strip()[:5]
     cfg.config["options"]["download_schedule"] = schedule
     cfg.save()
+    cart.start_if_allowed()
     return {"status": "ok", "schedule": schedule}

@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import functools
+import json
 import re
 import unicodedata
-
-from rapidfuzz import fuzz
+from collections.abc import Callable
 
 _WHITESPACE_RE = re.compile(r"\s+")
+
+# Group of the titles whose category the provider does not name.
+UNKNOWN_GROUP = "Unknown"
 
 
 @functools.lru_cache(maxsize=4096)
@@ -69,6 +72,8 @@ def matches_filter(value: str, filter_rule: dict) -> bool:
 
     test_value = _normalise_filter_value(value, case_sensitive)
     test_pattern = _normalise_filter_pattern(pattern, case_sensitive)
+    if not test_pattern:
+        return False
 
     if match_type == "exact":
         return test_value == test_pattern
@@ -83,11 +88,32 @@ def matches_filter(value: str, filter_rule: dict) -> bool:
     return False
 
 
+def split_rules(filter_rules: list[dict] | None) -> tuple[list[dict], list[dict]]:
+    """The keep rules, and the hide rules that remove from what they keep.
+
+    "Hide everything" is where a selection starts from: as soon as a keep rule
+    exists it chooses what comes back, so hiding everything has no more to say.
+    """
+    includes = [r for r in filter_rules or () if r.get("type") == "include"]
+    excludes = [r for r in filter_rules or () if r.get("type") == "exclude"]
+    if includes:
+        excludes = [r for r in excludes if r.get("match") != "all"]
+    return includes, excludes
+
+
+def has_rules(sources: list[dict], content_types: list[str]) -> bool:
+    """Whether a source has at least one rule for these types."""
+    return any(
+        ((source.get("filters") or {}).get(content_type) or {}).get(target)
+        for source in sources
+        for content_type in content_types
+        for target in ("groups", "channels")
+    )
+
+
 def compile_filter_rules(filter_rules: list[dict] | None):
     """Compile the include/exclude partition for repeated value checks."""
-    rules = tuple(filter_rules or ())
-    include_rules = tuple(r for r in rules if r.get("type") == "include")
-    exclude_rules = tuple(r for r in rules if r.get("type") == "exclude")
+    include_rules, exclude_rules = split_rules(filter_rules)
     result_cache: dict[str, bool] = {}
 
     def predicate(value: str) -> bool:
@@ -114,10 +140,10 @@ def should_include(value: str, filter_rules: list[dict]) -> bool:
          them to be retained.  (No include rules ⇒ everything is retained.)
       2. From the retained set, any value matching an exclude rule is removed.
 
-    In other words: **include first, then exclude**.
+    In other words: **include first, then exclude**.  "Hide everything" is not
+    an exclude rule like the others: see split_rules().
     """
-    include_rules = [r for r in filter_rules if r.get("type") == "include"]
-    exclude_rules = [r for r in filter_rules if r.get("type") == "exclude"]
+    include_rules, exclude_rules = split_rules(filter_rules)
 
     # Step 1 — include gate: if include rules exist the value must match one.
     if include_rules:
@@ -192,108 +218,6 @@ def normalize_name(name: str) -> str:
     return n
 
 
-def _normalize_tmdb_id_for_grouping(value) -> str | None:
-    """Return a normalised TMDB ID string (digits only) or None."""
-    if value is None:
-        return None
-    raw = str(value).strip().lower()
-    if raw.startswith("tmdb:"):
-        raw = raw[5:].strip()
-    if raw.isdigit() and raw != "0":
-        return raw
-    return None
-
-
-def group_similar_items(items: list, threshold: int = 85, fuzzy_limit: int = 0) -> list:
-    """Group items by TMDB ID first, then by fuzzy name similarity as fallback.
-
-    The fuzzy pass is O(n²) and is skipped when the number of items without a
-    TMDB ID exceeds *fuzzy_limit* to avoid blocking the event loop on large
-    result sets.  Grouping by TMDB ID is always performed regardless of size.
-
-    Returns list of group dicts: {name, icon, items, count, rating, added}.
-    """
-    if not items:
-        return []
-
-    groups: list[dict] = []
-    # Fast lookup: tmdb_id -> group dict (only for groups that have a TMDB ID)
-    tmdb_index: dict[str, dict] = {}
-
-    # Count items lacking a TMDB ID to decide whether fuzzy is safe
-    without_tmdb = sum(
-        1 for it in items
-        if not _normalize_tmdb_id_for_grouping(it.get("tmdb_id") or it.get("tmdb"))
-    )
-    use_fuzzy = without_tmdb <= fuzzy_limit
-
-    for item in items:
-        item_name = item.get("name", "")
-        item_normalized = normalize_name(item_name)
-        item_tmdb = _normalize_tmdb_id_for_grouping(
-            item.get("tmdb_id") or item.get("tmdb")
-        )
-
-        matched_group = None
-
-        # 1) Try TMDB ID grouping (O(1))
-        if item_tmdb:
-            matched_group = tmdb_index.get(item_tmdb)
-
-        # 2) Fallback: fuzzy name similarity (only when set is small enough)
-        if matched_group is None and use_fuzzy:
-            best_score = 0
-            for group in groups:
-                score = fuzz.token_sort_ratio(item_normalized, group["normalized"])
-                if score >= threshold and score > best_score:
-                    best_score = score
-                    matched_group = group
-
-        if matched_group is not None:
-            matched_group["items"].append(item)
-            if len(item_name) < len(matched_group["name"]):
-                matched_group["name"] = item_name
-            if not matched_group["icon"] and item.get("icon"):
-                matched_group["icon"] = item["icon"]
-            # Track best rating and newest added date
-            item_rating = item.get("rating", 0) or 0
-            item_added = item.get("added", 0) or 0
-            if item_rating > matched_group["rating"]:
-                matched_group["rating"] = item_rating
-            if item_added > matched_group["added"]:
-                matched_group["added"] = item_added
-            # Promote TMDB ID to the group index if the group didn't have one yet
-            if item_tmdb and matched_group.get("tmdb_id") is None:
-                matched_group["tmdb_id"] = item_tmdb
-                tmdb_index[item_tmdb] = matched_group
-        else:
-            new_group: dict = {
-                "normalized": item_normalized,
-                "name": item_name,
-                "icon": item.get("icon", ""),
-                "items": [item],
-                "rating": item.get("rating", 0) or 0,
-                "added": item.get("added", 0) or 0,
-                "tmdb_id": item_tmdb,
-            }
-            groups.append(new_group)
-            if item_tmdb:
-                tmdb_index[item_tmdb] = new_group
-
-    return [
-        {
-            "name": g["name"],
-            "icon": g["icon"],
-            "items": g["items"],
-            "count": len(g["items"]),
-            "rating": g["rating"],
-            "added": g["added"],
-            "tmdb_id": g["tmdb_id"],
-        }
-        for g in groups
-    ]
-
-
 def build_category_map(categories: list) -> dict:
     """Build a category_id -> category_name map."""
     cat_map = {}
@@ -342,6 +266,11 @@ def safe_copy_category(cat) -> dict:
 # should_include()/matches_filter() exactly, including accented values.
 
 XF_NORM = "xf_filter_norm"
+# matches_filter() itself, for the rules that XF_NORM() cannot express.
+XF_MATCH = "xf_filter_match"
+# should_include(), for a whole list of rules: a title is only looked at once.
+XF_KEEP = "xf_filter_keep"
+_KEEP_MEMO_CAP = 4096
 
 _TRANSLATABLE_MATCH_TYPES = {
     "exact", "contains", "not_contains", "starts_with", "ends_with", "all",
@@ -361,12 +290,11 @@ def make_xf_norm() -> callable:
         cached = _NORM_MEMO.get(text)
         if cached is not None:
             return cached
-        if text.isascii() and "  " not in text and "\t" not in text and "\n" not in text:
-            # Hot path: already normalized apart from case.
-            value = text.lower()
+        if text.isascii():
+            # Hot path: no accent to look for. split() knows the same spaces.
+            value = " ".join(text.lower().split())
         else:
-            value = _strip_accents(text.lower())
-            value = re.sub(r"\s+", " ", value).strip()
+            value = _normalise_filter_value(text, False)
         if len(_NORM_MEMO) >= _NORM_MEMO_CAP:
             _NORM_MEMO.clear()
         _NORM_MEMO[text] = value
@@ -375,9 +303,72 @@ def make_xf_norm() -> callable:
     return xf_norm
 
 
-def register_xf_norm(conn) -> None:
-    """Attach XF_NORM() to a SQLite connection (idempotent, cheap)."""
+def _xf_match(value, match_type: str, pattern: str, case_sensitive: int) -> bool:
+    rule = {"match": match_type, "value": pattern, "case_sensitive": bool(case_sensitive)}
+    return matches_filter(value or "", rule)
+
+
+def _compile_test(rule: dict) -> Callable[[str, str], bool]:
+    """matches_filter() for one rule, as a function of the value and of its normalised form."""
+    match_type = rule.get("match", "contains")
+    if match_type in _TRANSLATABLE_MATCH_TYPES and not rule.get("case_sensitive"):
+        if match_type == "all":
+            return lambda _value, _norm: True
+        pattern = _normalise_filter_pattern(str(rule.get("value") or ""), False)
+        if not pattern:
+            return lambda _value, _norm: False
+        return {
+            "exact": lambda _value, norm: norm == pattern,
+            "contains": lambda _value, norm: pattern in norm,
+            "not_contains": lambda _value, norm: pattern not in norm,
+            "starts_with": lambda _value, norm: norm.startswith(pattern),
+            "ends_with": lambda _value, norm: norm.endswith(pattern),
+        }[match_type]
+    return lambda value, _norm: matches_filter(value, rule)
+
+
+@functools.lru_cache(maxsize=256)
+def _compile_keep(rules_json: str) -> Callable[[str | None], bool]:
+    include_rules, exclude_rules = split_rules(json.loads(rules_json))
+    includes = [_compile_test(rule) for rule in include_rules]
+    excludes = [_compile_test(rule) for rule in exclude_rules]
+    norm_of = make_xf_norm()
+    known: dict[str, bool] = {}  # thousands of titles share the name of their group
+
+    def keep(value: str | None) -> bool:
+        value = value or ""
+        answer = known.get(value)
+        if answer is None:
+            norm = norm_of(value)
+            answer = (not includes or any(test(value, norm) for test in includes)) and not any(
+                test(value, norm) for test in excludes
+            )
+            if len(known) >= _KEEP_MEMO_CAP:
+                known.clear()
+            known[value] = answer
+        return answer
+
+    return keep
+
+
+def _xf_keep(value, rules_json: str) -> bool:
+    return _compile_keep(rules_json)(value)
+
+
+def register_filter_functions(conn) -> None:
+    """Attach the functions of the rules to a SQLite connection (idempotent, cheap)."""
+    conn.create_function(XF_KEEP, 2, _xf_keep, deterministic=True)
     conn.create_function(XF_NORM, 1, make_xf_norm(), deterministic=True)
+    conn.create_function(XF_MATCH, 4, _xf_match, deterministic=True)
+
+
+def rule_to_sql(field_expr: str, rule: dict) -> tuple[str, list]:
+    """SQL condition with the same answer as matches_filter()."""
+    atom = _norm_atom(field_expr, rule)
+    if atom is not None:
+        return atom
+    params = [rule.get("match", "contains"), str(rule.get("value") or ""), int(bool(rule.get("case_sensitive")))]
+    return f"{XF_MATCH}({field_expr}, ?, ?, ?)", params
 
 
 def _norm_atom(field_expr: str, rule: dict) -> tuple[str, list] | None:
@@ -385,12 +376,12 @@ def _norm_atom(field_expr: str, rule: dict) -> tuple[str, list] | None:
     match_type = rule.get("match", "contains")
     if match_type not in _TRANSLATABLE_MATCH_TYPES or rule.get("case_sensitive"):
         return None
-    raw_value = str(rule.get("value", ""))
+    raw_value = str(rule.get("value") or "")
     if match_type == "all":
         # The caller applies NOT(...) to exclude rules, so this must represent
         # a matching expression that is always true in either position.
         return ("1", [])
-    if not raw_value:
+    if not _normalise_filter_pattern(raw_value, False):
         # Empty patterns never match in matches_filter().
         return ("0", [])
 
@@ -413,38 +404,14 @@ def _norm_atom(field_expr: str, rule: dict) -> tuple[str, list] | None:
     return None
 
 
-def _field_predicate(field_expr: str, rules: list[dict] | None) -> tuple[str, list] | None:
-    """Translate one field's rule list; ('1', []) when no rules apply."""
-    if not rules:
-        return ("1", [])
-    includes = [r for r in rules if r.get("type") == "include"]
-    excludes = [r for r in rules if r.get("type") == "exclude"]
-
-    parts: list[str] = []
-    params: list = []
-    for rule in includes:
-        atom = _norm_atom(field_expr, rule)
-        if atom is None:
-            return None
-        parts.append(atom[0])
-        params.extend(atom[1])
-    if includes:
-        parts = ["(" + " OR ".join(parts) + ")"]
-        for rule in excludes:
-            atom = _norm_atom(field_expr, rule)
-            if atom is None:
-                return None
-            parts.append(f"NOT ({atom[0]})")
-            params.extend(atom[1])
-        return (" AND ".join(parts), params)
-
-    for rule in excludes:
-        atom = _norm_atom(field_expr, rule)
-        if atom is None:
-            return None
-        parts.append(f"NOT ({atom[0]})")
-        params.extend(atom[1])
-    return (" AND ".join(parts) if parts else "1", params)
+def _field_predicate(field_expr: str, rules: list[dict] | None) -> tuple[str, list]:
+    """SQL of should_include() for one field; ('1', []) when no rules apply."""
+    include_rules, exclude_rules = split_rules(rules)
+    if not include_rules and not exclude_rules:
+        return "1", []
+    fields = ("type", "match", "value", "case_sensitive")
+    kept = [{name: rule[name] for name in fields if name in rule} for rule in include_rules + exclude_rules]
+    return f"{XF_KEEP}({field_expr}, ?)", [json.dumps(kept)]
 
 
 def source_rules_predicate(
@@ -453,8 +420,7 @@ def source_rules_predicate(
 ) -> tuple[str, list] | None:
     """Build a WHERE fragment applying every source's rules across types.
 
-    Returns None when any active rule cannot be translated to SQL (regex,
-    case-sensitive, …); callers then fall back to bounded Python scanning.
+    Returns None when there is no source or no type to look at.
     """
     if not sources_config or not content_types:
         return None
@@ -466,9 +432,8 @@ def source_rules_predicate(
             content_filters = all_filters.get(content_type) or {}
             group_pred = _field_predicate("s.group_name", content_filters.get("groups"))
             name_pred = _field_predicate("s.name", content_filters.get("channels"))
-            if group_pred is None or name_pred is None:
-                return None
-            term = "(s.source_id = ? AND s.content_type = ?"
+            # The "+" keeps SQLite from searching each source on its own, which is slower.
+            term = "(+s.source_id = ? AND +s.content_type = ?"
             term_params: list = [source_id, content_type]
             if group_pred[0] != "1":
                 term += f" AND {group_pred[0]}"

@@ -2,17 +2,23 @@
 from __future__ import annotations
 
 import asyncio
-import io
+import contextlib
 import logging
 import os
+import shutil
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from typing import TYPE_CHECKING
 
 import httpx
 from lxml import etree
 
+from app.background import BackgroundWorker
+from app.clock import now_iso
 from app.database import DB_NAME, db_connect
-from app.services.filter_service import matches_filter
+from app.journal import CONSOLE_ONLY, journal
+from app.services.filter_service import UNKNOWN_GROUP, build_category_map, compile_filter_rules
+from app.services.http_client import network_problem, save_body
 from app.services.provider_gate import maybe_background_fetch
 
 if TYPE_CHECKING:
@@ -29,6 +35,40 @@ HEADERS = {
     "Accept-Encoding": "gzip, deflate",
     "Connection": "keep-alive",
 }
+
+
+# A piece of the guide sent to a player.
+_PIECE = 64 * 1024
+
+
+def _elements(path: str, on_read: Callable[[int], None] | None = None) -> Iterator[etree._Element]:
+    """The channels and programmes of a guide, one at a time.
+
+    A guide of 100 MB takes ten times that in memory: each element is forgotten
+    as soon as the next one is asked for. ``on_read(bytes so far)`` is called now and then.
+    """
+    try:
+        with open(path, "rb") as file:
+            elements = etree.iterparse(file, tag=("channel", "programme"), recover=True)
+            for number, (_, element) in enumerate(elements, 1):
+                yield element
+                element.clear()
+                parent = element.getparent()
+                while parent is not None and element.getprevious() is not None:
+                    del parent[0]
+                if on_read is not None and number % 5000 == 0:
+                    on_read(file.tell())
+    except (etree.XMLSyntaxError, OSError):
+        return  # What came before is good.
+
+
+def _start_of_guide(name: str) -> bytes:
+    root = etree.tostring(etree.Element("tv", attrib={"generator-info-name": name}))
+    return b"<?xml version='1.0' encoding='UTF-8'?>\n" + root.removesuffix(b"/>") + b">\n"
+
+
+def _to_xml(element: etree._Element) -> bytes:
+    return etree.tostring(element, encoding="UTF-8", with_tail=False) + b"\n"
 
 
 class EpgService:
@@ -65,10 +105,13 @@ class EpgService:
             return False
         try:
             last_time = datetime.fromisoformat(last_refresh)
-            age = (datetime.now() - last_time).total_seconds()
+            age = (datetime.now(last_time.tzinfo) - last_time).total_seconds()
             return age < self.config_service.get_epg_cache_ttl()
         except (ValueError, TypeError):
             return False
+
+    def is_refresh_due(self) -> bool:
+        return not self.is_epg_cache_valid() and not self._epg_cache.get("refresh_in_progress")
 
     # ------------------------------------------------------------------
     # Disk persistence
@@ -97,7 +140,10 @@ class EpgService:
     # Fetch helpers
     # ------------------------------------------------------------------
 
-    async def _fetch_epg_from_source(self, source: dict) -> bytes | None:
+    async def _fetch_epg_from_source(
+        self, source: dict, path: str, on_received: Callable[[int], None] | None = None
+    ) -> bool:
+        """Write the guide of a source to *path*, as it arrives. Returns whether there is one."""
         host = source["host"].rstrip("/")
         url = f"{host}/xmltv.php"
         params = {"username": source["username"], "password": source["password"]}
@@ -108,19 +154,26 @@ class EpgService:
                 follow_redirects=True,
             ) as client:
                 async with maybe_background_fetch(self.provider_gate):
-                    response = await client.get(url, params=params)
+                    async with client.stream("GET", url, params=params) as response:
+                        size = await save_body(response, path, on_received)
                 if response.status_code == 200:
                     logger.info(
-                        f"Fetched EPG from source '{source.get('name', source['id'])}': {len(response.content)} bytes"
+                        f"Fetched EPG from source '{source.get('name', source['id'])}': {size} bytes"
                     )
-                    return response.content
+                    return True
                 else:
-                    logger.warning(
-                        f"Failed to fetch EPG from source '{source.get('name', source['id'])}': HTTP {response.status_code}"
+                    journal(
+                        "cache",
+                        f"No guide from {source.get('name', source['id'])}",
+                        {"reason": f"HTTP {response.status_code}"},
+                        "warning",
                     )
         except Exception as e:
-            logger.error(f"Error fetching EPG from source '{source.get('name', source['id'])}': {e}")
-        return None
+            logger.error(f"Error fetching EPG from source '{source.get('name', source['id'])}': {e}", extra=CONSOLE_ONLY)
+            journal(
+                "cache", f"No guide from {source.get('name', source['id'])}", {"reason": network_problem(e)}, "warning"
+            )
+        return False
 
     def _get_filtered_epg_ids_for_source(self, source: dict) -> set | None:
         source_id = source.get("id", "unknown")
@@ -135,45 +188,140 @@ class EpgService:
         if not streams:
             return None
 
-        cat_map: dict[str, str] = {}
-        for cat in categories:
-            if isinstance(cat, dict):
-                cat_map[str(cat.get("category_id", ""))] = cat.get("category_name", "")
+        cat_map = build_category_map(categories)
+        group_kept = compile_filter_rules(group_filters)
+        name_kept = compile_filter_rules(channel_filters)
 
         valid_epg_ids: set[str] = set()
         for stream in streams:
-            name = stream.get("name", "Unknown")
-            cat_id = str(stream.get("category_id", ""))
-            group = cat_map.get(cat_id, "Unknown")
             epg_id = stream.get("epg_channel_id", "")
             if not epg_id:
                 continue
-            # Apply group filters
-            if group_filters:
-                include_rules = [r for r in group_filters if r.get("type") == "include"]
-                exclude_rules = [r for r in group_filters if r.get("type") == "exclude"]
-                excluded = any(matches_filter(group, r) for r in exclude_rules)
-                if excluded:
-                    continue
-                if include_rules and not any(matches_filter(group, r) for r in include_rules):
-                    continue
-            # Apply channel filters
-            if channel_filters:
-                include_rules = [r for r in channel_filters if r.get("type") == "include"]
-                exclude_rules = [r for r in channel_filters if r.get("type") == "exclude"]
-                excluded = any(matches_filter(name, r) for r in exclude_rules)
-                if excluded:
-                    continue
-                if include_rules and not any(matches_filter(name, r) for r in include_rules):
-                    continue
-            valid_epg_ids.add(f"{source_id}_{epg_id}".lower())
+            group = cat_map.get(str(stream.get("category_id", "")), UNKNOWN_GROUP)
+            if group_kept(group) and name_kept(stream.get("name", "Unknown")):
+                valid_epg_ids.add(f"{source_id}_{epg_id}".lower())
         return valid_epg_ids
+
+    # ------------------------------------------------------------------
+    # Merge (runs in the background process: parsing takes seconds on a large guide)
+    # ------------------------------------------------------------------
+
+    def _copy_guide(
+        self,
+        source: dict,
+        path: str,
+        is_new: bool,
+        files: dict,
+        totals: dict[str, int],
+        on_read: Callable[[int], None] | None = None,
+    ) -> bool:
+        """Copy what a source has in the guide *path* to *files*. Returns whether it has anything.
+
+        A guide that is not new is the merged one: its ids already start with the source.
+        """
+        prefix = f"{source.get('id', 'unknown')}_".lower()
+        valid_epg_ids = self._get_filtered_epg_ids_for_source(source)
+        found = False
+        for element in _elements(path, on_read):
+            id_field = "id" if element.tag == "channel" else "channel"
+            new_id = element.get(id_field, "")
+            if is_new:
+                new_id = f"{prefix}{new_id}".lower() if new_id else ""
+            elif not new_id.startswith(prefix):
+                continue
+            found = True
+            kept = not new_id or valid_epg_ids is None or new_id in valid_epg_ids
+            totals[f"{element.tag}s_{'included' if kept else 'excluded'}"] += 1
+            if kept:
+                if new_id:
+                    element.set(id_field, new_id)
+                files[element.tag].write(_to_xml(element))
+        return found
+
+    def _merge_and_save(
+        self,
+        sources: list[dict],
+        guides: list[str | None],
+        last_refresh: str,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> tuple[dict[str, int], int] | None:
+        """Merge the guides of *sources*, in files, into the cache file. Returns totals and its size.
+
+        Returns ``None``, and leaves the file alone, when no source sent a guide.
+        ``on_progress(share done)`` is called along the way.
+        """
+        sizes = [os.path.getsize(guide) if guide else 0 for guide in guides]
+        read = 0  # of the guides before the current one
+
+        def on_read(size: int) -> None:
+            if on_progress is not None:
+                on_progress((read + size) / max(sum(sizes), 1))
+
+        totals = dict.fromkeys(
+            ("channels_included", "channels_excluded", "programmes_included", "programmes_excluded"), 0
+        )
+        updated = 0
+        # Written beside the current file, so that a reader never gets half a guide.
+        # Every channel comes before the first programme, as the format wants.
+        merged, programmes = f"{self.epg_cache_file}.tmp", f"{self.epg_cache_file}.programmes.tmp"
+        try:
+            with open(merged, "wb") as channel_file, open(programmes, "w+b") as programme_file:
+                files = {"channel": channel_file, "programme": programme_file}
+                channel_file.write(_start_of_guide("XtreamFilter Merged EPG"))
+                for source, guide, size in zip(sources, guides, sizes, strict=True):
+                    found = guide is not None and self._copy_guide(source, guide, True, files, totals, on_read)
+                    read += size
+                    if found:
+                        updated += 1
+                        continue
+                    # No usable answer: keep what the last guide had for this source.
+                    name = source.get("name", source.get("id", "unknown"))
+                    logger.warning(f"No guide received from source '{name}', keeping its previous one")
+                    if size:
+                        reason = {"reason": "The answer holds no channel and no programme"}
+                        journal("cache", f"No guide from {name}", reason, "warning")
+                    self._copy_guide(source, self.epg_cache_file, False, files, totals)
+                programme_file.seek(0)
+                shutil.copyfileobj(programme_file, channel_file, 1024 * 1024)
+                channel_file.write(b"</tv>\n")
+            if not updated and os.path.exists(self.epg_cache_file):
+                return None
+            os.replace(merged, self.epg_cache_file)
+        finally:
+            for path in (merged, programmes):
+                with contextlib.suppress(OSError):
+                    os.remove(path)
+        if not updated:
+            return None
+        conn = db_connect(self.db_path)
+        try:
+            conn.execute("INSERT OR REPLACE INTO epg_meta (id, last_refresh) VALUES (1, ?)", (last_refresh,))
+            conn.commit()
+        finally:
+            conn.close()
+        return totals, os.path.getsize(self.epg_cache_file)
 
     # ------------------------------------------------------------------
     # Refresh
     # ------------------------------------------------------------------
 
-    async def refresh_epg_cache(self) -> None:
+    async def refresh_epg_cache(self, on_progress: Callable[[str, str, float], None] | None = None) -> None:
+        """Fetch the guide of every source and merge them.
+
+        *on_progress* is told ``("received", source id, bytes so far)``, then
+        ``("fetched", source id, whether it worked)``, then ``("merged", "", share done)``.
+        """
+
+        def tell(what: str, source_id: str, value: float) -> None:
+            if on_progress is not None:
+                on_progress(what, source_id, value)
+
+        async def fetch(source: dict, path: str) -> bool:
+            source_id = source.get("id", "unknown")
+            worked = await self._fetch_epg_from_source(source, path, lambda size: tell("received", source_id, size))
+            tell("fetched", source_id, worked)
+            return worked
+
         async with self._epg_cache_lock:
             if self._epg_cache.get("refresh_in_progress"):
                 logger.info("EPG refresh already in progress, skipping")
@@ -189,93 +337,37 @@ class EpgService:
 
             logger.info(f"Starting EPG refresh from {len(enabled_sources)} source(s)")
 
-            source_epg_filters: dict[str, set | None] = {}
-            for source in enabled_sources:
-                sid = source.get("id", "unknown")
-                valid_ids = self._get_filtered_epg_ids_for_source(source)
-                source_epg_filters[sid] = valid_ids
-
-            tasks = [self._fetch_epg_from_source(s) for s in enabled_sources]
-            results = await asyncio.gather(*tasks)
-
-            merged_root = etree.Element("tv", attrib={"generator-info-name": "XtreamFilter Merged EPG"})
-            total_stats = {
-                "channels_included": 0,
-                "channels_excluded": 0,
-                "programmes_included": 0,
-                "programmes_excluded": 0,
-            }
-
-            for source, epg_data in zip(enabled_sources, results):
-                if epg_data is None:
-                    continue
-                source_id = source.get("id", "unknown")
-                valid_epg_ids = source_epg_filters.get(source_id)
-                try:
-                    parser = etree.XMLParser(recover=True)
-                    tree = etree.parse(io.BytesIO(epg_data), parser)
-                    root = tree.getroot()
-                    src_stats = {"channels": 0, "channels_excluded": 0, "programmes": 0, "programmes_excluded": 0}
-
-                    for channel in root.findall("channel"):
-                        original_id = channel.get("id", "")
-                        if original_id:
-                            new_id = f"{source_id}_{original_id}".lower()
-                            if valid_epg_ids is not None and new_id not in valid_epg_ids:
-                                src_stats["channels_excluded"] += 1
-                                continue
-                            channel.set("id", new_id)
-                        merged_root.append(channel)
-                        src_stats["channels"] += 1
-
-                    for programme in root.findall("programme"):
-                        original_channel = programme.get("channel", "")
-                        if original_channel:
-                            new_channel = f"{source_id}_{original_channel}".lower()
-                            if valid_epg_ids is not None and new_channel not in valid_epg_ids:
-                                src_stats["programmes_excluded"] += 1
-                                continue
-                            programme.set("channel", new_channel)
-                        merged_root.append(programme)
-                        src_stats["programmes"] += 1
-
-                    total_stats["channels_included"] += src_stats["channels"]
-                    total_stats["channels_excluded"] += src_stats["channels_excluded"]
-                    total_stats["programmes_included"] += src_stats["programmes"]
-                    total_stats["programmes_excluded"] += src_stats["programmes_excluded"]
-                except Exception as e:
-                    logger.error(f"Error parsing EPG from source '{source.get('name', source_id)}': {e}")
-            merged_data = etree.tostring(merged_root, encoding="UTF-8", xml_declaration=True, pretty_print=False)
-
-            # Save to disk — bytes are not kept in memory
-            try:
-                os.makedirs(os.path.dirname(self.epg_cache_file), exist_ok=True)
-                with open(self.epg_cache_file, "wb") as f:
-                    f.write(merged_data)
-            except Exception as write_err:
-                logger.error(f"Failed to write EPG cache to disk: {write_err}")
+            async with BackgroundWorker(self.config_service.data_dir) as worker:
+                paths = [worker.new_file() for _ in enabled_sources]
+                received = await asyncio.gather(*map(fetch, enabled_sources, paths))
+                last_refresh = now_iso()
+                merged = await worker.call(
+                    "merge_guide",
+                    lambda share: tell("merged", "", share),
+                    config=self.config_service.config,
+                    sources=enabled_sources,
+                    guides=[path if ok else None for path, ok in zip(paths, received, strict=True)],
+                    last_refresh=last_refresh,
+                )
+            if merged is None:
+                # The date stays as it was, so that the next check tries again.
+                self._epg_cache["data"] = True
+                journal("cache", "Guide refresh failed: no source sent a guide", level="error")
+                return
+            total_stats, size = merged
 
             async with self._epg_cache_lock:
                 self._epg_cache["data"] = True  # sentinel — bytes live on disk only
-                self._epg_cache["last_refresh"] = datetime.now().isoformat()
+                self._epg_cache["last_refresh"] = last_refresh
 
-            # Persist timestamp to SQLite
-            conn = db_connect(self.db_path)
-            try:
-                conn.execute(
-                    "INSERT OR REPLACE INTO epg_meta (id, last_refresh) VALUES (1, ?)",
-                    (self._epg_cache["last_refresh"],),
-                )
-                conn.commit()
-            finally:
-                conn.close()
-
-            logger.info(
-                f"EPG refresh complete. Total: {total_stats['channels_included']} channels, "
-                f"{total_stats['programmes_included']} programmes. Size: {len(merged_data)} bytes"
+            journal(
+                "cache",
+                f"Guide refresh completed: {total_stats['channels_included']} channels, "
+                f"{total_stats['programmes_included']} programmes",
+                {"sources": len(enabled_sources), "size_bytes": size, **total_stats},
             )
-        except Exception as e:
-            logger.error(f"EPG refresh failed: {e}")
+        except Exception:
+            logger.exception("Guide refresh failed")
         finally:
             async with self._epg_cache_lock:
                 self._epg_cache["refresh_in_progress"] = False
@@ -284,15 +376,40 @@ class EpgService:
     # Access
     # ------------------------------------------------------------------
 
-    def get_epg_data(self) -> bytes | None:
-        """Return raw EPG XML bytes, reading from disk on demand."""
+    def read_guide(self) -> Iterator[bytes] | None:
+        """The merged guide, piece by piece: it is too long for the memory."""
         if not self._epg_cache.get("data"):
             return None
         try:
-            with open(self.epg_cache_file, "rb") as f:
-                return f.read()
-        except Exception:
+            file = open(self.epg_cache_file, "rb")  # noqa: SIM115 - closed at the end of the pieces
+        except OSError:
             return None
+
+        def pieces() -> Iterator[bytes]:
+            with file:
+                while piece := file.read(_PIECE):
+                    yield piece
+
+        return pieces()
+
+    def read_source_guide(self, source: dict) -> Iterator[bytes] | None:
+        """The part of the merged guide that belongs to one source, piece by piece."""
+        if not os.path.exists(self.epg_cache_file):
+            return None
+        source_id = source.get("id")
+        prefix = f"{source_id}_".lower()
+
+        def pieces() -> Iterator[bytes]:
+            waiting = bytearray(_start_of_guide(f"XtreamFilter - {source.get('name', source_id)}"))
+            for element in _elements(self.epg_cache_file):
+                if element.get("id" if element.tag == "channel" else "channel", "").startswith(prefix):
+                    waiting += _to_xml(element)
+                if len(waiting) >= _PIECE:
+                    yield bytes(waiting)
+                    waiting.clear()
+            yield bytes(waiting) + b"</tv>\n"
+
+        return pieces()
 
     def get_epg_status(self) -> dict:
         cache_size = 0

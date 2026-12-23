@@ -21,7 +21,7 @@ class _FakeTelegramClient:
     def __init__(self):
         self.posts = []
 
-    async def post(self, url, json):
+    async def post(self, url, json, timeout=None):
         self.posts.append((url, json))
         return _FakeTelegramResponse()
 

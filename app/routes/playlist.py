@@ -7,14 +7,15 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 
 from app.dependencies import get_config_service, get_m3u_service
+from app.player_log import note_player
 from app.services.config_service import ConfigService
 from app.services.m3u_service import M3uService
 
 router = APIRouter(tags=["playlist"])
 
 
-@router.get("/playlist.m3u")
-@router.get("/get.php")
+@router.get("/playlist.m3u", dependencies=[Depends(note_player)])
+@router.get("/get.php", dependencies=[Depends(note_player)])
 async def playlist(
     request: Request,
     m3u: M3uService = Depends(get_m3u_service),
@@ -28,8 +29,8 @@ async def playlist(
     )
 
 
-@router.get("/playlist_full.m3u")
-@router.get("/full.m3u")
+@router.get("/playlist_full.m3u", dependencies=[Depends(note_player)])
+@router.get("/full.m3u", dependencies=[Depends(note_player)])
 async def playlist_full(
     request: Request,
     cfg: ConfigService = Depends(get_config_service),

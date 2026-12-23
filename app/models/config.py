@@ -60,12 +60,15 @@ class XtreamLegacy(BaseModel):
 
 
 class TelegramConfig(BaseModel):
-    """Telegram notification settings."""
+    """Telegram notification + interactive bot settings."""
     model_config = ConfigDict(extra="allow")
 
     enabled: bool = False
     bot_token: str = ""
     chat_id: str = ""
+    interactive_enabled: bool = False
+    allowed_chat_ids: list[str] = Field(default_factory=list)
+    admin_chat_ids: list[str] = Field(default_factory=list)
 
 
 class JellyfinConfig(BaseModel):
@@ -119,10 +122,10 @@ class Options(BaseModel):
     download_movie_destination: str = "Films"
     download_series_destination: str = "Series"
     download_bandwidth_limit: int = 0
-    download_pause_interval: int = 0
-    download_pause_duration: int = 0
+    download_pause_interval: int = 10
+    download_pause_duration: int = 1
     download_player_profile: str = "tivimate"
-    download_burst_reconnect: int = 0
+    download_burst_reconnect: int = 20
     download_notify_file: bool = False
     download_notify_queue: bool = False
     download_clear_on_queue_complete: bool = False
@@ -136,6 +139,16 @@ class ContentTypes(BaseModel):
     live: bool = True
     vod: bool = True
     series: bool = True
+
+
+class SetupPayload(BaseModel):
+    """JSON body for GET/PUT /api/setup — first-run Xtream credentials and
+    enabled content types."""
+
+    host: str = ""
+    username: str = ""
+    password: str = ""
+    content_types: ContentTypes = Field(default_factory=ContentTypes)
 
 
 class AppConfig(BaseModel):

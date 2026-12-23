@@ -1,0 +1,158 @@
+import { useState } from "react";
+import { ExternalLink, Play, ShoppingCart } from "lucide-react";
+import { Link } from "react-router-dom";
+import { toast } from "sonner";
+
+import { useAddToCart, useItemDownloadHistory } from "@/api/hooks/browse";
+import { useCart } from "@/api/hooks/cart";
+import { useDownloadDestinations } from "@/api/hooks/options";
+import { Field, RadioList } from "@/components/common/fields";
+import { Panel } from "@/components/common/Panel";
+import { Poster } from "@/components/common/Poster";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { errorText, formatBytes, formatDate } from "@/lib/format";
+import { playTarget, shortName, tmdbUrl, variantText, type PlayTarget, type Title } from "@/lib/titles";
+
+import { TitleCategories } from "./TitleCategories";
+
+export function MoviePanel({
+  title,
+  onPlay,
+  onClose,
+}: {
+  title: Title;
+  onPlay: (target: PlayTarget) => void;
+  onClose: () => void;
+}) {
+  const [choice, setChoice] = useState("0");
+  const [name, setName] = useState(title.name);
+  const cart = useCart();
+  const add = useAddToCart();
+  const destinations = useDownloadDestinations();
+  const history = useItemDownloadHistory(
+    title.variants.map((copy) => ({ source_id: copy.sourceId, content_type: "vod", stream_id: copy.itemId })),
+  );
+
+  const variant = title.variants[Number(choice)] ?? title.variants[0];
+  const files = (cart.data?.items ?? []).filter((item) =>
+    title.variants.some((copy) => copy.sourceId === item.source_id && copy.itemId === String(item.stream_id)),
+  );
+  const waiting = files.some((item) => ["queued", "downloading"].includes(item.status));
+  const downloaded = (history.data?.items.length ?? 0) > 0 || files.some((item) => item.status === "completed");
+  const facts = [["Movie", title.year].filter(Boolean).join(", ") + ".", title.rating && `Rated ${title.rating.toFixed(1)}.`];
+  const link = tmdbUrl(title);
+  const fileName = name.trim();
+  const folder = destinations.data?.movie;
+
+  const submit = () =>
+    add.mutate(
+      {
+        source_id: variant.sourceId,
+        stream_id: variant.itemId,
+        content_type: "vod",
+        name: fileName,
+        icon: variant.icon || title.icon,
+        group: variant.group,
+        container_extension: variant.ext,
+      },
+      {
+        onSuccess: () => toast.success("1 movie added to the cart"),
+        onError: (error) => toast.error(errorText(error, "The movie could not be added.")),
+      },
+    );
+
+  return (
+    <Panel
+      onClose={onClose}
+      title={shortName(title.name)}
+      media={<Poster src={title.icon} type="vod" className="h-[138px] w-23 rounded-lg sm:h-42 sm:w-28" />}
+      sub={
+        <>
+          <p>{facts.filter(Boolean).join(" ")}</p>
+          {link && (
+            <a
+              href={link}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-1.5 inline-flex min-h-8 items-center gap-2 text-foreground underline underline-offset-4"
+            >
+              See it on TMDB
+              <ExternalLink className="size-3.5" aria-hidden />
+            </a>
+          )}
+          <div className="mt-2">
+            <Button variant="outline" onClick={() => onPlay(playTarget(title, variant))}>
+              <Play aria-hidden />
+              Play here
+            </Button>
+          </div>
+        </>
+      }
+      footer={
+        <>
+          {waiting && (
+            <Button variant="outline" asChild>
+              <Link to="/cart">Open the cart</Link>
+            </Button>
+          )}
+          <Button disabled={waiting || add.isPending || !fileName} onClick={submit}>
+            <ShoppingCart aria-hidden />
+            {waiting ? "In the cart" : downloaded ? "Download again" : "Add to cart"}
+          </Button>
+        </>
+      }
+    >
+      {title.variants.length > 1 ? (
+        <RadioList
+          label="Source"
+          value={choice}
+          onChange={setChoice}
+          options={title.variants.map((copy, index) => ({
+            value: String(index),
+            title: copy.sourceName,
+            sub: variantText(copy, title),
+          }))}
+        />
+      ) : (
+        <div>
+          <div className="mb-1 font-semibold">Source</div>
+          <p>{variant.sourceName}</p>
+          <p className="text-sm text-muted-foreground">{variantText(variant, title)}</p>
+        </div>
+      )}
+
+      <Field
+        label="File name"
+        error={fileName ? null : "Enter a file name."}
+        help={
+          <span className="break-words">
+            Saves to {folder ? `${folder}/` : ""}
+            {fileName}/{fileName}.{variant.ext}
+          </span>
+        }
+      >
+        {(id) => <Input id={id} value={name} onChange={(event) => setName(event.target.value)} />}
+      </Field>
+
+      {(history.data?.items.length ?? 0) > 0 && (
+        <div>
+          <div className="mb-1 font-semibold">Already downloaded</div>
+          {history.data?.items.map((item, index) => (
+            <p key={index} className="text-sm text-muted-foreground">
+              {[
+                formatDate(item.completed_at),
+                item.source_name && `from ${item.source_name}`,
+                item.file_size ? formatBytes(item.file_size) : "",
+              ]
+                .filter(Boolean)
+                .join(", ")}
+            </p>
+          ))}
+        </div>
+      )}
+
+      <TitleCategories title={title} variant={variant} />
+    </Panel>
+  );
+}

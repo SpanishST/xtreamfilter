@@ -6,9 +6,42 @@ import json
 import logging
 import os
 import re
+import shutil
+import threading
+import time
 import uuid
 
+from app.config_changes import config_changes
+from app.journal import journal
+
 logger = logging.getLogger(__name__)
+
+
+# First path segments that belong to the application.
+RESERVED_ROUTES = frozenset(("full", "live", "movie", "series", "api", "static", "assets", "merged"))
+
+
+def public_source(source: dict) -> dict:
+    """A source as the API shows it: the password never leaves the server."""
+    public = {key: value for key, value in source.items() if key != "password"}
+    public["has_password"] = bool(source.get("password"))
+    return public
+
+
+def route_problem(route: str, sources: list[dict], source_id: str | None = None) -> str | None:
+    """Why the address of a source cannot be used, or None when it can.
+
+    An empty one is accepted: the source then only appears in the merged catalogue.
+    """
+    if not route:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", route):
+        return "Use letters, digits, dashes and underscores only."
+    if route.lower() in RESERVED_ROUTES:
+        return f"“{route}” is reserved. Choose another address."
+    if any(source.get("id") != source_id and source.get("route") == route for source in sources):
+        return "Another source already uses this address."
+    return None
 
 
 def normalize_download_destination(value: str | None, *, allow_root: bool = True) -> str:
@@ -60,6 +93,9 @@ class ConfigService:
         self.data_dir = data_dir
         self.config_file = os.path.join(data_dir, "config.json")
         self._config: dict = self._default_config()
+        self._save_lock = threading.Lock()
+        #: The configuration as last read or saved, to tell what a save changes.
+        self._known_text = ""
 
     # ------------------------------------------------------------------
     # Defaults
@@ -75,7 +111,14 @@ class ConfigService:
 
     @staticmethod
     def _default_telegram_config() -> dict:
-        return {"enabled": False, "bot_token": "", "chat_id": ""}
+        return {
+            "enabled": False,
+            "bot_token": "",
+            "chat_id": "",
+            "interactive_enabled": False,
+            "allowed_chat_ids": [],
+            "admin_chat_ids": [],
+        }
 
     @staticmethod
     def _default_jellyfin_config() -> dict:
@@ -175,25 +218,113 @@ class ConfigService:
                 config.setdefault("content_types", {"live": True, "vod": True, "series": True})
 
                 self._config = config
+                self._known_text = ""  # what loading fills in is not a change
+                if self._number_sources(config):
+                    try:
+                        self.save()
+                    except OSError as exc:
+                        logger.warning(f"Could not save the numbers given to the sources: {exc}")
+                self._known_text = json.dumps(self._config, indent=2)
                 return self._config
 
             except (OSError, json.JSONDecodeError, KeyError) as e:
                 logger.error(f"Error loading config: {e}")
+                self._keep_unreadable_config()
 
         self._config = default
+        self._known_text = json.dumps(self._config, indent=2)
         return self._config
 
     def reload(self) -> dict:
         """Alias for ``load()``."""
         return self.load()
 
+    def _keep_unreadable_config(self) -> None:
+        """Copy a config that cannot be read, before the next save replaces it."""
+        try:
+            shutil.copy2(self.config_file, f"{self.config_file}.unreadable")
+        except OSError as exc:
+            logger.warning(f"Could not keep a copy of the unreadable config: {exc}")
+
+    @staticmethod
+    def _number_sources(config: dict) -> bool:
+        """Give each source without one its permanent number. True when some did.
+
+        The numbers are part of the IDs saved by the players. They never follow
+        the position of a source, and the number of a deleted source is not
+        given again: a saved channel must not start to play another provider.
+        """
+        sources = config.get("sources") or []
+        taken: set[int] = set()
+        waiting = []
+        for source in sources:
+            number = source.get("number")
+            if type(number) is int and number >= 0 and number not in taken:
+                taken.add(number)
+            else:
+                waiting.append(source)
+        following = config.get("next_source_number")
+        following = max(following if type(following) is int else 0, max(taken, default=-1) + 1)
+        # IDs used to be built from the position among the enabled sources:
+        # numbered in that order, the channels already saved keep working.
+        waiting.sort(key=lambda source: not source.get("enabled", True))
+        for source in waiting:
+            source["number"] = following
+            following += 1
+        if sources or following:
+            config["next_source_number"] = following
+        return bool(waiting)
+
+    @staticmethod
+    def _replace_file(source: str, target: str) -> None:
+        """``os.replace``, with new tries while Windows says the file is in use."""
+        for delay in (0.01, 0.02, 0.05, 0.1, 0.2):
+            try:
+                os.replace(source, target)
+                return
+            except PermissionError:
+                time.sleep(delay)
+        os.replace(source, target)
+
     def save(self, config: dict | None = None) -> None:
-        """Persist the config to disk."""
+        """Persist the config to disk.
+
+        The file is written beside the current one and then takes its place, so
+        a crash or a full disk never leaves half a config behind.
+        """
         if config is not None:
             self._config = config
-        os.makedirs(os.path.dirname(self.config_file), exist_ok=True)
-        with open(self.config_file, "w") as f:
-            json.dump(self._config, f, indent=2)
+        self._number_sources(self._config)
+        text = json.dumps(self._config, indent=2)
+        target = os.path.realpath(self.config_file)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        temp_file = f"{target}.tmp"
+        with self._save_lock:
+            try:
+                with open(temp_file, "w") as f:
+                    f.write(text)
+                    f.flush()
+                    os.fsync(f.fileno())
+                if os.path.exists(target):
+                    shutil.copymode(target, temp_file)
+                self._replace_file(temp_file, target)
+            except OSError:
+                try:
+                    os.remove(temp_file)
+                except OSError:
+                    pass
+                raise
+            before, self._known_text = self._known_text, text
+        if before and before != text:
+            self._tell_changes(json.loads(before), json.loads(text))
+
+    @staticmethod
+    def _tell_changes(before: dict, after: dict) -> None:
+        try:
+            for message, details in config_changes(before, after):
+                journal("settings", message, details)
+        except Exception:  # the settings are saved: the journal must not say otherwise
+            logger.exception("Could not tell what changed in the settings")
 
     @property
     def config(self) -> dict:
@@ -205,6 +336,14 @@ class ConfigService:
 
     def get_sources(self) -> list[dict]:
         return self._config.get("sources", [])
+
+    def sends(self, content_type: str) -> bool:
+        """Whether players receive this type: "live", "vod" or "series"."""
+        return bool((self.config.get("content_types") or {}).get(content_type, True))
+
+    def source_names(self) -> dict[str, str]:
+        """The name every source has now, by source id."""
+        return {source.get("id", ""): source.get("name") or "Unknown" for source in self.get_sources()}
 
     def get_enabled_sources(self) -> list[dict]:
         return [s for s in self.get_sources() if s.get("enabled", True)]
@@ -224,17 +363,12 @@ class ConfigService:
             }
         return None
 
-    def get_source_by_index(self, index: int) -> dict | None:
-        enabled = self.get_enabled_sources()
-        if 0 <= index < len(enabled):
-            return enabled[index]
+    def get_source_by_number(self, number: int) -> dict | None:
+        """The enabled source that carries this permanent number."""
+        for source in self.get_enabled_sources():
+            if source.get("number") == number:
+                return source
         return None
-
-    def get_source_index(self, source_id: str) -> int:
-        for i, source in enumerate(self.get_enabled_sources()):
-            if source.get("id") == source_id:
-                return i
-        return 0
 
     def get_source_by_route(self, route_name: str) -> dict | None:
         for source in self.get_sources():
@@ -311,10 +445,10 @@ class ConfigService:
         opts = self._config.get("options", {})
         return {
             "bandwidth_limit": opts.get("download_bandwidth_limit", 0),
-            "pause_interval": opts.get("download_pause_interval", 0),
-            "pause_duration": opts.get("download_pause_duration", 0),
+            "pause_interval": opts.get("download_pause_interval", 10),
+            "pause_duration": opts.get("download_pause_duration", 1),
             "player_profile": opts.get("download_player_profile", "tivimate"),
-            "burst_reconnect": opts.get("download_burst_reconnect", 0),
+            "burst_reconnect": opts.get("download_burst_reconnect", 20),
         }
 
     download_throttle = property(get_download_throttle_settings)

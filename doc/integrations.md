@@ -1,23 +1,62 @@
 # Notifications and Integrations
 
-## Telegram and Jellyfin
+Everything here is set in **Settings → Integrations**. The endpoints are listed in the [API reference](api-reference.md#integration-apis).
 
-Telegram can send automatic category notifications, monitoring notifications, and optional download notifications. Jellyfin can trigger a full library scan after successful downloads.
+![The Integrations page](images/integrations.webp)
 
-### Telegram Setup
+## Telegram
 
-1. Create a bot with [@BotFather](https://t.me/BotFather).
-2. Get your chat ID.
-3. Configure the token and chat ID in the UI or API.
-4. Send a test notification.
+Telegram can announce new titles in your automatic categories, what monitoring finds, and finished downloads.
 
-Telegram and Jellyfin configuration endpoints are listed in the [API reference](api-reference.md#integration-apis).
+### Alerts
+
+1. Create a bot with [@BotFather](https://t.me/BotFather), and enter its token.
+2. Enter the chat ID to write to. [@userinfobot](https://t.me/userinfobot) tells you yours; a group or channel works too.
+3. Turn on **Send alerts**, send a test, and save.
+4. Choose what to be told about: **Tell me on Telegram** in an automatic category, the action of each monitored series or movie, and **Telegram messages** in **Download settings**.
+
+When Telegram cannot be reached or asks to slow down, alerts wait and are sent again, for up to a day. An alert that Telegram refuses, or that is still waiting when XtreamFilter stops, is noted in the **Logs** page.
+
+### Interactive Telegram Bot
+
+Beyond one-way notifications, XtreamFilter can run an interactive bot that answers commands and inline buttons directly in Telegram. It uses long polling, so no public URL or webhook is required.
+
+Turn on **Answer commands** (`interactive_enabled`). It uses the same bot as the alerts. Only the chats you list can use it:
+
+- **Who can use it** (`allowed_chat_ids`): the chats that get answers.
+- **Who can also refresh the catalogue** (`admin_chat_ids`): the administrators. The chat that receives the alerts always is one.
+- Anyone else is shown their own chat ID, which you can then add to the list.
+
+Commands:
+
+| Command | Description |
+| --- | --- |
+| `/start`, `/help` | Welcome message and command overview |
+| `/search <query> [all\|vod\|series\|live] [--filtered]` | Search the catalogue (default: all types). `--filtered` (or `--sf`) applies the configured source filter rules, like **Apply source filters** in Browse. The flag accepts any dash style (e.g. an autocorrected em dash "—filtered"). A plain text message also searches |
+| `/categories [live\|vod\|series\|custom]` (alias `/cat`) | Browse the catalogue: provider groups per content type, or custom categories (which follow their own **Apply source filters** setting). Groups and categories are browsable with paginated inline buttons, and every item gets ➕/📡 buttons |
+| `/downloads` (alias `/dl`) | Download queue status with start/pause/resume/cancel, per-item retry/remove buttons, pagination for large carts, and "Clear finished"/"Clear all" actions (with confirmation, same semantics as the web cart) |
+| `/monitors` | List series/movie monitors with remove buttons |
+| `/status` | Cache, download, and monitor overview |
+| `/refresh` | Trigger a catalogue cache refresh (administrators only) |
+
+Search results show inline buttons: ➕ adds a title to the download cart (series adds all episodes), 📡 creates a series monitor (new episodes only). Buttons expire after about one hour; run the command again to refresh them.
+
+Notes:
+
+- Only one bot instance may poll a given token. If another process (or another XtreamFilter instance) uses the same bot, Telegram reports a `getUpdates` conflict and it is logged.
+- If you want free-text search (instead of only `/search`), disable BotFather's privacy mode via `/setprivacy`. Commands work either way.
+- Configuration changes (allowlist, enable/disable) are applied without restarting the app; the bot is reloaded automatically.
+- The bot status is visible in the settings page and via `GET /api/config/telegram/bot/status`.
+
+## Jellyfin
+
+Jellyfin can scan its whole library after each file, or once when the queue is finished, so that new files show up without waiting for its own scan. Enter the address of the server, such as `http://jellyfin:8096`, and an API key created in the Jellyfin dashboard.
 
 ## Webhooks
 
-Configure one or more HTTP webhook receivers from **Settings → Webhooks**. Each endpoint has an independent URL, enabled flag, optional signing secret, and event subscriptions. Requests are queued in SQLite and delivered in the background, so a slow receiver does not block cache refresh or downloads.
+Add one or more addresses that receive events over HTTP in the **Webhooks** tab. Each endpoint has an independent URL, enabled flag, optional signing secret, and event subscriptions. Requests are queued in SQLite and delivered in the background, so a slow receiver does not block cache refresh or downloads.
 
-Failed requests retry with exponential backoff (up to 8 attempts). Terminal delivery records are retained for 30 days, and delivery history is visible in Webhooks settings.
+Failed requests retry with exponential backoff (up to 8 attempts). Terminal delivery records are retained for 30 days, and the last deliveries are listed in the same tab.
 
 Available events:
 

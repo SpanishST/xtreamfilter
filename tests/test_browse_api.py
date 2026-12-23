@@ -32,7 +32,6 @@ def _build_app(data_dir: str):
         category_api,
         config_api,
         epg,
-        filter_api,
         health,
         log_api,
         monitor_api,
@@ -74,7 +73,7 @@ def _build_app(data_dir: str):
         return response
 
     for r in (
-        ui, health, filter_api, source_api, config_api,
+        ui, health, source_api, config_api,
         cache_api, cart_api, monitor_api, log_api, epg, category_api,
         browse_api, playlist, xtream_merged, stream_proxy, xtream_source,
     ):
@@ -800,9 +799,9 @@ def test_browse_groups_are_cached_until_invalidated(client, data_dir):
     try:
         conn.execute(
             "INSERT INTO streams "
-            "(source_id, content_type, stream_id, name, category_id, added, data) "
-            "VALUES (?,?,?,?,?,?,?)",
-            ("src1", "live", "3", "Extra", "10", 0, json.dumps({"stream_id": "3", "name": "Extra"})),
+            "(source_id, content_type, stream_id, name, category_id, added, group_name, data) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("src1", "live", "3", "Extra", "10", 0, "News", json.dumps({"stream_id": "3", "name": "Extra"})),
         )
         conn.commit()
     finally:
@@ -836,9 +835,9 @@ def test_browse_streams_db_uses_cache_only_for_baseline_scope(client, data_dir):
     try:
         conn.execute(
             "INSERT INTO streams "
-            "(source_id, content_type, stream_id, name, category_id, added, data) "
-            "VALUES (?,?,?,?,?,?,?)",
-            ("src1", "live", "3", "Extra", "10", now, json.dumps({"stream_id": "3", "name": "Extra"})),
+            "(source_id, content_type, stream_id, name, category_id, added, group_name, data) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("src1", "live", "3", "Extra", "10", now, "News", json.dumps({"stream_id": "3", "name": "Extra"})),
         )
         conn.commit()
     finally:
@@ -1204,7 +1203,7 @@ def test_source_filter_rules_paginate_large_results_in_sql(client, data_dir, mon
     assert all(call.get("_slim") is not True for call in calls)
 
 
-def test_source_filter_regex_rules_use_bounded_slim_fallback(client, data_dir, monkeypatch):
+def test_source_filter_regex_rules_paginate_in_sql(client, data_dir, monkeypatch):
     _seed_categories(data_dir, [{"category_id": "10", "category_name": "News"}], "live")
     _seed_streams(data_dir, [
         {"stream_id": str(i), "name": f"Match-{i} x" if i % 2 else f"Other {i}", "category_id": "10"}
@@ -1234,9 +1233,7 @@ def test_source_filter_regex_rules_use_bounded_slim_fallback(client, data_dir, m
 
     assert result["total"] == 60
     assert len(result["items"]) == 25
-    slim_calls = [call for call in calls if call.get("_slim")]
-    assert slim_calls, "fallback must scan with the slim projection"
-    assert all(call["per_page"] <= 1000 for call in slim_calls)
+    assert [call["per_page"] for call in calls] == [25]
 
 
 # -------------------------------------------------------------------
@@ -1371,4 +1368,4 @@ def test_browse_responses_are_gzipped():
         getattr(mw, "cls", mw).__name__ if not isinstance(mw, type) else mw.__name__
         for mw in prod_app.user_middleware
     ]
-    assert "GZipMiddleware" in middleware_names
+    assert "TextGZipMiddleware" in middleware_names

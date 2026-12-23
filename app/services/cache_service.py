@@ -3,31 +3,47 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
+import hashlib
 import json
 import logging
 import os
 import sqlite3
 import threading
 import time
+from array import array
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
+from itertools import batched, product
 from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from app.background import BackgroundWorker, SavedList
+from app.browse_views import PREPARE_DELAY, forget_views, load_views, save_views, views_are_old
 from app.database import (
     DB_NAME,
     _row_to_dict,
-    adb_transaction,
+    adb_connect,
     backfill_streams_denormalized_sql,
     db_connect,
+    db_write,
 )
-from app.services.filter_service import register_xf_norm
+from app.journal import CONSOLE_ONLY, journal
+from app.live import announce
+from app.search import anywhere_close, closeness
+from app.services.filter_service import has_rules, register_filter_functions, source_rules_predicate
+from app.services.http_client import save_body
 from app.services.provider_gate import maybe_background_fetch
+from app.shared_reads import SharedReads
+from app.title_keys import SAVE_KEYS_SQL, TITLE_KEY, fill_title_keys, first_keys, title_key_changes, tmdb_number
 
 if TYPE_CHECKING:
     from app.services.cart_service import CartService
     from app.services.config_service import ConfigService
+    from app.services.epg_service import EpgService
     from app.services.http_client import HttpClientService
     from app.services.log_service import LogService
     from app.services.notification_service import NotificationService
@@ -35,11 +51,6 @@ if TYPE_CHECKING:
     from app.services.webhook_service import WebhookService
 
 logger = logging.getLogger(__name__)
-
-
-def _fts_literal_query(search: str) -> str:
-    """Build an FTS query that treats each user-supplied term literally."""
-    return " ".join(f'"{term.replace(chr(34), chr(34) * 2)}"' for term in search.split())
 
 
 REFRESH_STEP_DEFINITIONS: list[tuple[str, str, str]] = [
@@ -51,6 +62,111 @@ REFRESH_STEP_DEFINITIONS: list[tuple[str, str, str]] = [
     ("series", "Series", "get_series"),
 ]
 REFRESH_SOURCE_KEYS = tuple(step[0] for step in REFRESH_STEP_DEFINITIONS)
+
+# Share of each list in the progress of a refresh: the groups take no time next to the titles.
+_STEP_WEIGHTS = {"live_streams": 3, "vod_streams": 6, "series": 3}
+# The percentage once everything is fetched, then saved, then ready for Browse.
+_FETCHED_PERCENT = 60
+_SAVED_PERCENT = 85
+_PREPARED_PERCENT = 95
+# What the catalogue takes of the bar when the TV guide comes after it, and
+# what the downloads take of the rest.
+_SHARE_BEFORE_GUIDE = 0.75
+_GUIDE_DOWNLOAD_SHARE = 0.7
+# While a list arrives or is saved, the pages are told this often at most.
+_PROGRESS_PACE_SECONDS = 0.5
+_KIND_NAMES = {"live": "channels", "vod": "movies", "series": "series", "category": "categories"}
+# What prepare_browse() fills. In the second ones, the category comes last in the key.
+_REMEMBERED = (
+    "_group_counts_cache", "_rule_total_cache", "_kept_counts_cache", "_title_lists", "_title_counts", "_category_counts",
+)
+_BY_CATEGORY = ("_group_counts_cache", "_title_lists", "_category_counts")
+_MOST_PREPARED_CATEGORIES = 20
+# From this size, a category is found from the titles: it takes no reading of the table.
+_LARGE_CATEGORY = 3_000
+# Titles kept in memory for all the views together, at 8 bytes each.
+_MOST_LISTED_TITLES = 3_000_000
+_MOST_RECENT_VIEWS = 6
+
+# (key in the in-memory cache, content type, id field)
+_STREAM_LISTS = (
+    ("live_streams", "live", "stream_id"),
+    ("vod_streams", "vod", "stream_id"),
+    ("series", "series", "series_id"),
+)
+STREAM_TYPES = {key: content_type for key, content_type, _ in _STREAM_LISTS}
+_CATEGORY_LISTS = (("live_categories", "live"), ("vod_categories", "vod"), ("series_categories", "series"))
+
+# Kept out of the saved JSON: "num" lives in stream_order, the others are ours.
+_UNSAVED_FIELDS = frozenset(("num", "_source_id", "_source_name"))
+
+_STREAM_COLUMNS = (
+    "name", "category_id", "added", "data", "group_name", "rating", "icon", "tmdb_id", "container_ext",
+)
+
+# The catalogue is written in short transactions, so that a click in the UI
+# never waits long for its own write. SQLite retries a locked database every
+# 100 ms at most: a longer break always lets one of those tries through.
+_WRITE_TARGET_SECONDS = 0.1
+_WRITE_BREAK_SECONDS = 0.12
+
+
+def clean_items(items: list, cache_key: str) -> list[dict]:
+    """Entries of a provider's list that can be used, each with a name.
+
+    Providers do send ``null`` or a number as a name, which breaks sorting,
+    filters and playlists further on.
+    """
+    field, unnamed = ("category_name", "Unknown") if cache_key.endswith("_categories") else ("name", "Untitled")
+    cleaned = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = item.get(field)
+        if not isinstance(name, str) or not name.strip():
+            item[field] = unnamed if name is None or isinstance(name, str) else str(name)
+        cleaned.append(item)
+    return cleaned
+
+
+def _stream_values(stream: dict, content_type: str, group_names: dict[str, str]) -> tuple:
+    """Values of one title, in the order of ``_STREAM_COLUMNS``."""
+    try:
+        added = int(stream.get("added") or stream.get("last_modified") or 0)
+    except (ValueError, TypeError):
+        added = 0
+    try:
+        rating = float(stream.get("rating") or 0)
+    except (ValueError, TypeError):
+        rating = 0.0
+    category_id = str(stream.get("category_id", ""))
+    tmdb_id = stream.get("tmdb_id") or stream.get("tmdb")
+    return (
+        stream.get("name", ""),
+        category_id,
+        added,
+        json.dumps({k: v for k, v in stream.items() if k not in _UNSAVED_FIELDS}, ensure_ascii=False),
+        group_names.get(category_id, "Unknown"),
+        rating,
+        stream.get("stream_icon") or stream.get("cover") or "",
+        str(tmdb_id) if tmdb_id else None,
+        str(stream.get("container_extension") or "mp4") if content_type == "vod" else "",
+    )
+
+# Whether a movie, or an episode of a series, was downloaded. One lookup per
+# type: with an OR or an IN, SQLite reads every download again for each title.
+_ON_DISK = """CASE s.content_type
+    WHEN 'vod' THEN EXISTS (
+        SELECT 1 FROM download_history dh
+        WHERE dh.source_id = s.source_id AND dh.content_type = 'vod' AND dh.stream_id = s.stream_id)
+    WHEN 'series' THEN EXISTS (
+        SELECT 1 FROM download_history dh
+        WHERE dh.source_id = s.source_id AND dh.content_type = 'series' AND dh.series_id = s.stream_id)
+    ELSE 0 END"""
+# The index with all that sorting and filtering titles takes.
+_BY_TITLE = "INDEXED BY idx_streams_title"
+# A version in a JSON list of "source:series".
+_IN_LIST = "(s.source_id || ':' || s.stream_id) IN (SELECT value FROM json_each(?))"
 
 
 class CacheService:
@@ -70,6 +186,11 @@ class CacheService:
         self.notification_service = notification_service
         self.webhook_service = webhook_service
         self.cart_service: "CartService | None" = None
+        #: Its guide is the last part of a refresh, when it is due.
+        self.epg_service: "EpgService | None" = None
+        self._guide_task: asyncio.Task | None = None
+        self._catalogue_share = 1.0
+        self._after_refresh_started = False
         self.log_service: "LogService | None" = None  # set after init via attribute binding
         self.data_dir = config_service.data_dir
         self.db_path = os.path.join(self.data_dir, DB_NAME)
@@ -85,6 +206,8 @@ class CacheService:
         self._refresh_task: asyncio.Task | None = None
         self._refresh_cancel_requested = False
         self._refresh_cancel_reason = ""
+        #: A refresh asked for while another one ran, as (callback,).
+        self._waiting_refresh: tuple | None = None
         self._maintenance_active = False
 
         # Browse group metadata cache: (content_type, source) -> aggregates.
@@ -96,6 +219,25 @@ class CacheService:
         # Pushed-down source-rule predicates make COUNT expensive; cache the
         # resulting totals keyed by predicate hash under the same generation.
         self._rule_total_cache: dict[tuple, int] = {}
+        self._kept_counts_cache: dict[tuple, tuple[dict[str, int], dict[str, int]]] = {}
+        self._title_counts: dict[str, dict[str, int]] | None = None
+        self._category_counts: dict[tuple[str, str], int] = {}
+        #: Grows when a series gets more or fewer episodes.
+        self._episode_totals_version = 0
+        self._denormalized_checked = False
+        # The titles of a view, in order, as one row number each: a page is a part of it.
+        self._title_lists: OrderedDict[tuple, array] = OrderedDict()
+        #: The latest views, prepared again when the catalogue changes.
+        self._recent_views: OrderedDict[tuple, list] = OrderedDict()
+        #: Grows when the titles change, and not when the categories do.
+        self._titles_generation = 0
+        self._preparing: asyncio.Task | None = None
+        self._prepare_lock = asyncio.Lock()
+        #: Every slow read that a page asks for goes through here.
+        self.reads = SharedReads()
+        #: Started after every successful refresh, whoever asked for it.
+        self.after_refresh: Callable[[], Awaitable[None]] | None = None
+        self.after_refresh_tasks: set[asyncio.Task] = set()
 
         self._stream_source_map: dict[str, dict[str, str]] = {
             "live": {},
@@ -106,14 +248,13 @@ class CacheService:
 
         # Fast lookup index: (content_type, source_id, stream_id) → stream dict
         self._stream_index: dict[tuple[str, str, str], dict] = {}
-        # Pre-built source names
-        self._source_names: dict[str, str] = {}
 
         # Async progress save throttling
         self._progress_save_lock = asyncio.Lock()
         self._db_write_lock = asyncio.Lock()
         self._last_progress_save = 0.0
         self._progress_save_interval = 2.0  # seconds
+        self._last_progress_shown = 0.0
         self._pending_progress_saves: list[asyncio.Task] = []
 
     async def _log_activity(self, level: str, message: str, details: dict | None = None) -> None:
@@ -233,7 +374,37 @@ class CacheService:
         progress["summary"] = default_summary
         return progress
 
-    def _build_source_result(self, source_id: str, source_name: str, last_refresh: str | None) -> dict[str, Any]:
+    @staticmethod
+    def _expected_sizes(source_results: list[dict]) -> dict[tuple[str, str], int]:
+        """Size of each list in the last refresh, by source and step: the best guess for the next one."""
+        return {
+            (result.get("source_id", ""), step.get("key", "")): int(
+                (step.get("received") if step.get("status") == "success" else step.get("expected")) or 0
+            )
+            for result in source_results
+            for step in result.get("steps", [])
+        }
+
+    def _fetch_percent(self, source_results: list[dict]) -> int:
+        """How far the lists are, with the part already received of those that are arriving."""
+        done = total = 0.0
+        for result in source_results:
+            for step in result.get("steps", []):
+                weight = _STEP_WEIGHTS.get(step["key"], 1)
+                total += weight
+                if step["status"] in ("success", "failed"):
+                    done += weight
+                elif step["status"] == "running" and step["expected"]:
+                    done += weight * min(0.95, step["received"] / step["expected"])
+        return int(done / max(total, 1) * _FETCHED_PERCENT * self._catalogue_share)
+
+    def _build_source_result(
+        self,
+        source_id: str,
+        source_name: str,
+        last_refresh: str | None,
+        expected: dict[tuple[str, str], int] | None = None,
+    ) -> dict[str, Any]:
         return {
             "source_id": source_id,
             "source_name": source_name,
@@ -247,6 +418,9 @@ class CacheService:
                     "label": label,
                     "status": "pending",
                     "count": 0,
+                    # In bytes. Nothing is expected the first time.
+                    "received": 0,
+                    "expected": (expected or {}).get((source_id, key), 0),
                     "duration_ms": None,
                     "preserved_existing": False,
                     "error": None,
@@ -321,19 +495,36 @@ class CacheService:
         use_async = self.config_service.config.get("database", {}).get("use_async", True)
         progress_data = self._normalise_refresh_progress(progress_data)
         self._api_cache["refresh_progress"] = progress_data
+        self._announce_progress(progress_data)
         if use_async:
             try:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
                 self._save_refresh_progress_sync(progress_data)
                 return
-            task = loop.create_task(self.save_refresh_progress_async(progress_data))
+            # Only written: by the time it runs, the pages may have been told something newer.
+            task = loop.create_task(self._persist_progress(progress_data))
             self._pending_progress_saves.append(task)
             task.add_done_callback(
                 lambda t: self._pending_progress_saves.remove(t) if t in self._pending_progress_saves else None
             )
         else:
             self._save_refresh_progress_sync(progress_data)
+
+    def _show_progress(self, progress: dict) -> None:
+        """Tell the pages about a small step forward, without saving it. Skipped when the last one is recent."""
+        now = time.monotonic()
+        if now - self._last_progress_shown < _PROGRESS_PACE_SECONDS:
+            return
+        self._last_progress_shown = now
+        self._api_cache["refresh_progress"] = self._normalise_refresh_progress(progress)
+        announce("refresh")
+
+    @staticmethod
+    def _announce_progress(progress_data: dict) -> None:
+        announce("refresh")
+        if not progress_data["in_progress"]:
+            announce("cache")  # the run is over: the numbers of titles may have changed
 
     async def _flush_pending_progress_saves(self) -> None:
         # A save can enqueue another task while the current batch is draining.
@@ -436,10 +627,17 @@ class CacheService:
         if self._maintenance_active or refresh_active:
             return False
         self._maintenance_active = True
+        self.stop_preparing()
+        forget_views(self.data_dir)
         return True
 
     def end_maintenance(self) -> None:
         self._maintenance_active = False
+        forget_views(self.data_dir)
+        # The cleanup removes titles, and may number the others again.
+        self.invalidate_group_counts_cache()
+        self.prepare_browse_soon()
+        self._start_waiting_refresh()
 
     async def prune_sources_to_ids(self, source_ids: set[str]) -> None:
         """Remove cache entries and persisted catalog rows for unknown sources."""
@@ -452,23 +650,16 @@ class CacheService:
                 if source_id in source_ids
             }
 
+        self.stop_preparing()
         async with self._db_write_lock:
-            async with adb_transaction(self.db_path) as conn:
-                if source_ids:
-                    placeholders = ",".join("?" * len(source_ids))
-                    params = tuple(source_ids)
-                    for table in ("streams", "source_categories", "source_last_refresh"):
-                        await conn.execute(
-                            f"DELETE FROM {table} WHERE source_id NOT IN ({placeholders})",
-                            params,
-                        )
-                else:
-                    for table in ("streams", "source_categories", "source_last_refresh"):
-                        await conn.execute(f"DELETE FROM {table}")
+            forget_views(self.data_dir)
+            await asyncio.to_thread(self._delete_other_sources_in_db, source_ids)
 
         self.invalidate_group_counts_cache()
+        self.prepare_browse_soon(delay=PREPARE_DELAY)
         await self.rebuild_stream_source_map()
         await asyncio.to_thread(self._rebuild_stream_index)
+        announce("cache")
 
     def clear_refresh_progress(self, status: str = "cancelled", last_error: str = "") -> None:
         progress = self.load_refresh_progress()
@@ -490,31 +681,30 @@ class CacheService:
         """Persist progress with bounded retries for transient SQLite locks."""
         for attempt in range(4):
             try:
-                async with self._db_write_lock:
-                    async with adb_transaction(self.db_path) as conn:
-                        await conn.execute(
-                            """INSERT OR REPLACE INTO refresh_progress
-                               (id, in_progress, current_source, total_sources,
-                                current_source_name, current_step, percent, started_at,
-                                heartbeat_at, status, phase, source_results, summary, finished_at, last_error)
-                               VALUES (1,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                            (
-                                int(progress_data.get("in_progress", False)),
-                                progress_data.get("current_source", 0),
-                                progress_data.get("total_sources", 0),
-                                progress_data.get("current_source_name", ""),
-                                progress_data.get("current_step", ""),
-                                progress_data.get("percent", 0),
-                                progress_data.get("started_at"),
-                                progress_data.get("heartbeat_at"),
-                                progress_data.get("status", "idle"),
-                                progress_data.get("phase", "sources"),
-                                json.dumps(progress_data.get("source_results", []), ensure_ascii=False),
-                                json.dumps(progress_data.get("summary", {}), ensure_ascii=False),
-                                progress_data.get("finished_at"),
-                                progress_data.get("last_error", ""),
-                            ),
-                        )
+                await db_write(
+                    self.db_path,
+                    """INSERT OR REPLACE INTO refresh_progress
+                       (id, in_progress, current_source, total_sources,
+                        current_source_name, current_step, percent, started_at,
+                        heartbeat_at, status, phase, source_results, summary, finished_at, last_error)
+                       VALUES (1,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        int(progress_data.get("in_progress", False)),
+                        progress_data.get("current_source", 0),
+                        progress_data.get("total_sources", 0),
+                        progress_data.get("current_source_name", ""),
+                        progress_data.get("current_step", ""),
+                        progress_data.get("percent", 0),
+                        progress_data.get("started_at"),
+                        progress_data.get("heartbeat_at"),
+                        progress_data.get("status", "idle"),
+                        progress_data.get("phase", "sources"),
+                        json.dumps(progress_data.get("source_results", []), ensure_ascii=False),
+                        json.dumps(progress_data.get("summary", {}), ensure_ascii=False),
+                        progress_data.get("finished_at"),
+                        progress_data.get("last_error", ""),
+                    ),
+                )
                 return
             except sqlite3.OperationalError as exc:
                 if "locked" not in str(exc).lower() or attempt == 3:
@@ -525,6 +715,10 @@ class CacheService:
         progress_data = self._normalise_refresh_progress(progress_data)
         # Always update in-memory state so the UI sees the latest progress
         self._api_cache["refresh_progress"] = progress_data
+        self._announce_progress(progress_data)
+        await self._persist_progress(progress_data, force)
+
+    async def _persist_progress(self, progress_data: dict, force: bool = False) -> None:
         async with self._progress_save_lock:
             now = time.time()
             if not force and now - self._last_progress_save < self._progress_save_interval:
@@ -537,7 +731,8 @@ class CacheService:
 
     async def load_refresh_progress_async(self) -> dict:
         try:
-            async with adb_transaction(self.db_path) as conn:
+            conn = await adb_connect(self.db_path)
+            try:
                 async with conn.execute(
                     "SELECT in_progress, current_source, total_sources, "
                     "current_source_name, current_step, percent, started_at, "
@@ -565,6 +760,8 @@ class CacheService:
                                 "last_error": d["last_error"],
                             }
                         )
+            finally:
+                await conn.close()
         except Exception:
             pass
         return self._default_refresh_progress()
@@ -576,81 +773,36 @@ class CacheService:
     def load_cache_from_disk(self) -> None:
         conn = db_connect(self.db_path)
         try:
-            # Global last_refresh
             meta_row = conn.execute("SELECT last_refresh FROM cache_meta WHERE id = 1").fetchone()
             if meta_row:
                 self._api_cache["last_refresh"] = meta_row["last_refresh"]
 
-            # Per-source categories
-            cat_rows = conn.execute(
-                "SELECT source_id, content_type, category_id, category_name, data "
-                "FROM source_categories ORDER BY source_id, content_type"
-            ).fetchall()
-
-            # Per-source streams
-            stream_rows = conn.execute(
-                "SELECT source_id, content_type, stream_id, data FROM streams ORDER BY source_id, content_type"
-            ).fetchall()
-
             sources: dict[str, dict] = {}
-
-            CAT_KEY = {
-                "live": "live_categories",
-                "vod": "vod_categories",
-                "series": "series_categories",
-            }
-            STREAM_KEY = {
-                "live": "live_streams",
-                "vod": "vod_streams",
-                "series": "series",
-            }
-
-            for row in cat_rows:
-                src = row["source_id"]
-                ct = row["content_type"]
-                if src not in sources:
-                    sources[src] = {
-                        "live_categories": [],
-                        "vod_categories": [],
-                        "series_categories": [],
-                        "live_streams": [],
-                        "vod_streams": [],
-                        "series": [],
-                        "last_refresh": None,
-                    }
-                key = CAT_KEY.get(ct)
+            category_keys = {ct: key for key, ct in _CATEGORY_LISTS}
+            for row in conn.execute(
+                "SELECT source_id, content_type, data FROM source_categories ORDER BY source_id, content_type, rowid"
+            ):
+                key = category_keys.get(row["content_type"])
                 if key:
                     try:
-                        sources[src][key].append(json.loads(row["data"]))
+                        category = json.loads(row["data"])
                     except (json.JSONDecodeError, TypeError):
-                        pass
+                        continue
+                    sources.setdefault(row["source_id"], self._empty_source_cache())[key] += clean_items([category], key)
 
-            for row in stream_rows:
-                src = row["source_id"]
-                ct = row["content_type"]
-                if src not in sources:
-                    sources[src] = {
-                        "live_categories": [],
-                        "vod_categories": [],
-                        "series_categories": [],
-                        "live_streams": [],
-                        "vod_streams": [],
-                        "series": [],
-                        "last_refresh": None,
-                    }
-                key = STREAM_KEY.get(ct)
+            stream_keys = {ct: key for key, ct, _ in _STREAM_LISTS}
+            for source_id, content_type in conn.execute(
+                "SELECT DISTINCT source_id, content_type FROM streams"
+            ).fetchall():
+                key = stream_keys.get(content_type)
                 if key:
-                    try:
-                        full_data = json.loads(row["data"])
-                        sources[src][key].append(self._slim_stream(full_data, ct))
-                    except (json.JSONDecodeError, TypeError):
-                        pass
+                    sources.setdefault(source_id, self._empty_source_cache())[key] = self._load_streams(
+                        conn, source_id, content_type
+                    )
 
-            # Per-source last_refresh from separate table
-            src_refresh_rows = conn.execute("SELECT source_id, last_refresh FROM source_last_refresh").fetchall()
-            for rr in src_refresh_rows:
-                if rr["source_id"] in sources:
-                    sources[rr["source_id"]]["last_refresh"] = rr["last_refresh"]
+            for row in conn.execute("SELECT source_id, last_refresh FROM source_last_refresh"):
+                if row["source_id"] in sources:
+                    sources[row["source_id"]]["last_refresh"] = row["last_refresh"]
 
             if sources:
                 self._api_cache["sources"] = sources
@@ -666,84 +818,48 @@ class CacheService:
         finally:
             conn.close()
 
+    def load_live_channels(self, conn, source_id: str) -> None:
+        """Load only the channels of one source, and their groups."""
+        groups = conn.execute(
+            "SELECT data FROM source_categories WHERE source_id=? AND content_type='live' ORDER BY rowid", (source_id,)
+        )
+        self._api_cache["sources"][source_id] = {
+            **self._empty_source_cache(),
+            "live_categories": clean_items([json.loads(row["data"]) for row in groups], "live_categories"),
+            "live_streams": self._load_streams(conn, source_id, "live"),
+        }
+
+    def _load_streams(self, conn, source_id: str, content_type: str) -> list[dict]:
+        """Slim titles of one catalogue, in the provider's order."""
+        order = self._load_stream_order(conn, source_id, content_type)
+        nums = order.get("nums") or [None] * len(order["ids"])
+        position = {stream_id: at for at, stream_id in enumerate(order["ids"])}
+        last = len(position)
+        found: list[tuple[int, dict]] = []
+        for row in conn.execute(
+            "SELECT stream_id, data FROM streams WHERE source_id=? AND content_type=? ORDER BY rowid",
+            (source_id, content_type),
+        ):
+            try:
+                full = json.loads(row["data"])
+            except (json.JSONDecodeError, TypeError):
+                continue
+            at = position.get(row["stream_id"], last)
+            if at < last and nums[at] is not None:
+                full["num"] = nums[at]
+            found.append((at, self._slim_stream(full, content_type)))
+        found.sort(key=lambda entry: entry[0])
+        return [stream for _, stream in found]
+
+    @staticmethod
+    def _load_stream_order(conn, source_id: str, content_type: str) -> dict:
+        row = conn.execute(
+            "SELECT data FROM stream_order WHERE source_id=? AND content_type=?", (source_id, content_type)
+        ).fetchone()
+        return json.loads(row["data"]) if row else {"ids": [], "nums": None}
+
     async def load_cache_from_disk_async(self) -> None:
-        async with adb_transaction(self.db_path) as conn:
-            async with conn.execute("SELECT last_refresh FROM cache_meta WHERE id = 1") as cursor:
-                meta_row = await cursor.fetchone()
-            if meta_row:
-                self._api_cache["last_refresh"] = meta_row["last_refresh"]
-
-            async with conn.execute(
-                "SELECT source_id, content_type, category_id, category_name, data "
-                "FROM source_categories ORDER BY source_id, content_type"
-            ) as cursor:
-                cat_rows = await cursor.fetchall()
-
-            async with conn.execute(
-                "SELECT source_id, content_type, stream_id, data FROM streams ORDER BY source_id, content_type"
-            ) as cursor:
-                stream_rows = await cursor.fetchall()
-
-            async with conn.execute("SELECT source_id, last_refresh FROM source_last_refresh") as cursor:
-                src_refresh_rows = await cursor.fetchall()
-
-        sources: dict[str, dict] = {}
-
-        CAT_KEY = {
-            "live": "live_categories",
-            "vod": "vod_categories",
-            "series": "series_categories",
-        }
-        STREAM_KEY = {
-            "live": "live_streams",
-            "vod": "vod_streams",
-            "series": "series",
-        }
-
-        for row in cat_rows:
-            src = row["source_id"]
-            ct = row["content_type"]
-            if src not in sources:
-                sources[src] = {
-                    "live_categories": [],
-                    "vod_categories": [],
-                    "series_categories": [],
-                    "live_streams": [],
-                    "vod_streams": [],
-                    "series": [],
-                    "last_refresh": None,
-                }
-            key = CAT_KEY.get(ct)
-            if key:
-                try:
-                    sources[src][key].append(json.loads(row["data"]))
-                except (json.JSONDecodeError, TypeError):
-                    pass
-
-        for row in stream_rows:
-            src = row["source_id"]
-            ct = row["content_type"]
-            if src not in sources:
-                sources[src] = {
-                    "live_categories": [],
-                    "vod_categories": [],
-                    "series_categories": [],
-                    "live_streams": [],
-                    "vod_streams": [],
-                    "series": [],
-                    "last_refresh": None,
-                }
-            key = STREAM_KEY.get(ct)
-            if key:
-                try:
-                    full_data = json.loads(row["data"])
-                    sources[src][key].append(self._slim_stream(full_data, ct))
-                except (json.JSONDecodeError, TypeError):
-                    pass
-
-        for rr in src_refresh_rows:
-            if rr["source_id"] in sources:
-                sources[rr["source_id"]]["last_refresh"] = rr["last_refresh"]
+        await asyncio.to_thread(self.load_cache_from_disk)
 
         refresh_progress = await self.load_refresh_progress_async()
         if refresh_progress.get("in_progress"):
@@ -754,322 +870,296 @@ class CacheService:
             self.save_refresh_progress(refresh_progress)
         self._api_cache["refresh_progress"] = refresh_progress
 
-        if sources:
-            self._api_cache["sources"] = sources
-            self._api_cache["refresh_in_progress"] = False
-            self._inject_source_info()
-            await asyncio.to_thread(self._rebuild_stream_source_map_sync)
-            await asyncio.to_thread(self._rebuild_stream_index)
-            logger.info(f"Loaded cache from DB. Last refresh: {self._api_cache.get('last_refresh', 'Never')}")
-        else:
-            logger.info("DB cache is empty — will refresh on first request")
+    # -- Saving: only what changed, in short transactions ----------------
 
-    def _save_cache_to_disk_sync(self) -> None:
+    def _catalogue_snapshot(self) -> dict[str, dict]:
+        """The lists to save."""
+        return {
+            source_id: {**source_cache, "_preserved_steps": set(source_cache.get("_preserved_steps", ()))}
+            for source_id, source_cache in self._api_cache.get("sources", {}).items()
+        }
+
+    def _write_in_batches(
+        self,
+        conn,
+        statement: str,
+        prefix: tuple,
+        rowids: list,
+        advance: Callable[[int], None] | None = None,
+    ) -> None:
+        """Run *statement* over *rowids* (or rows), given as a JSON list in its last parameter."""
+        size, at = 500, 0
+        while at < len(rowids):
+            started = time.perf_counter()
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(statement, (*prefix, json.dumps(rowids[at : at + size])))
+            conn.commit()
+            if advance is not None:
+                advance(min(size, len(rowids) - at))
+            at += size
+            elapsed = time.perf_counter() - started
+            if elapsed > _WRITE_TARGET_SECONDS:
+                size = max(100, size // 2)
+            elif elapsed < _WRITE_TARGET_SECONDS / 2:
+                size = min(10_000, size * 2)
+            if at < len(rowids):
+                # On a busy computer a write lasts, and so does what waits for it.
+                time.sleep(min(1.0, max(_WRITE_BREAK_SECONDS, elapsed / 2)))
+
+    def _delete_streams(self, conn, rowids: list[int]) -> None:
+        self._write_in_batches(
+            conn, "DELETE FROM streams WHERE rowid IN (SELECT value FROM json_each(?))", (), rowids
+        )
+
+    def _save_categories(self, conn, source_id: str, content_type: str, categories: list[dict]) -> None:
+        rows = {}
+        for category in categories:
+            category_id = str(category.get("category_id", ""))
+            rows.setdefault(
+                category_id,
+                (category_id, category.get("category_name", ""), json.dumps(category, ensure_ascii=False)),
+            )
+        key = (source_id, content_type)
+        saved = conn.execute(
+            "SELECT category_id, category_name, data FROM source_categories "
+            "WHERE source_id=? AND content_type=? ORDER BY rowid",
+            key,
+        ).fetchall()
+        if [tuple(row) for row in saved] == list(rows.values()):
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM source_categories WHERE source_id=? AND content_type=?", key)
+        conn.executemany(
+            "INSERT INTO source_categories (source_id, content_type, category_id, category_name, data) "
+            "VALUES (?,?,?,?,?)",
+            [(*key, *row) for row in rows.values()],
+        )
+        conn.commit()
+
+    def _save_streams(
+        self,
+        conn,
+        source_id: str,
+        content_type: str,
+        streams: list[dict] | SavedList,
+        id_field: str,
+        group_names: dict[str, str],
+        advance: Callable[[int], None],
+    ) -> int:
+        """Bring one saved catalogue in line with *streams*. Returns how many titles changed.
+
+        ``advance(n)`` is called along the way, for twice as many titles in all:
+        each one is compared, then written if it changed.
+        """
+        key = (source_id, content_type)
+        columns = ", ".join(_STREAM_COLUMNS)
+        # The new list goes to a temporary table: comparing it there takes
+        # neither the write lock nor a second copy of the catalogue in memory.
+        conn.execute("DELETE FROM temp.incoming")
+        conn.commit()
+        marks = ",".join("?" * (len(_STREAM_COLUMNS) + 1))
+        ids: dict[str, object] = {}
+        for batch in batched(streams, 2000):
+            rows = []
+            for stream in batch:
+                stream_id = str(stream.get(id_field, ""))
+                if stream_id and stream_id not in ids:
+                    ids[stream_id] = stream.get("num")
+                    rows.append((stream_id, *_stream_values(stream, content_type, group_names)))
+            conn.executemany(f"INSERT INTO temp.incoming (stream_id, {columns}) VALUES ({marks})", rows)
+            conn.commit()
+            advance(len(batch))
+
+        differs = " OR ".join(f"s.{column} IS NOT i.{column}" for column in _STREAM_COLUMNS)
+        changed = [
+            row[0]
+            for row in conn.execute(
+                "SELECT i.rowid FROM temp.incoming i LEFT JOIN main.streams s "
+                "ON s.source_id=? AND s.content_type=? AND s.stream_id=i.stream_id "
+                f"WHERE s.stream_id IS NULL OR {differs} ORDER BY i.rowid",
+                key,
+            )
+        ]
+        advance(len(streams) - len(changed))
+        if content_type != "live":
+            for start in range(0, len(changed), 2000):
+                rows = conn.execute(
+                    "SELECT rowid, name, tmdb_id FROM temp.incoming WHERE rowid IN (SELECT value FROM json_each(?))",
+                    (json.dumps(changed[start : start + 2000]),),
+                ).fetchall()
+                conn.executemany(
+                    "UPDATE temp.incoming SET name_key = ?, title_key = ? WHERE rowid = ?",
+                    [(*first_keys(row["name"], row["tmdb_id"]), row["rowid"]) for row in rows],
+                )
+                conn.commit()
+        gone = [
+            row[0]
+            for row in conn.execute(
+                "SELECT s.rowid FROM main.streams s WHERE s.source_id=? AND s.content_type=? "
+                "AND NOT EXISTS (SELECT 1 FROM temp.incoming i WHERE i.stream_id=s.stream_id)",
+                key,
+            )
+        ]
+        self._write_in_batches(
+            conn,
+            f"INSERT INTO main.streams (source_id, content_type, stream_id, {columns}, name_key, title_key) "
+            f"SELECT ?, ?, stream_id, {columns}, name_key, title_key FROM temp.incoming "
+            "WHERE rowid IN (SELECT value FROM json_each(?)) "
+            "ON CONFLICT (source_id, content_type, stream_id) DO UPDATE SET "
+            + ", ".join(f"{column}=excluded.{column}" for column in _STREAM_COLUMNS)
+            # A title found among the other versions keeps its key until its name or number changes.
+            + "".join(
+                f", {column} = CASE WHEN excluded.name IS streams.name AND excluded.tmdb_id IS streams.tmdb_id "
+                f"AND streams.name_key IS NOT NULL THEN streams.{column} ELSE excluded.{column} END"
+                for column in ("name_key", "title_key")
+            ),
+            key,
+            changed,
+            advance,
+        )
+        self._delete_streams(conn, gone)
+
+        nums = list(ids.values())
+        order = {"ids": list(ids), "nums": nums if any(num is not None for num in nums) else None}
+        if order != self._load_stream_order(conn, *key):
+            conn.execute(
+                "INSERT OR REPLACE INTO main.stream_order (source_id, content_type, data) VALUES (?,?,?)",
+                (*key, json.dumps(order)),
+            )
+            conn.commit()
+        return len(changed) + len(gone)
+
+    def _delete_other_sources(self, conn, source_ids) -> int:
+        """Delete what belongs to no source of *source_ids*. Returns how many titles went."""
+        known = json.dumps(list(source_ids))
+        for table in ("stream_order", "source_categories", "source_last_refresh", "series_episode_totals"):
+            conn.execute(f"DELETE FROM {table} WHERE source_id NOT IN (SELECT value FROM json_each(?))", (known,))
+        conn.commit()
+        rowids = [
+            row[0]
+            for row in conn.execute(
+                "SELECT rowid FROM streams WHERE source_id NOT IN (SELECT value FROM json_each(?))", (known,)
+            )
+        ]
+        self._delete_streams(conn, rowids)
+        return len(rowids)
+
+    def _delete_other_sources_in_db(self, source_ids: set[str]) -> None:
         conn = db_connect(self.db_path)
         try:
-            sources = self._api_cache.get("sources", {})
-
-            active_source_ids = list(sources.keys())
-
-            if active_source_ids:
-                placeholders = ",".join("?" * len(active_source_ids))
-                conn.execute(
-                    f"DELETE FROM streams WHERE source_id NOT IN ({placeholders})",
-                    active_source_ids,
-                )
-                conn.execute(
-                    f"DELETE FROM source_categories WHERE source_id NOT IN ({placeholders})",
-                    active_source_ids,
-                )
-                conn.execute(
-                    f"DELETE FROM source_last_refresh WHERE source_id NOT IN ({placeholders})",
-                    active_source_ids,
-                )
-            else:
-                conn.execute("DELETE FROM streams")
-                conn.execute("DELETE FROM source_categories")
-                conn.execute("DELETE FROM source_last_refresh")
-
-            TYPE_MAP: list[tuple[str, str, str]] = [
-                ("live_streams", "live", "stream_id"),
-                ("vod_streams", "vod", "stream_id"),
-                ("series", "series", "series_id"),
-            ]
-            CAT_MAP: list[tuple[str, str]] = [
-                ("live_categories", "live"),
-                ("vod_categories", "vod"),
-                ("series_categories", "series"),
-            ]
-
-            for source_id, src_cache in sources.items():
-                preserved_steps = set(src_cache.get("_preserved_steps", []))
-                cat_names: dict[tuple[str, str], str] = {}
-                cat_rows = []
-                for cat_key, ct in CAT_MAP:
-                    for cat in src_cache.get(cat_key, []):
-                        cid = str(cat.get("category_id", ""))
-                        if (ct, cid) not in cat_names:
-                            cat_names[(ct, cid)] = cat.get("category_name", "")
-                    if cat_key not in src_cache or cat_key in preserved_steps:
-                        continue
-                    conn.execute(
-                        "DELETE FROM source_categories WHERE source_id=? AND content_type=?",
-                        (source_id, ct),
-                    )
-                    for cat in src_cache.get(cat_key, []):
-                        cat_rows.append(
-                            (
-                                source_id,
-                                ct,
-                                str(cat.get("category_id", "")),
-                                cat.get("category_name", ""),
-                                json.dumps(cat, ensure_ascii=False),
-                            )
-                        )
-                if cat_rows:
-                    conn.executemany(
-                        "INSERT OR IGNORE INTO source_categories "
-                        "(source_id, content_type, category_id, category_name, data) "
-                        "VALUES (?,?,?,?,?)",
-                        cat_rows,
-                    )
-
-                stream_rows = []
-                for list_key, ct, id_field in TYPE_MAP:
-                    if list_key not in src_cache or list_key in preserved_steps:
-                        continue
-                    conn.execute(
-                        "DELETE FROM streams WHERE source_id=? AND content_type=?",
-                        (source_id, ct),
-                    )
-                    for stream in src_cache.get(list_key, []):
-                        sid = str(stream.get(id_field, ""))
-                        if not sid:
-                            continue
-                        added_raw = stream.get("added") or stream.get("last_modified", 0)
-                        try:
-                            added = int(added_raw) if added_raw else 0
-                        except (ValueError, TypeError):
-                            added = 0
-                        try:
-                            rating = float(stream.get("rating") or 0)
-                        except (ValueError, TypeError):
-                            rating = 0.0
-                        group_name = cat_names.get(
-                            (ct, str(stream.get("category_id", ""))), "Unknown"
-                        )
-                        icon = stream.get("stream_icon") or stream.get("cover") or ""
-                        raw_tmdb = stream.get("tmdb_id") or stream.get("tmdb")
-                        tmdb_value = str(raw_tmdb) if raw_tmdb else None
-                        container_ext = (
-                            str(stream.get("container_extension") or "mp4") if ct == "vod" else ""
-                        )
-                        stream_rows.append(
-                            (
-                                source_id,
-                                ct,
-                                sid,
-                                stream.get("name", ""),
-                                str(stream.get("category_id", "")),
-                                added,
-                                json.dumps(stream, ensure_ascii=False),
-                                group_name,
-                                rating,
-                                icon,
-                                tmdb_value,
-                                container_ext,
-                            )
-                        )
-                if stream_rows:
-                    conn.executemany(
-                        "INSERT OR IGNORE INTO streams "
-                        "(source_id, content_type, stream_id, name, category_id, added, data, "
-                        "group_name, rating, icon, tmdb_id, container_ext) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                        stream_rows,
-                    )
-
-                src_last = src_cache.get("last_refresh")
-                if src_last:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO source_last_refresh (source_id, last_refresh) VALUES (?,?)",
-                        (source_id, src_last),
-                    )
-
-            global_refresh = self._api_cache.get("last_refresh")
-            if global_refresh:
-                conn.execute(
-                    "INSERT OR REPLACE INTO cache_meta (id, last_refresh) VALUES (1, ?)",
-                    (global_refresh,),
-                )
-
-            conn.commit()
-            self.invalidate_group_counts_cache()
-            logger.info(f"Cache saved to DB at {datetime.now(timezone.utc).isoformat()}")
-        except Exception as e:
-            logger.error(f"Failed to save cache to DB: {e}")
+            self._delete_other_sources(conn, source_ids)
         finally:
             conn.close()
 
-    async def save_cache_to_disk_async(self) -> None:
-        async with self._db_write_lock:
-            await self._save_cache_to_disk_async_unlocked()
+    def _save_cache_to_disk_sync(
+        self,
+        snapshot: dict[str, dict] | None = None,
+        on_progress: Callable[[str, float], None] | None = None,
+    ) -> None:
+        """Save the catalogue: slow, so it runs in a process of its own. See app.background_jobs."""
+        last_refresh = self._api_cache.get("last_refresh")
+        snapshot = self._catalogue_snapshot() if snapshot is None else snapshot
+        started = time.perf_counter()
+        changed = 0
+        to_do = 2 * sum(
+            len(source_cache.get(list_key, ()))
+            for source_cache in snapshot.values()
+            for list_key, _, _ in _STREAM_LISTS
+            if list_key not in source_cache["_preserved_steps"]
+        )
+        done = 0
+        saving = ""
 
-    async def _save_cache_to_disk_async_unlocked(self) -> None:
-        async with adb_transaction(self.db_path) as conn:
-            sources = self._api_cache.get("sources", {})
+        def advance(titles: int) -> None:
+            nonlocal done
+            done += titles
+            if on_progress is not None:
+                on_progress(saving, done / max(to_do, 1))
 
-            active_source_ids = list(sources.keys())
-
-            if active_source_ids:
-                placeholders = ",".join("?" * len(active_source_ids))
-                await conn.execute(
-                    f"DELETE FROM streams WHERE source_id NOT IN ({placeholders})",
-                    active_source_ids,
-                )
-                await conn.execute(
-                    f"DELETE FROM source_categories WHERE source_id NOT IN ({placeholders})",
-                    active_source_ids,
-                )
-                await conn.execute(
-                    f"DELETE FROM source_last_refresh WHERE source_id NOT IN ({placeholders})",
-                    active_source_ids,
-                )
-            else:
-                await conn.execute("DELETE FROM streams")
-                await conn.execute("DELETE FROM source_categories")
-                await conn.execute("DELETE FROM source_last_refresh")
-
-            TYPE_MAP: list[tuple[str, str, str]] = [
-                ("live_streams", "live", "stream_id"),
-                ("vod_streams", "vod", "stream_id"),
-                ("series", "series", "series_id"),
-            ]
-            CAT_MAP: list[tuple[str, str]] = [
-                ("live_categories", "live"),
-                ("vod_categories", "vod"),
-                ("series_categories", "series"),
-            ]
-
-            for source_id, src_cache in sources.items():
-                preserved_steps = set(src_cache.get("_preserved_steps", []))
-                cat_names: dict[tuple[str, str], str] = {}
-                cat_rows = []
-                for cat_key, ct in CAT_MAP:
-                    for cat in src_cache.get(cat_key, []):
-                        cid = str(cat.get("category_id", ""))
-                        if (ct, cid) not in cat_names:
-                            cat_names[(ct, cid)] = cat.get("category_name", "")
-                    if cat_key not in src_cache or cat_key in preserved_steps:
-                        continue
-                    await conn.execute(
-                        "DELETE FROM source_categories WHERE source_id=? AND content_type=?",
-                        (source_id, ct),
-                    )
-                    for cat in src_cache.get(cat_key, []):
-                        cat_rows.append(
-                            (
-                                source_id,
-                                ct,
-                                str(cat.get("category_id", "")),
-                                cat.get("category_name", ""),
-                                json.dumps(cat, ensure_ascii=False),
-                            )
-                        )
-                if cat_rows:
-                    await conn.executemany(
-                        "INSERT OR IGNORE INTO source_categories "
-                        "(source_id, content_type, category_id, category_name, data) "
-                        "VALUES (?,?,?,?,?)",
-                        cat_rows,
-                    )
-
-                stream_rows = []
-                for list_key, ct, id_field in TYPE_MAP:
-                    if list_key not in src_cache or list_key in preserved_steps:
-                        continue
-                    await conn.execute(
-                        "DELETE FROM streams WHERE source_id=? AND content_type=?",
-                        (source_id, ct),
-                    )
-                    for stream in src_cache.get(list_key, []):
-                        sid = str(stream.get(id_field, ""))
-                        if not sid:
-                            continue
-                        added_raw = stream.get("added") or stream.get("last_modified", 0)
-                        try:
-                            added = int(added_raw) if added_raw else 0
-                        except (ValueError, TypeError):
-                            added = 0
-                        try:
-                            rating = float(stream.get("rating") or 0)
-                        except (ValueError, TypeError):
-                            rating = 0.0
-                        group_name = cat_names.get(
-                            (ct, str(stream.get("category_id", ""))), "Unknown"
-                        )
-                        icon = stream.get("stream_icon") or stream.get("cover") or ""
-                        raw_tmdb = stream.get("tmdb_id") or stream.get("tmdb")
-                        tmdb_value = str(raw_tmdb) if raw_tmdb else None
-                        container_ext = (
-                            str(stream.get("container_extension") or "mp4") if ct == "vod" else ""
-                        )
-                        stream_rows.append(
-                            (
-                                source_id,
-                                ct,
-                                sid,
-                                stream.get("name", ""),
-                                str(stream.get("category_id", "")),
-                                added,
-                                json.dumps(stream, ensure_ascii=False),
-                                group_name,
-                                rating,
-                                icon,
-                                tmdb_value,
-                                container_ext,
-                            )
-                        )
-                if stream_rows:
-                    await conn.executemany(
-                        "INSERT OR IGNORE INTO streams "
-                        "(source_id, content_type, stream_id, name, category_id, added, data, "
-                        "group_name, rating, icon, tmdb_id, container_ext) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                        stream_rows,
-                    )
-
-                src_last = src_cache.get("last_refresh")
-                if src_last:
-                    await conn.execute(
-                        "INSERT OR REPLACE INTO source_last_refresh (source_id, last_refresh) VALUES (?,?)",
-                        (source_id, src_last),
-                    )
-
-            global_refresh = self._api_cache.get("last_refresh")
-            if global_refresh:
-                await conn.execute(
-                    "INSERT OR REPLACE INTO cache_meta (id, last_refresh) VALUES (1, ?)",
-                    (global_refresh,),
-                )
-
-        self.invalidate_group_counts_cache()
-        logger.info(f"Cache saved to DB at {datetime.now(timezone.utc).isoformat()}")
-
-    def save_cache_to_disk(self) -> None:
-        use_async = self.config_service.config.get("database", {}).get("use_async", True)
-        if use_async:
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                self._save_cache_to_disk_sync()
-                return
-            task = loop.create_task(self.save_cache_to_disk_async())
-            task.add_done_callback(
-                lambda t: logger.error(f"Async cache save failed: {t.exception()}") if t.exception() else None
+        conn = db_connect(self.db_path)
+        try:
+            # Same column types as streams, or a name sent as a number would never compare equal.
+            conn.execute(
+                "CREATE TEMP TABLE incoming (stream_id TEXT NOT NULL UNIQUE, name TEXT, category_id TEXT, "
+                "added INTEGER, data TEXT, group_name TEXT, rating REAL, icon TEXT, tmdb_id TEXT, container_ext TEXT, "
+                "name_key TEXT, title_key TEXT)"
             )
-        else:
-            self._save_cache_to_disk_sync()
+            changed += self._delete_other_sources(conn, snapshot)
+
+            for source_id, source_cache in snapshot.items():
+                saving = source_id
+                preserved = source_cache["_preserved_steps"]
+                group_names: dict[str, dict[str, str]] = {}
+                for list_key, content_type in _CATEGORY_LISTS:
+                    categories = source_cache.get(list_key, [])
+                    names = group_names.setdefault(content_type, {})
+                    for category in categories:
+                        names.setdefault(str(category.get("category_id", "")), category.get("category_name", ""))
+                    if list_key in source_cache and list_key not in preserved:
+                        self._save_categories(conn, source_id, content_type, categories)
+
+                for list_key, content_type, id_field in _STREAM_LISTS:
+                    # A preserved list only holds slim titles: saving it would lose data.
+                    if list_key in source_cache and list_key not in preserved:
+                        changed += self._save_streams(
+                            conn, source_id, content_type, source_cache[list_key], id_field,
+                            group_names[content_type], advance,
+                        )
+
+                if source_cache.get("last_refresh"):
+                    conn.execute(
+                        "INSERT OR REPLACE INTO source_last_refresh (source_id, last_refresh) VALUES (?,?)",
+                        (source_id, source_cache["last_refresh"]),
+                    )
+                    conn.commit()
+
+            # Last: a title is recognised among the versions of every source.
+            self._write_in_batches(conn, SAVE_KEYS_SQL, (), title_key_changes(conn))
+
+            if last_refresh:
+                conn.execute(
+                    "INSERT OR REPLACE INTO cache_meta (id, last_refresh) VALUES (1, ?)", (last_refresh,)
+                )
+                conn.commit()
+            logger.info(
+                f"Catalogue saved: {changed} title(s) changed, in {time.perf_counter() - started:.1f} s"
+            )
+        finally:
+            conn.close()
+            self.invalidate_group_counts_cache()
+
+    async def save_cache_to_disk_async(
+        self,
+        worker: BackgroundWorker,
+        full_lists: dict[str, dict[str, SavedList]],
+        on_progress: Callable[[str, float], None] | None = None,
+    ) -> None:
+        """Save the catalogue in the background. ``on_progress(source id, share done)`` is called along the way.
+
+        Browse still shows what it remembers: prepare_browse() comes next.
+        Memory only has the slim titles: the whole ones are in *full_lists*, by source.
+        A save that is cancelled leaves valid titles. The next refresh completes it.
+        """
+        sources = {}
+        for source_id, source_cache in self._api_cache.get("sources", {}).items():
+            preserved = source_cache.get("_preserved_steps", [])
+            sources[source_id] = {
+                "lists": {key: (full.path, len(full)) for key, full in full_lists.get(source_id, {}).items()},
+                "preserved": preserved,
+                # The titles are saved with the name of their group.
+                "categories": {key: source_cache.get(key, []) for key, _ in _CATEGORY_LISTS if key in preserved},
+                "last_refresh": source_cache.get("last_refresh"),
+            }
+        self.stop_preparing()
+        async with self._db_write_lock:
+            views_are_old(self.data_dir)
+            try:
+                await worker.call(
+                    "save_catalogue", on_progress, sources=sources, last_refresh=self._api_cache.get("last_refresh")
+                )
+            except BaseException:
+                self.invalidate_group_counts_cache()
+                raise
 
     # ------------------------------------------------------------------
     # Source-info injection & stream index
@@ -1081,10 +1171,7 @@ class CacheService:
         This runs once at load/refresh time so that read‑time accessors
         never need to copy dicts.
         """
-        source_names: dict[str, str] = {}
-        for src in self.config_service.config.get("sources", []):
-            source_names[src.get("id")] = src.get("name", "Unknown")
-        self._source_names = source_names
+        source_names = self.config_service.source_names()
 
         STREAM_KEYS = ("live_streams", "vod_streams", "series")
         sources = self._api_cache.get("sources", {})
@@ -1105,17 +1192,19 @@ class CacheService:
         else:
             slim["stream_id"] = stream.get("stream_id", "")
         # Common fields
-        slim["name"] = stream.get("name", "")
+        slim["name"] = str(stream.get("name") or "Untitled")
+        if stream.get("num") is not None:
+            slim["num"] = stream["num"]
         slim["category_id"] = stream.get("category_id", "")
-        slim["added"] = stream.get("added") or stream.get("last_modified", 0)
+        slim["added"] = stream.get("added") or stream.get("last_modified") or 0
         # Icon/cover
-        slim["stream_icon"] = stream.get("stream_icon", "")
-        slim["cover"] = stream.get("cover", "")
+        slim["stream_icon"] = stream.get("stream_icon") or ""
+        slim["cover"] = stream.get("cover") or ""
         # Type-specific fields
         if content_type == "live":
             slim["epg_channel_id"] = stream.get("epg_channel_id", "")
         elif content_type == "vod":
-            slim["container_extension"] = stream.get("container_extension", "mp4")
+            slim["container_extension"] = stream.get("container_extension") or "mp4"
             slim["tmdb_id"] = stream.get("tmdb_id", "")
             slim["tmdb"] = stream.get("tmdb", "")
             slim["rating"] = stream.get("rating", 0)
@@ -1126,45 +1215,6 @@ class CacheService:
             slim["imdb"] = stream.get("imdb", "")
         return slim
 
-    def _slim_cache_in_memory(self) -> None:
-        """Replace full stream dicts in the in-memory cache with slim versions.
-
-        Call this AFTER the full data has been persisted to SQLite. The slim
-        dicts contain only the fields needed for routing, M3U, monitoring,
-        and display — the full upstream JSON blob stays in the DB only.
-        """
-        STREAM_KEYS = {
-            "live_streams": "live",
-            "vod_streams": "vod",
-            "series": "series",
-        }
-        sources = self._api_cache.get("sources", {})
-        for _src_id, src_cache in sources.items():
-            for list_key, ct in STREAM_KEYS.items():
-                slim_list = [self._slim_stream(item, ct) for item in src_cache.get(list_key, [])]
-                src_cache[list_key] = slim_list
-
-    def get_stream_full_data(self, content_type: str, source_id: str, stream_id: str) -> dict | None:
-        """Fetch the full stream JSON from SQLite on demand.
-
-        Use this when a consumer (e.g. Xtream API emulation) needs the
-        complete upstream data blob that is no longer kept in memory.
-        """
-        conn = db_connect(self.db_path)
-        try:
-            row = conn.execute(
-                "SELECT data FROM streams WHERE source_id=? AND content_type=? AND stream_id=?",
-                (source_id, content_type, stream_id),
-            ).fetchone()
-            if row:
-                try:
-                    return json.loads(row["data"])
-                except (json.JSONDecodeError, TypeError):
-                    pass
-        finally:
-            conn.close()
-        return None
-
     def get_streams_full_data_batch(self, content_type: str, source_id: str, stream_ids: list[str]) -> dict[str, dict]:
         """Fetch multiple full stream JSON blobs from SQLite in one query.
 
@@ -1174,18 +1224,22 @@ class CacheService:
             return {}
         conn = db_connect(self.db_path)
         try:
-            placeholders = ",".join("?" * len(stream_ids))
             rows = conn.execute(
-                f"SELECT stream_id, data FROM streams "
-                f"WHERE source_id=? AND content_type=? AND stream_id IN ({placeholders})",
-                [source_id, content_type] + stream_ids,
-            ).fetchall()
+                "SELECT stream_id, data FROM streams "
+                "WHERE source_id=? AND content_type=? AND stream_id IN (SELECT value FROM json_each(?))",
+                (source_id, content_type, json.dumps(stream_ids)),
+            )
             result: dict[str, dict] = {}
             for row in rows:
                 try:
-                    result[row["stream_id"]] = json.loads(row["data"])
+                    full = json.loads(row["data"])
                 except (json.JSONDecodeError, TypeError):
-                    pass
+                    continue
+                slim = self._stream_index.get((content_type, source_id, row["stream_id"]))
+                if slim is not None and slim.get("num") is not None:
+                    full["num"] = slim["num"]
+                full["name"] = str(full.get("name") or "Untitled")
+                result[row["stream_id"]] = full
             return result
         finally:
             conn.close()
@@ -1207,6 +1261,10 @@ class CacheService:
                         idx[(ct, src_id, sid)] = item
         self._stream_index = idx
         logger.debug(f"Built stream index with {len(idx)} entries")
+
+    def stream(self, content_type: str, source_id: str, stream_id: str) -> dict | None:
+        """One channel, movie or series of the catalogue."""
+        return self._stream_index.get((content_type, source_id, stream_id))
 
     def get_streams_by_ids(self, content_type: str, id_set: set[tuple[str, str]]) -> list[dict]:
         """Return stream dicts for a set of (stream_id, source_id) pairs.
@@ -1235,16 +1293,19 @@ class CacheService:
     def _ensure_denormalized(self, conn) -> None:
         """Heal rows written before group_name/rating denormalization.
 
-        The EXISTS probe is an indexed no-op on healthy databases; the update
-        only runs when legacy rows (group_name IS NULL) are detected.
+        Every save fills these columns, so one look per run is enough: it has
+        to scan the whole table.
         """
+        if self._denormalized_checked:
+            return
         missing = conn.execute(
             "SELECT EXISTS(SELECT 1 FROM streams WHERE group_name IS NULL)"
         ).fetchone()[0]
-        if not missing:
-            return
-        conn.execute(backfill_streams_denormalized_sql())
+        if missing:
+            conn.execute(backfill_streams_denormalized_sql())
+        fill_title_keys(conn)
         conn.commit()
+        self._denormalized_checked = True
 
     def browse_channels_db(
         self,
@@ -1301,12 +1362,354 @@ class CacheService:
         finally:
             conn.close()
 
-    def invalidate_group_counts_cache(self) -> None:
-        """Drop cached browse group metadata after catalog data changes."""
+    def invalidate_group_counts_cache(self, titles_changed: bool = True, category_id: str | None = None) -> None:
+        """Forget what Browse remembers: everything, or only what depends on the categories, or on one of them."""
         with self._group_counts_lock:
             self._group_counts_generation += 1
-            self._group_counts_cache.clear()
-            self._rule_total_cache.clear()
+            if titles_changed:
+                self._titles_generation += 1
+                self._group_counts_cache.clear()
+                self._rule_total_cache.clear()
+                self._kept_counts_cache.clear()
+                self._title_lists.clear()
+                self._category_counts.clear()
+                self._title_counts = None
+                return
+            for remembered in (getattr(self, name) for name in _BY_CATEGORY):
+                for key in [key for key in remembered if key[-1] and category_id in (None, key[-1])]:
+                    del remembered[key]
+
+    # ------------------------------------------------------------------
+    # Browse, prepared in advance
+    # ------------------------------------------------------------------
+
+    @property
+    def browse_version(self) -> int:
+        """Changes with everything that Browse shows, except the downloads."""
+        return self._group_counts_generation
+
+    def _rules_of(self, kinds: list[str]) -> list | None:
+        sources = self.config_service.config.get("sources", [])
+        rules = source_rules_predicate({source.get("id"): source for source in sources}, kinds)
+        return list(rules) if rules else None
+
+    @staticmethod
+    def _first_page(rules: list | None) -> dict:
+        scope = {"extra_where_sql": rules[0], "extra_where_params": rules[1]} if rules else {}
+        return {"sort_by": "added", "per_page": 1, "facets": False, **scope}
+
+    def _usual_views(self, recent: list[list]) -> list[list]:
+        """What Browse shows first for each type, then *recent*. See compute_views()."""
+        sources = self.config_service.config.get("sources", [])
+        views: list[list] = [["title_counts", [], {}]]
+        current = [None]  # the rules in use, or none
+        for kind in ("vod", "series", "live"):
+            rules = self._rules_of([kind])
+            if kind == "live":
+                # Their page is asked for without any order.
+                views.append(["browse_streams_db", [[kind]], {**self._first_page(rules), "sort_by": ""}])
+            else:
+                views.append(["browse_titles_db", [[kind]], self._first_page(rules)])
+            kept = rules if has_rules(sources, [kind]) else None
+            views.append(["browse_group_counts_db", [kind, "", True, kept], {}])
+            current.append(rules and rules[1])
+        return views + [view for view in recent if view[2].get("extra_where_params") in current]
+
+    def _category_views(self, conn) -> dict[str, list]:
+        """What Browse shows first of each category, in their order."""
+        views = {}
+        for row in conn.execute("SELECT id, mode, content_types FROM custom_categories ORDER BY sort_order, id"):
+            with contextlib.suppress(ValueError, TypeError):
+                kinds = json.loads(row["content_types"])
+                scope = {"category_id": row["id"], "category_mode": row["mode"]}
+                views[row["id"]] = ["browse_titles_db", [kinds], {**self._first_page(self._rules_of(kinds)), **scope}]
+        return views
+
+    def _views_stamps(self, conn) -> dict[str, str]:
+        """What the usual views are made from: the titles and the rules under "", then each category."""
+
+        def stamp(*made_from: Any) -> str:
+            return hashlib.sha256(json.dumps(made_from).encode()).hexdigest()
+
+        def rows(sql: str, *params: str) -> list[list]:
+            return [list(row) for row in conn.execute(sql, params)]
+
+        sources = sorted(str(source.get("id")) for source in self.config_service.config.get("sources", []))
+        saved = rows("SELECT last_refresh FROM cache_meta WHERE id = 1")
+        stamps = {"": stamp(self._usual_views([]), sources, saved)}
+        for category_id, view in self._category_views(conn).items():
+            stamps[category_id] = stamp(
+                view,
+                rows("SELECT last_refresh FROM custom_categories WHERE id = ?", category_id),
+                rows(
+                    "SELECT stream_id, source_id, content_type FROM category_manual_items WHERE category_id = ? "
+                    "ORDER BY stream_id, source_id, content_type",
+                    category_id,
+                ),
+            )
+        return stamps
+
+    def _read_saved_views(self, conn) -> tuple[dict[str, str], dict[str, str], dict[str, Any]] | None:
+        """The stamps of now, those of the saved views, and these views without the categories that have changed."""
+        saved = load_views(self.data_dir, "_title_lists")
+        if saved is None:
+            return None
+        now, (before, views) = self._views_stamps(conn), saved
+        same = {key for key, stamp in now.items() if before.get(key) == stamp}
+        for name in _BY_CATEGORY:
+            views[name] = {
+                key: value for key, value in views[name].items() if not key[-1] or ("" in same and key[-1] in same)
+            }
+        return now, before, views
+
+    def compute_views(self, recent: list[list], on_progress: Callable[[str, float], None] | None = None) -> None:
+        """Compute the usual views and *recent*, and save them. For the background process.
+
+        What is already saved and has not changed is kept as it is.
+        ``on_progress(type of titles, share done)`` is called before each one.
+        """
+        conn = db_connect(self.db_path)
+        try:
+            stamps = self._views_stamps(conn)
+            try:
+                saved = self._read_saved_views(conn)
+                if saved is not None and saved[1].get("") == stamps[""]:
+                    self._remember_views(saved[2])
+            except Exception as exc:
+                logger.warning(f"The saved views of Browse cannot be used: {exc}")
+            views = self._usual_views(recent)
+            kinds = ["live", "vod", "series"]
+            rules = self._rules_of(kinds) if has_rules(self.config_service.config.get("sources", []), kinds) else None
+            views.append(["category_title_counts", [rules], {}])
+            views += list(self._category_views(conn).values())[:_MOST_PREPARED_CATEGORIES]
+        finally:
+            conn.close()
+        for number, (read, args, kwargs) in enumerate(views):
+            if on_progress is not None:
+                if read == "category_title_counts" or "category_id" in kwargs:
+                    kind = "category"
+                else:
+                    kind = "".join(args[:1] if read == "browse_group_counts_db" else args[0] if args else [])
+                on_progress(kind, number / len(views))
+            getattr(self, read)(*args, **kwargs)
+        save_views(self.data_dir, stamps, {name: getattr(self, name) for name in _REMEMBERED})
+
+    async def prepare_browse(
+        self,
+        worker: BackgroundWorker,
+        replace: bool = False,
+        on_progress: Callable[[str, float], None] | None = None,
+    ) -> None:
+        """Compute the usual views in the background, so that nobody waits for them.
+
+        With *replace*, the catalogue has just changed: what was remembered
+        serves until the new views are there. *on_progress* is that of compute_views().
+        """
+        saved = None
+        titles = categories = -1
+        try:
+            async with self._prepare_lock:
+                with self._group_counts_lock:
+                    titles, categories = self._titles_generation, self._group_counts_generation
+                    # A status depends on the downloads, which change all the time.
+                    recent = [view for view in self._recent_views.values() if view[2]["download_status"] == "all"]
+                await worker.call("prepare_browse", on_progress, config=self.config_service.config, recent=recent)
+                saved = await asyncio.to_thread(load_views, self.data_dir, "_title_lists")
+        except Exception as exc:
+            # The catalogue is fine: the first visit will compute them.
+            logger.warning(f"Browse could not be prepared: {exc}")
+        finally:
+            same_titles = titles == self._titles_generation
+            # Changed meanwhile, a category is prepared again: see prepare_browse_soon().
+            same_categories = categories == self._group_counts_generation
+            if replace:
+                self.invalidate_group_counts_cache()
+            if saved is not None and same_titles:
+                self._remember_views(saved[1], same_categories)
+
+    def _remember_views(self, views: dict[str, Any], categories: bool = True) -> None:
+        with self._group_counts_lock:
+            self._title_counts = views["_title_counts"]
+            for name in _REMEMBERED:
+                if name == "_title_counts":
+                    continue
+                in_categories = name in _BY_CATEGORY  # the category comes last in the key
+                getattr(self, name).update(
+                    {key: value for key, value in views[name].items() if categories or not (in_categories and key[-1])}
+                )
+
+    async def load_browse_views(self) -> None:
+        """Take back what was prepared before the restart. Only what has changed since is computed again."""
+
+        def read() -> bool:
+            conn = db_connect(self.db_path)
+            try:
+                saved = self._read_saved_views(conn)
+            finally:
+                conn.close()
+            if saved is None:
+                return False
+            now, before, views = saved
+            self._remember_views(views)
+            return all(before.get(key) == stamp for key, stamp in now.items())
+
+        if not self._api_cache.get("sources"):
+            return
+        complete = False
+        try:
+            complete = await asyncio.to_thread(read)
+        except Exception as exc:
+            logger.warning(f"The saved views of Browse cannot be used: {exc}")
+        if not complete:
+            self.prepare_browse_soon(replace=True)
+
+    def prepare_browse_soon(self, replace: bool = False, delay: float = 0) -> None:
+        """Prepare Browse without waiting for it. Asked for again meanwhile, it starts over.
+
+        With *delay*, in seconds, changes that follow each other are prepared once.
+        """
+        # The end of a maintenance prepares everything.
+        if not self._api_cache.get("sources") or self._maintenance_active:
+            return
+
+        async def prepare() -> None:
+            await asyncio.sleep(delay)
+            # Not in the middle of a save, or the views would mix two catalogues.
+            async with self._db_write_lock, BackgroundWorker(self.data_dir) as worker:
+                await self.prepare_browse(worker, replace)
+
+        self.stop_preparing()
+        self._preparing = asyncio.create_task(prepare())
+
+    def stop_preparing(self) -> asyncio.Task | None:
+        """Returns what is left to wait for before its process is gone."""
+        if self._preparing is not None:
+            self._preparing.cancel()
+        return self._preparing
+
+    # ------------------------------------------------------------------
+    # What is downloaded
+    # ------------------------------------------------------------------
+
+    def save_episode_total(self, source_id: str, series_id: str, total: int) -> None:
+        """Remember how many episodes a source has of a series."""
+        key = (str(source_id), str(series_id))
+        try:
+            conn = db_connect(self.db_path)
+            try:
+                known = conn.execute(
+                    "SELECT total FROM series_episode_totals WHERE source_id = ? AND series_id = ?", key
+                ).fetchone()
+                if known and known["total"] == total:
+                    return
+                conn.execute(
+                    "INSERT OR REPLACE INTO series_episode_totals (source_id, series_id, total) VALUES (?, ?, ?)",
+                    (*key, total),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        except sqlite3.Error as exc:
+            logger.warning("The number of episodes of series %s was not saved: %s", series_id, exc)
+            return
+        with self._group_counts_lock:
+            self._episode_totals_version += 1
+
+    def episode_totals(self, keys: list[tuple[str, str]]) -> dict[tuple[str, str], int]:
+        """Number of episodes by (source, series), for the series already opened once."""
+        if not keys:
+            return {}
+        conn = db_connect(self.db_path)
+        try:
+            return {
+                (row["source_id"], row["series_id"]): row["total"]
+                for row in conn.execute(
+                    "SELECT t.* FROM json_each(?) k JOIN series_episode_totals t "
+                    "ON t.source_id = json_extract(k.value, '$[0]') AND t.series_id = json_extract(k.value, '$[1]')",
+                    (json.dumps(keys),),
+                )
+            }
+        finally:
+            conn.close()
+
+    def _complete_series(self, conn, source: str = "") -> list[str]:
+        """Every version, as "source:series", of the series whose episodes are all downloaded.
+
+        The episodes of all the versions add up, as on the card of the series.
+        """
+        only, extra = ("AND s.source_id = ?", [source]) if source else ("", [])
+        episodes: dict[str, set[tuple[str, str]]] = {}
+        for row in conn.execute(
+            f"""SELECT DISTINCT {TITLE_KEY} AS title, h.season, h.episode_num
+                FROM download_history h JOIN streams s
+                  ON s.source_id = h.source_id AND s.content_type = 'series' AND s.stream_id = h.series_id
+                WHERE h.content_type = 'series' {only}""",
+            extra,
+        ):
+            episodes.setdefault(row["title"], set()).add((str(row["season"]), str(row["episode_num"])))
+        versions: dict[str, list[str]] = {}
+        totals: dict[str, int] = {}
+        titles = json.dumps(list(episodes))
+        for row in conn.execute(
+            f"""SELECT {TITLE_KEY} AS title, s.source_id || ':' || s.stream_id AS version, t.total
+                FROM streams s LEFT JOIN series_episode_totals t
+                  ON t.source_id = s.source_id AND t.series_id = s.stream_id
+                WHERE s.content_type = 'series' {only}
+                  AND (s.title_key IN (SELECT value FROM json_each(?))
+                       OR (s.title_key IS NULL AND {TITLE_KEY} IN (SELECT value FROM json_each(?))))""",
+            [*extra, titles, titles],
+        ):
+            versions.setdefault(row["title"], []).append(row["version"])
+            totals[row["title"]] = max(totals.get(row["title"], 0), row["total"] or 0)
+        return [
+            version
+            for title, found in versions.items()
+            if 0 < totals[title] <= len(episodes[title])
+            for version in found
+        ]
+
+    def _download_condition(self, conn, download_status: str, source: str = "") -> tuple[str, list]:
+        """SQL that keeps the versions with this status.
+
+        A series is "downloaded" once it has all its episodes, "partial" before
+        that, also when nobody knows how many it has.
+        """
+        if download_status == "not_downloaded":
+            return f"(s.content_type IN ('vod', 'series') AND NOT {_ON_DISK})", []
+        complete = [json.dumps(self._complete_series(conn, source))]
+        if download_status == "partial":
+            return f"(s.content_type = 'series' AND {_ON_DISK} AND NOT {_IN_LIST})", complete
+        return f"((s.content_type = 'vod' AND {_ON_DISK}) OR (s.content_type = 'series' AND {_IN_LIST}))", complete
+
+    def _download_status_key(self, conn, download_status: str) -> str:
+        """The status as part of a cache key: every new download makes the counts old."""
+        if download_status == "all":
+            return download_status
+        last, count = conn.execute("SELECT MAX(id), COUNT(*) FROM download_history").fetchone()
+        return f"{download_status}:{last or 0}:{count}:{self._episode_totals_version}"
+
+    def title_counts(self) -> dict[str, dict[str, int]]:
+        """Titles of each type by source, and under "" those of all sources, as Browse counts them."""
+        with self._group_counts_lock:
+            counts, generation = self._title_counts, self._group_counts_generation
+        if counts is not None:
+            return counts
+        counts = {}
+        conn = db_connect(self.db_path)
+        try:
+            self._ensure_denormalized(conn)
+            for source, grouping in (("''", ""), ("s.source_id", ", s.source_id")):
+                for row in conn.execute(
+                    f"SELECT {source} AS source, s.content_type, COUNT(DISTINCT {TITLE_KEY}) AS cnt "
+                    f"FROM streams s {_BY_TITLE} GROUP BY s.content_type{grouping}"
+                ):
+                    counts.setdefault(row["source"], {})[row["content_type"]] = row["cnt"]
+        finally:
+            conn.close()
+        with self._group_counts_lock:
+            if self._group_counts_generation == generation:
+                self._title_counts = counts
+        return counts
 
     def _query_group_counts(
         self,
@@ -1319,8 +1722,9 @@ class CacheService:
         category_id: str = "",
         category_mode: str = "manual",
         download_status: str = "all",
-    ) -> tuple[dict[str, int], dict[str, str]]:
-        """Aggregate browse group/source metadata for the given scope."""
+        rules: tuple[str, list] | None = None,
+    ) -> tuple[dict[str, int], dict[str, str], dict[str, int]]:
+        """Versions per group, sources, and titles per group for the given scope."""
         self._ensure_denormalized(conn)
         current_time = int(time.time())
         news_cutoff = current_time - (news_days * 86400) if news_days > 0 else 0
@@ -1339,7 +1743,7 @@ class CacheService:
             conditions: list[str] = ["ci.category_id = ?"]
             params: list = [category_id]
         else:
-            from_clause = "streams s"
+            from_clause = "streams s" if news_days > 0 or max_added_days > 0 else f"streams s {_BY_TITLE}"
             if len(content_types) == 1:
                 conditions = ["s.content_type = ?"]
                 params = [content_types[0]]
@@ -1357,26 +1761,17 @@ class CacheService:
             conditions.append("s.added >= ?")
             params.append(added_cutoff)
         if tmdb_search_id is not None:
-            conditions.append(
-                "(json_extract(s.data, '$.tmdb_id') = ? OR "
-                "json_extract(s.data, '$.tmdb') = ? OR "
-                "json_extract(s.data, '$.tmdb_id') = ? OR "
-                "json_extract(s.data, '$.tmdb') = ?)"
-            )
-            tmdb_prefixed = f"tmdb:{tmdb_search_id}"
-            params.extend([tmdb_search_id, tmdb_search_id, tmdb_prefixed, tmdb_prefixed])
-        if download_status in ("downloaded", "not_downloaded"):
-            conditions.append("s.content_type IN ('vod', 'series')")
-            exists = "EXISTS" if download_status == "downloaded" else "NOT EXISTS"
-            conditions.append(
-                f"""{exists} (
-                    SELECT 1 FROM download_history dh
-                    WHERE dh.source_id = s.source_id
-                      AND dh.content_type = s.content_type
-                      AND ((s.content_type = 'vod' AND dh.stream_id = s.stream_id)
-                           OR (s.content_type = 'series' AND dh.series_id = s.stream_id))
-                )"""
-            )
+            conditions.append("s.title_key = ?")
+            params.append(tmdb_number(tmdb_search_id) or "")
+        if download_status != "all":
+            sql, extra = self._download_condition(conn, download_status, source)
+            conditions.append(sql)
+            params.extend(extra)
+
+        if rules is not None:
+            register_filter_functions(conn)
+            conditions.append(rules[0])
+            params.extend(rules[1])
 
         where_clause = " AND ".join(conditions)
         rows = conn.execute(
@@ -1390,7 +1785,21 @@ class CacheService:
             params,
         ).fetchall()
 
-        source_names = self._source_names
+        # A title can be in the same group on several sources: count it once.
+        title_counts = {
+            row["grp"]: row["cnt"]
+            for row in conn.execute(
+                f"""
+                SELECT COALESCE(NULLIF(s.group_name, ''), 'Unknown') as grp, COUNT(DISTINCT {TITLE_KEY}) as cnt
+                FROM {from_clause}
+                WHERE {where_clause}
+                GROUP BY grp
+                """,
+                params,
+            )
+        } if content_types != ["live"] else None
+
+        source_names = self.config_service.source_names()
         group_counts: dict[str, int] = {}
         source_set: dict[str, str] = {}
         for row in rows:
@@ -1399,7 +1808,7 @@ class CacheService:
             src_id = row["source_id"]
             if src_id:
                 source_set[src_id] = source_names.get(src_id, "Unknown")
-        return group_counts, source_set
+        return group_counts, source_set, group_counts if title_counts is None else title_counts
 
     def _scope_count(
         self,
@@ -1438,16 +1847,10 @@ class CacheService:
         if group:
             sql += " AND s.group_name = ?"
             params.append(group)
-        if download_status in ("downloaded", "not_downloaded"):
-            sql += " AND s.content_type IN ('vod', 'series')"
-            exists = "EXISTS" if download_status == "downloaded" else "NOT EXISTS"
-            sql += f""" AND {exists} (
-                SELECT 1 FROM download_history dh
-                WHERE dh.source_id = s.source_id
-                  AND dh.content_type = s.content_type
-                  AND ((s.content_type = 'vod' AND dh.stream_id = s.stream_id)
-                       OR (s.content_type = 'series' AND dh.series_id = s.stream_id))
-            )"""
+        if download_status != "all":
+            condition, extra = self._download_condition(conn, download_status, source)
+            sql += f" AND {condition}"
+            params.extend(extra)
         return conn.execute(sql, params).fetchone()["cnt"]
 
     def _get_scope_metadata(
@@ -1458,7 +1861,7 @@ class CacheService:
         category_id: str = "",
         category_mode: str = "manual",
         download_status: str = "all",
-    ) -> tuple[int, dict[str, int], dict[str, str]]:
+    ) -> tuple[int, dict[str, int], dict[str, str], dict[str, int]]:
         """Return baseline totals/facets via the metadata cache.
 
         The generation counter guards against writing aggregates that were
@@ -1469,22 +1872,21 @@ class CacheService:
         types_key = tuple(sorted(content_types))
         category_key = f"{category_mode}:{category_id}" if category_id else ""
         # Keep category_key as the final component for existing cache tooling.
-        key = (types_key, source, group, download_status, category_key)
-        with self._group_counts_lock:
-            entry = self._group_counts_cache.get(key)
-            generation = self._group_counts_generation
-        if entry is not None:
-            return entry["total"], entry["group_counts"], entry["source_set"]
-
         conn = db_connect(self.db_path)
         try:
+            key = (types_key, source, group, self._download_status_key(conn, download_status), category_key)
+            with self._group_counts_lock:
+                entry = self._group_counts_cache.get(key)
+                generation = self._group_counts_generation
+            if entry is not None:
+                return entry["total"], entry["group_counts"], entry["source_set"], entry["title_counts"]
             total = self._scope_count(
                 conn, content_types,
                 source=source, group=group,
                 category_id=category_id, category_mode=category_mode,
                 download_status=download_status,
             )
-            group_counts, source_set = self._query_group_counts(
+            group_counts, source_set, title_counts = self._query_group_counts(
                 conn, content_types,
                 source=source, category_id=category_id, category_mode=category_mode,
                 download_status=download_status,
@@ -1498,18 +1900,47 @@ class CacheService:
                     "total": total,
                     "group_counts": group_counts,
                     "source_set": source_set,
+                    "title_counts": title_counts,
                 }
-        return total, group_counts, source_set
+        return total, group_counts, source_set, title_counts
 
-    def _get_group_counts(self, content_type: str, source: str = "") -> tuple[dict[str, int], dict[str, str]]:
-        """Return baseline group/source metadata via the metadata cache."""
-        _total, group_counts, source_set = self._get_scope_metadata([content_type], source=source)
-        return group_counts, source_set
+    def browse_group_counts_db(
+        self, content_type: str, source: str = "", titles: bool = False, rules: tuple[str, list] | None = None
+    ) -> list[dict]:
+        """Count what each group holds: versions, or titles with all their versions.
 
-    def browse_group_counts_db(self, content_type: str, source: str = "") -> list[dict]:
-        """Aggregate browse groups in SQLite without loading stream rows."""
-        _total, group_counts, _source_set = self._get_scope_metadata([content_type], source=source)
-        return [{"name": name, "count": count} for name, count in sorted(group_counts.items())]
+        With *rules* (see source_rules_predicate), only what they keep.
+        """
+        if rules is None:
+            _total, group_counts, _source_set, title_counts = self._get_scope_metadata([content_type], source=source)
+        else:
+            group_counts, title_counts = self._kept_group_counts(content_type, source, rules)
+        counts = title_counts if titles else group_counts
+        return [{"name": name, "count": count} for name, count in sorted(counts.items())]
+
+    def _kept_group_counts(
+        self, content_type: str, source: str, rules: tuple[str, list]
+    ) -> tuple[dict[str, int], dict[str, int]]:
+        key = (content_type, source, rules[0], json.dumps(rules[1]))
+        with self._group_counts_lock:
+            counts = self._kept_counts_cache.get(key)
+            generation = self._group_counts_generation
+        if counts is None:
+            conn = db_connect(self.db_path)
+            try:
+                group_counts, _sources, title_counts = self._query_group_counts(
+                    conn, [content_type], source=source, rules=rules
+                )
+            finally:
+                conn.close()
+            counts = (group_counts, title_counts)
+            with self._group_counts_lock:
+                if self._group_counts_generation == generation:
+                    if len(self._kept_counts_cache) >= 32:
+                        # Every change of a rule makes a new entry.
+                        self._kept_counts_cache.clear()
+                    self._kept_counts_cache[key] = counts
+        return counts
 
     def _browse_item_from_row(self, row, source_names: dict[str, str]) -> dict:
         """Shape a full (non-slim) streams row into the browse item contract."""
@@ -1517,8 +1948,8 @@ class CacheService:
         rating_val = float(row["rating"]) if row["rating"] else 0.0
 
         item_data = {
-            "name": row["name"],
-            "group": row["group_name"],
+            "name": row["name"] or "Untitled",
+            "group": row["group_name"] or "Unknown",
             "icon": row["icon"] or "",
             "id": str(row["stream_id"]),
             "source_id": src_id,
@@ -1533,47 +1964,346 @@ class CacheService:
             item_data["container_extension"] = row["container_ext"] or "mp4"
         return item_data
 
-    def hydrate_browse_items(self, keys: list[tuple[str, str, str]]) -> list[dict]:
-        """Fetch full browse items for (stream_id, source_id, content_type) keys.
+    @staticmethod
+    def _scope_sql(
+        content_types: list[str],
+        search_mode: str = "",
+        search: str = "",
+        group: str = "",
+        source: str = "",
+        news_days: int = 0,
+        min_rating: float = 0,
+        max_added_days: int = 0,
+        tmdb_search_id: str | None = None,
+        category_id: str = "",
+        category_mode: str = "manual",
+        extra_where_sql: str = "",
+        extra_where_params: list | None = None,
+        download: tuple[str, list] | None = None,
+        start_from: str = "",
+        by_title: bool = False,
+    ) -> tuple[str, str, list]:
+        """The (FROM, WHERE, params) of what Browse is asked to show.
 
-        Preserves the caller's key order; used to rebuild final pages after
-        slim catalog scans without ever materializing the whole catalog.
+        Category scopes are driven by the membership table joined to
+        streams by primary key, so their cost scales with category
+        size rather than catalog size. search_mode selects the
+        two-phase strategy: 'fts' matches stream names via the FTS5
+        index (see app.search), 'group' falls back to a group-name LIKE scan, ''
+        applies no search predicate. ``download`` comes from
+        _download_condition(). ``start_from`` is for a few titles that are
+        already known: "title" or "row", whatever the caller looks them up by.
         """
-        if not keys:
-            return []
+        category_table = "category_cached_items" if category_mode == "automatic" else "category_manual_items"
+        params: list = []
+        if category_id:
+            tables = f"{category_table} ci JOIN streams s"
+            if start_from:
+                # SQLite follows the order of a CROSS JOIN.
+                tables = f"streams s {_BY_TITLE if start_from == 'title' else ''} CROSS JOIN {category_table} ci"
+            from_clause = (
+                f"{tables} ON s.source_id = ci.source_id "
+                "AND s.content_type = ci.content_type "
+                "AND s.stream_id = ci.stream_id"
+            )
+            conditions: list[str] = ["ci.category_id = ?"]
+            params.append(category_id)
+        else:
+            # Left alone, SQLite may read every title from the table itself.
+            whole = not start_from and not (search_mode or news_days > 0 or max_added_days > 0)
+            from_clause = f"streams s {_BY_TITLE}" if by_title and whole or start_from == "title" else "streams s"
+            if len(content_types) == 1:
+                conditions = ["s.content_type = ?"]
+                params.append(content_types[0])
+            else:
+                placeholders = ",".join("?" * len(content_types))
+                conditions = [f"s.content_type IN ({placeholders})"]
+                params.extend(content_types)
+
+        if source:
+            conditions.append("s.source_id = ?")
+            params.append(source)
+        if news_days > 0:
+            conditions.append("s.added >= ?")
+            params.append(int(time.time()) - news_days * 86400)
+        if max_added_days > 0:
+            conditions.append("s.added >= ?")
+            params.append(int(time.time()) - max_added_days * 86400)
+        if tmdb_search_id is not None:
+            # Also finds the versions whose provider sends no number.
+            conditions.append("s.title_key = ?")
+            params.append(tmdb_number(tmdb_search_id) or "")
+        elif search:
+            if search_mode == "fts":
+                conditions.append(
+                    "s.rowid IN (SELECT rowid FROM streams_fts WHERE streams_fts MATCH ?)"
+                )
+                params.append(anywhere_close(search))
+            elif search_mode == "group":
+                conditions.append("lower(s.group_name) LIKE lower(?)")
+                params.append(f"%{search}%")
+        if group:
+            conditions.append("s.group_name = ?")
+            params.append(group)
+        if min_rating > 0:
+            conditions.append("s.rating >= ?")
+            params.append(min_rating)
+        if download:
+            conditions.append(download[0])
+            params.extend(download[1])
+        if extra_where_sql:
+            conditions.append(f"({extra_where_sql})")
+            params.extend(extra_where_params or [])
+        return from_clause, " AND ".join(conditions), params
+
+    def browse_titles_db(
+        self,
+        content_types: list[str],
+        page: int = 1,
+        per_page: int = 50,
+        sort_by: str = "",
+        sort_order: str = "desc",
+        download_status: str = "all",
+        facets: bool = True,
+        **scope: Any,
+    ) -> dict:
+        """One page of titles, each with all its versions that match.
+
+        Pages and total count titles. ``scope`` takes the filters of _scope_sql().
+        A movie is downloaded as soon as one of its versions is. For a series, see
+        _download_condition().
+        Without *facets*, the groups and the sources of the view are not looked for.
+        """
+        if not content_types:
+            return {"items": [], "total": 0, "group_counts": {}, "source_set": {}}
+        descending = sort_order == "desc"
+        direction = "DESC" if descending else "ASC"
+        # The shortest name is the one shown: see _title_from_versions().
+        shown_name = "lower(substr(MIN(printf('%05d', length(s.name)) || s.name), 6))"
+        if sort_by in ("added", "rating"):
+            order = f"MAX(s.{sort_by}) {direction}"
+        elif sort_by == "name":
+            order = f"{shown_name} {direction}"
+        elif scope.get("news_days", 0) > 0:
+            order = "MAX(s.added) DESC"
+        else:
+            order = f"MIN(lower(s.group_name)), {shown_name}"
+        if download_status != "all":
+            content_types = [kind for kind in content_types if kind != "live"]
+        category = scope.get("category_id", "")
+
         conn = db_connect(self.db_path)
-        source_names = self._source_names
-        found: dict[tuple[str, str, str], dict] = {}
         try:
             self._ensure_denormalized(conn)
-            chunk_size = 300
-            for start in range(0, len(keys), chunk_size):
-                chunk = keys[start : start + chunk_size]
-                conditions = " OR ".join(
-                    "(s.stream_id=? AND s.source_id=? AND s.content_type=?)"
-                    for _ in chunk
+            register_filter_functions(conn)
+
+            asked = {name: value for name, value in scope.items() if value and (category or name != "category_mode")}
+            recent = asked.get("news_days") or asked.get("max_added_days")
+            key = (
+                tuple(content_types), order, self._download_status_key(conn, download_status),
+                json.dumps(asked, sort_keys=True), int(time.time() // 3600) if recent else 0, category,
+            )
+            searching = bool(scope.get("search")) and scope.get("tmdb_search_id") is None
+            with self._group_counts_lock:
+                generation = self._group_counts_generation
+                rows = self._title_lists.get(key)
+                if rows is not None:
+                    self._title_lists.move_to_end(key)
+                if not (recent or searching or category or scope.get("tmdb_search_id")):
+                    view = {"sort_by": sort_by, "sort_order": sort_order, "download_status": download_status}
+                    self._recent_views[key[0], order, download_status, key[3]] = [
+                        "browse_titles_db", [content_types], {**view, "per_page": 1, "facets": False, **asked}
+                    ]
+                    self._recent_views.move_to_end((key[0], order, download_status, key[3]))
+                    if len(self._recent_views) > _MOST_RECENT_VIEWS:
+                        self._recent_views.popitem(last=False)
+            if rows is None:
+                rows = self._list_titles(conn, content_types, order, download_status, searching, scope)
+                self._remember_titles(key, rows, generation)
+            total = len(rows)
+            shown = rows[(page - 1) * per_page : page * per_page] if per_page > 0 else rows
+            found_rows = {
+                row["version"]: row
+                for row in conn.execute(
+                    "SELECT rowid AS version, content_type, title_key FROM streams "
+                    "WHERE rowid IN (SELECT value FROM json_each(?))",
+                    (json.dumps(shown.tolist()),),
                 )
-                params: list = []
-                for stream_id, source_id, content_type in chunk:
-                    params.extend([stream_id, source_id, content_type])
-                rows = conn.execute(
-                    f"""
-                    SELECT s.source_id, s.content_type, s.stream_id, s.name,
-                           s.category_id, s.added, s.rating, s.icon, s.tmdb_id,
-                           s.container_ext,
-                           COALESCE(NULLIF(s.group_name, ''), 'Unknown') as group_name
-                    FROM streams s
-                    WHERE {conditions}
-                    """,
-                    params,
-                ).fetchall()
-                for row in rows:
-                    found[(row["stream_id"], row["source_id"], row["content_type"])] = (
-                        self._browse_item_from_row(row, source_names)
+            }
+            keys = [found_rows[row] for row in shown if row in found_rows]
+            versions: dict[tuple[str, str | int], list] = {
+                (row["content_type"], row["title_key"] or row["version"]): [] for row in keys
+            }
+            if keys:
+                source_names = self.config_service.source_names()
+                # A category does not say its types, and the index starts with them.
+                kinds = ", ".join(f"'{kind}'" for kind in sorted({row["content_type"] for row in keys}))
+                # A channel has no title key: it is found by its own row.
+                wanted = (
+                    ("title", "s.title_key", [row["title_key"] for row in keys if row["title_key"]]),
+                    ("row", "s.rowid", [row["version"] for row in keys if not row["title_key"]]),
+                )
+                for search_mode, (start_from, column, values) in product(
+                    ("fts", "group") if searching else ("",), wanted
+                ):
+                    if search_mode == "group" and start_from == "title" and any(versions.values()):
+                        break  # the names had the words
+                    if not values:
+                        continue
+                    from_clause, where, params = self._scope_sql(
+                        content_types, search_mode, start_from=start_from, **scope
                     )
+                    for row in conn.execute(
+                        f"""
+                        SELECT s.rowid AS version, s.title_key, s.source_id, s.content_type, s.stream_id, s.name,
+                               s.added, s.rating, s.icon, s.tmdb_id, s.container_ext,
+                               COALESCE(NULLIF(s.group_name, ''), 'Unknown') AS group_name
+                        FROM {from_clause}
+                        WHERE {where} AND s.content_type IN ({kinds}) AND {column} IN (SELECT value FROM json_each(?))
+                        ORDER BY s.stream_id
+                        """,
+                        [*params, json.dumps(values)],
+                    ):
+                        # The same number can be a movie on this page and a series on another.
+                        found = versions.get((row["content_type"], row["title_key"] or row["version"]))
+                        if found is not None:
+                            found.append(self._browse_item_from_row(row, source_names))
+
+            # The first version is the one proposed: the newest, then the first source.
+            sources = self.config_service.config.get("sources", [])
+            rank = {source.get("id"): at for at, source in enumerate(sources)}
+            for found in versions.values():
+                found.sort(key=lambda item: (-item["added"], rank.get(item["source_id"], len(rank))))
+
+            source_set, group_counts = {}, {}
+            if facets:
+                narrowed = any(scope.get(name) for name in ("news_days", "max_added_days", "tmdb_search_id"))
+                within = {
+                    "source": scope.get("source", ""),
+                    "category_id": scope.get("category_id", ""),
+                    "category_mode": scope.get("category_mode", "manual"),
+                    "download_status": download_status,
+                }
+                if narrowed:
+                    _, source_set, group_counts = self._query_group_counts(
+                        conn, content_types, news_days=scope.get("news_days", 0),
+                        max_added_days=scope.get("max_added_days", 0),
+                        tmdb_search_id=scope.get("tmdb_search_id"), **within,
+                    )
+                else:
+                    _, _, source_set, group_counts = self._get_scope_metadata(
+                        content_types, group=scope.get("group", ""), **within
+                    )
+            return {
+                "items": [self._title_from_versions(found) for found in versions.values() if found],
+                "total": total,
+                "group_counts": group_counts,
+                "source_set": source_set,
+            }
         finally:
             conn.close()
-        return [found[key] for key in keys if key in found]
+
+    def _list_titles(
+        self, conn, content_types: list[str], order: str, download_status: str, searching: bool, scope: dict
+    ) -> array:
+        """Every title of a view, in order, as the row number of one of its versions."""
+        having, having_params = "", []
+        if download_status != "all":
+            some = f"MAX({_ON_DISK})"
+            if download_status == "not_downloaded":
+                having = f"HAVING s.content_type != 'live' AND {some} = 0"
+            else:
+                having_params = [json.dumps(self._complete_series(conn, scope.get("source", "")))]
+                if download_status == "partial":
+                    having = f"HAVING s.content_type = 'series' AND {some} = 1 AND MAX({_IN_LIST}) = 0"
+                else:
+                    having = f"""HAVING s.content_type != 'live'
+                        AND CASE s.content_type WHEN 'series' THEN MAX({_IN_LIST}) ELSE {some} END = 1"""
+        category, mode = scope.get("category_id", ""), scope.get("category_mode", "manual")
+        large = bool(category) and not searching and self._is_large_category(conn, category, mode)
+        rows = array("q")
+        # Groups are only searched when no title has the words in its name.
+        for search_mode in ("fts", "group") if searching else ("",):
+            from_clause, where, params = self._scope_sql(
+                content_types, search_mode, by_title=True, start_from="title" if large else "", **scope
+            )
+            first, first_params = "", []
+            if search_mode == "fts":
+                sql, first_params = closeness(scope["search"])
+                first = f"MIN({sql}), "
+            rows.extend(
+                row[0]
+                for row in conn.execute(
+                    f"SELECT MAX(s.rowid) FROM {from_clause} WHERE {where} "
+                    f"GROUP BY s.content_type, {TITLE_KEY} {having} ORDER BY {first}{order}, s.content_type, {TITLE_KEY}",
+                    params + having_params + first_params,
+                )
+            )
+            if rows:
+                break
+        return rows
+
+    @staticmethod
+    def _is_large_category(conn, category_id: str, mode: str) -> bool:
+        table = "category_cached_items" if mode == "automatic" else "category_manual_items"
+        found = conn.execute(
+            f"SELECT COUNT(*) FROM (SELECT 1 FROM {table} WHERE category_id = ? LIMIT ?)", (category_id, _LARGE_CATEGORY)
+        ).fetchone()[0]
+        return found == _LARGE_CATEGORY
+
+    def category_title_counts(self, rules: tuple[str, list] | list | None = None) -> dict[str, int]:
+        """Titles of each category as Browse shows them: all the versions of a movie count once.
+
+        With *rules* (see source_rules_predicate), only what they keep.
+        """
+        rules_key = json.dumps(rules)
+        with self._group_counts_lock:
+            known, generation = dict(self._category_counts), self._group_counts_generation
+        counts = {}
+        conn = db_connect(self.db_path)
+        try:
+            self._ensure_denormalized(conn)
+            register_filter_functions(conn)
+            for category_id, mode in conn.execute("SELECT id, mode FROM custom_categories").fetchall():
+                key = (rules_key, category_id)
+                if key not in known:
+                    from_clause, where, params = self._scope_sql(
+                        [], category_id=category_id, category_mode=mode,
+                        start_from="title" if self._is_large_category(conn, category_id, mode) else "",
+                        extra_where_sql=rules[0] if rules else "", extra_where_params=rules[1] if rules else None,
+                    )
+                    known[key] = conn.execute(
+                        f"SELECT COUNT(DISTINCT s.content_type || {TITLE_KEY}) FROM {from_clause} WHERE {where}", params
+                    ).fetchone()[0]
+                counts[category_id] = known[key]
+        finally:
+            conn.close()
+        with self._group_counts_lock:
+            if self._group_counts_generation == generation:
+                self._category_counts.update({(rules_key, category_id): count for category_id, count in counts.items()})
+        return counts
+
+    def _remember_titles(self, key: tuple, rows: array, generation: int) -> None:
+        with self._group_counts_lock:
+            if self._group_counts_generation != generation:
+                return
+            self._title_lists[key] = rows
+            size = sum(map(len, self._title_lists.values()))
+            while size > _MOST_LISTED_TITLES and len(self._title_lists) > 1:
+                size -= len(self._title_lists.popitem(last=False)[1])
+
+    @staticmethod
+    def _title_from_versions(versions: list[dict]) -> dict:
+        """What Browse shows of a title, from its versions."""
+        return {
+            "name": min((item["name"] for item in versions), key=lambda name: (len(name), name)),
+            "icon": next((item["icon"] for item in versions if item["icon"]), ""),
+            "items": versions,
+            "count": len(versions),
+            "rating": max(item["rating"] for item in versions),
+            "added": max(item["added"] for item in versions),
+            "tmdb_id": next((number for item in versions if (number := tmdb_number(item.get("tmdb_id")))), None),
+        }
 
     def browse_streams_db(
         self,
@@ -1593,8 +2323,8 @@ class CacheService:
         category_mode: str = "manual",
         extra_where_sql: str = "",
         extra_where_params: list | None = None,
-        _slim: bool = False,
         download_status: str = "all",
+        facets: bool = True,
     ) -> dict:
         """Query streams directly from SQLite with filters, sort and pagination.
 
@@ -1604,12 +2334,8 @@ class CacheService:
 
         extra_where_sql/params inject caller-built predicates (e.g. source
         filter rules) into count and page queries; facets intentionally stay
-        rule-agnostic. _slim skips the wide JSON column entirely for cheap
-        catalog scans; hydrated rows must then be rebuilt by the caller.
+        rule-agnostic.
         """
-        current_time = int(time.time())
-        news_cutoff = current_time - (news_days * 86400) if news_days > 0 else 0
-        added_cutoff = current_time - (max_added_days * 86400) if max_added_days > 0 else 0
         search = search.strip()
         content_types = [content_type] if isinstance(content_type, str) else list(content_type)
         if not content_types:
@@ -1627,7 +2353,7 @@ class CacheService:
         try:
             self._ensure_denormalized(conn)
             if extra_where_sql:
-                register_xf_norm(conn)
+                register_filter_functions(conn)
             # Sorting — group_name/rating are denormalized columns so the
             # default and rating orders walk indexes instead of temp B-trees.
             # rating is never NULL after the backfill, so a bare column
@@ -1654,113 +2380,35 @@ class CacheService:
                 limit_clause = ""
                 limit_params = []
 
-            category_table = (
-                "category_cached_items" if category_mode == "automatic" else "category_manual_items"
+            download = (
+                self._download_condition(conn, download_status, source) if download_status != "all" else None
             )
 
             def build_scope_queries(search_mode: str):
-                """Build count/page SQL for this scope.
-
-                Category scopes are driven by the membership table joined to
-                streams by primary key, so their cost scales with category
-                size rather than catalog size. search_mode selects the
-                two-phase strategy: 'fts' matches stream names via the FTS5
-                index, 'group' falls back to a group-name LIKE scan, ''
-                applies no search predicate.
-                """
-                params: list = []
-                if category_id:
-                    from_clause = (
-                        f"{category_table} ci JOIN streams s "
-                        "ON s.source_id = ci.source_id "
-                        "AND s.content_type = ci.content_type "
-                        "AND s.stream_id = ci.stream_id"
-                    )
-                    conditions: list[str] = ["ci.category_id = ?"]
-                    params.append(category_id)
-                else:
-                    from_clause = "streams s"
-                    if len(content_types) == 1:
-                        conditions = ["s.content_type = ?"]
-                        params.append(content_types[0])
-                    else:
-                        placeholders = ",".join("?" * len(content_types))
-                        conditions = [f"s.content_type IN ({placeholders})"]
-                        params.extend(content_types)
-
-                if source:
-                    conditions.append("s.source_id = ?")
-                    params.append(source)
-                if news_days > 0:
-                    conditions.append("s.added >= ?")
-                    params.append(news_cutoff)
-                if max_added_days > 0:
-                    conditions.append("s.added >= ?")
-                    params.append(added_cutoff)
-                if tmdb_search_id is not None:
-                    # Denormalized column stores first-nonempty(tmdb_id, tmdb),
-                    # matching the legacy json_extract precedence; both plain
-                    # and tmdb:-prefixed stored forms are matched.
-                    conditions.append("(s.tmdb_id = ? OR s.tmdb_id = ?)")
-                    params.extend([tmdb_search_id, f"tmdb:{tmdb_search_id}"])
-                elif search:
-                    if search_mode == "fts":
-                        conditions.append(
-                            "s.rowid IN (SELECT rowid FROM streams_fts WHERE streams_fts MATCH ?)"
-                        )
-                        params.append(_fts_literal_query(search))
-                    elif search_mode == "group":
-                        conditions.append("lower(s.group_name) LIKE lower(?)")
-                        params.append(f"%{search}%")
-                if group:
-                    conditions.append("s.group_name = ?")
-                    params.append(group)
-                if min_rating > 0:
-                    conditions.append("s.rating >= ?")
-                    params.append(min_rating)
-                if download_status in ("downloaded", "not_downloaded"):
-                    conditions.append("s.content_type IN ('vod', 'series')")
-                    exists = "EXISTS" if download_status == "downloaded" else "NOT EXISTS"
-                    conditions.append(
-                        f"""{exists} (
-                            SELECT 1 FROM download_history dh
-                            WHERE dh.source_id = s.source_id
-                              AND dh.content_type = s.content_type
-                              AND ((s.content_type = 'vod' AND dh.stream_id = s.stream_id)
-                                   OR (s.content_type = 'series' AND dh.series_id = s.stream_id))
-                        )"""
-                    )
-                if extra_where_sql:
-                    conditions.append(f"({extra_where_sql})")
-                    params.extend(extra_where_params or [])
-
-                where_clause = " AND ".join(conditions) if conditions else "1=1"
-                if _slim:
-                    data_columns = (
-                        "s.source_id, s.content_type, s.stream_id, s.name, "
-                        "s.category_id, s.added, s.rating, "
-                        "COALESCE(NULLIF(s.group_name, ''), 'Unknown') as group_name"
-                    )
-                else:
-                    data_columns = (
-                        "s.source_id, s.content_type, s.stream_id, s.name, "
-                        "s.category_id, s.added, s.rating, s.icon, s.tmdb_id, "
-                        "s.container_ext, "
-                        "COALESCE(NULLIF(s.group_name, ''), 'Unknown') as group_name"
-                    )
-                count_sql = f"""
-                    SELECT COUNT(*) as cnt
-                    FROM {from_clause}
-                    WHERE {where_clause}
-                """
+                """Build count/page SQL for this scope."""
+                from_clause, where_clause, params = self._scope_sql(
+                    content_types, search_mode, search=search, group=group, source=source,
+                    news_days=news_days, min_rating=min_rating, max_added_days=max_added_days,
+                    tmdb_search_id=tmdb_search_id, category_id=category_id, category_mode=category_mode,
+                    extra_where_sql=extra_where_sql, extra_where_params=extra_where_params,
+                    download=download,
+                )
+                first, first_params = "", []
+                if search_mode == "fts":
+                    sql, first_params = closeness(search)
+                    first = f"{sql}, "
+                count_sql = f"SELECT COUNT(*) as cnt FROM {from_clause} WHERE {where_clause}"
                 data_sql = f"""
-                    SELECT {data_columns}
+                    SELECT s.source_id, s.content_type, s.stream_id, s.name,
+                           s.category_id, s.added, s.rating, s.icon, s.tmdb_id,
+                           s.container_ext,
+                           COALESCE(NULLIF(s.group_name, ''), 'Unknown') as group_name
                     FROM {from_clause}
                     WHERE {where_clause}
-                    ORDER BY {order_clause}
+                    ORDER BY {first}{order_clause}
                     {limit_clause}
                 """
-                return count_sql, data_sql, params
+                return count_sql, data_sql, params, first_params
 
             # Baseline scopes (no narrowing filters, no injected predicates)
             # serve total + facets from the metadata cache; anything else
@@ -1774,7 +2422,7 @@ class CacheService:
                 and not extra_where_sql
             )
             if cacheable_scope:
-                total, group_counts, source_set = self._get_scope_metadata(
+                total, group_counts, source_set, _ = self._get_scope_metadata(
                     content_types,
                     source=source,
                     group=group,
@@ -1782,20 +2430,18 @@ class CacheService:
                     category_mode=category_mode,
                     download_status=download_status,
                 )
-                _, data_sql, qparams = build_scope_queries("")
+                _, data_sql, qparams, _ = build_scope_queries("")
                 rows = conn.execute(data_sql, qparams + limit_params).fetchall()
             else:
                 initial_mode = "fts" if (search and tmdb_search_id is None) else ""
-                count_sql, data_sql, qparams = build_scope_queries(initial_mode)
+                count_sql, data_sql, qparams, first_params = build_scope_queries(initial_mode)
                 rule_key = None
                 if extra_where_sql and initial_mode == "" and not category_id:
-                    import hashlib
-
                     rule_key = (
                         tuple(sorted(content_types)),
                         source,
                         group,
-                        download_status,
+                        self._download_status_key(conn, download_status),
                         hashlib.md5(
                             (extra_where_sql + "\x00" + repr(sorted(map(str, extra_where_params or [])))).encode()
                         ).hexdigest(),
@@ -1808,19 +2454,19 @@ class CacheService:
                     generation_at_read = None
                 if cached_rule_total is not None and generation_at_read == self._group_counts_generation:
                     total = cached_rule_total
-                    _, data_sql, qparams = build_scope_queries("")
+                    _, data_sql, qparams, first_params = build_scope_queries("")
                 else:
                     total = conn.execute(count_sql, qparams).fetchone()["cnt"]
                     # Two-phase search: group-name matches only surface when no
                     # stream name matched the FTS query.
                     if initial_mode == "fts" and total == 0:
-                        count_sql, data_sql, qparams = build_scope_queries("group")
+                        count_sql, data_sql, qparams, first_params = build_scope_queries("group")
                         total = conn.execute(count_sql, qparams).fetchone()["cnt"]
                     if rule_key is not None:
                         with self._group_counts_lock:
                             if self._group_counts_generation == generation_at_read:
                                 self._rule_total_cache[rule_key] = total
-                rows = conn.execute(data_sql, qparams + limit_params).fetchall()
+                rows = conn.execute(data_sql, qparams + first_params + limit_params).fetchall()
                 # Facets never include source-rule predicates by design, so
                 # baseline scopes can reuse the shared metadata cache even
                 # when the item queries carry pushed-down rules.
@@ -1831,8 +2477,10 @@ class CacheService:
                     and tmdb_search_id is None
                     and min_rating <= 0
                 )
-                if facet_cacheable:
-                    _fc_total, group_counts, source_set = self._get_scope_metadata(
+                if not facets:
+                    group_counts, source_set = {}, {}
+                elif facet_cacheable:
+                    _fc_total, group_counts, source_set, _ = self._get_scope_metadata(
                         content_types,
                         source=source,
                         group=group,
@@ -1841,7 +2489,7 @@ class CacheService:
                         download_status=download_status,
                     )
                 else:
-                    group_counts, source_set = self._query_group_counts(
+                    group_counts, source_set, _ = self._query_group_counts(
                         conn,
                         content_types,
                         source=source,
@@ -1854,20 +2502,10 @@ class CacheService:
                     )
 
             # Resolve source names from in-memory config
-            source_names = self._source_names
+            source_names = self.config_service.source_names()
 
             items = []
             for row in rows:
-                if _slim:
-                    items.append({
-                        "id": str(row["stream_id"]),
-                        "name": row["name"] or "",
-                        "group": row["group_name"],
-                        "source_id": row["source_id"],
-                        "content_type": row["content_type"],
-                        "added": row["added"] or 0,
-                    })
-                    continue
                 items.append(self._browse_item_from_row(row, source_names))
 
             total_pages = (total + per_page - 1) // per_page if total > 0 and per_page > 0 else 0
@@ -1990,44 +2628,26 @@ class CacheService:
     def get_source_for_stream(self, stream_id: str, stream_type: str = "live") -> str | None:
         return self._stream_source_map.get(stream_type, {}).get(str(stream_id))
 
-    def get_source_credentials_for_stream(self, stream_id: str, stream_type: str = "live") -> tuple[str, str, str]:
-        source_id = self.get_source_for_stream(stream_id, stream_type)
-        if source_id:
-            source = self.config_service.get_source_by_id(source_id)
-            if source:
-                return (
-                    source.get("host", "").rstrip("/"),
-                    source.get("username", ""),
-                    source.get("password", ""),
-                )
-        config = self.config_service.config
-        sources = config.get("sources", [])
-        if sources:
-            source = sources[0]
-            return (
-                source.get("host", "").rstrip("/"),
-                source.get("username", ""),
-                source.get("password", ""),
-            )
-        xtream = config.get("xtream", {})
-        return (
-            xtream.get("host", "").rstrip("/"),
-            xtream.get("username", ""),
-            xtream.get("password", ""),
-        )
-
     # ------------------------------------------------------------------
     # Upstream fetching
     # ------------------------------------------------------------------
 
     async def fetch_from_upstream(
         self,
+        worker: BackgroundWorker,
         host: str,
         username: str,
         password: str,
         action: str,
         retries: int = 2,
+        on_received: Callable[[int], None] | None = None,
     ) -> dict[str, Any]:
+        """Ask a source for one list. ``on_received(bytes so far)`` is called while it arrives.
+
+        The answer goes straight to a file, which *worker* reads: a list of
+        100,000 titles would freeze every page. The result has the ``full``
+        list and the ``slim`` one.
+        """
         url = f"{host}/player_api.php"
         params = {"username": username, "password": password, "action": action}
         last_error: dict[str, Any] | None = None
@@ -2039,45 +2659,35 @@ class CacheService:
                     raise RuntimeError("HTTP client is not configured")
                 client = await http_client.get_client()
                 async with maybe_background_fetch(self.provider_gate):
-                    response = await client.get(url, params=params)
+                    async with client.stream("GET", url, params=params) as response:
+                        path = worker.new_file()
+                        await save_body(response, path, on_received)
                 elapsed_ms = int((time.time() - start_time) * 1000)
                 if response.status_code == 200:
-                    try:
-                        data = response.json()
-                    except ValueError as exc:
+                    key = next(key for key, _, name in REFRESH_STEP_DEFINITIONS if name == action)
+                    read = await worker.call("read_list", path=path, key=key)
+                    if read.get("error"):
                         last_error = {
-                            "type": "parse_error",
-                            "message": str(exc),
-                            "status_code": 200,
-                            "attempt": attempt + 1,
-                            "duration_ms": elapsed_ms,
-                        }
-                        logger.error(f"Invalid JSON for {action}: {exc} (attempt {attempt + 1}/{retries + 1})")
-                        if attempt < retries:
-                            await asyncio.sleep(2**attempt)
-                        continue
-
-                    if not isinstance(data, list):
-                        last_error = {
-                            "type": "invalid_payload",
-                            "message": f"Expected a list response for {action}",
+                            **read["error"],
                             "status_code": 200,
                             "attempt": attempt + 1,
                             "duration_ms": elapsed_ms,
                         }
                         logger.error(
-                            f"Unexpected payload for {action}: {type(data).__name__} "
-                            f"(attempt {attempt + 1}/{retries + 1})"
+                            f"Unusable answer for {action}: {last_error['message']} "
+                            f"(attempt {attempt + 1}/{retries + 1})",
+                            extra=CONSOLE_ONLY,
                         )
                         if attempt < retries:
                             await asyncio.sleep(2**attempt)
                         continue
 
-                    logger.debug(f"Fetched {action}: {len(data)} items in {elapsed_ms / 1000:.1f}s")
+                    logger.debug(f"Fetched {action}: {read['count']} items in {elapsed_ms / 1000:.1f}s")
                     return {
                         "ok": True,
                         "action": action,
-                        "data": data,
+                        "full": SavedList(read["full"], read["count"]),
+                        "slim": SavedList(read["slim"], read["count"]),
                         "status_code": 200,
                         "duration_ms": elapsed_ms,
                         "attempts": attempt + 1,
@@ -2101,7 +2711,7 @@ class CacheService:
                     "attempt": attempt + 1,
                     "duration_ms": int((time.time() - start_time) * 1000),
                 }
-                logger.error(f"Timeout fetching {action} (attempt {attempt + 1}/{retries + 1})")
+                logger.error(f"Timeout fetching {action} (attempt {attempt + 1}/{retries + 1})", extra=CONSOLE_ONLY)
             except httpx.RemoteProtocolError as e:
                 last_error = {
                     "type": "protocol_error",
@@ -2109,7 +2719,9 @@ class CacheService:
                     "attempt": attempt + 1,
                     "duration_ms": int((time.time() - start_time) * 1000),
                 }
-                logger.error(f"Protocol error fetching {action}: {e} (attempt {attempt + 1}/{retries + 1})")
+                logger.error(
+                    f"Protocol error fetching {action}: {e} (attempt {attempt + 1}/{retries + 1})", extra=CONSOLE_ONLY
+                )
             except httpx.ReadError as e:
                 last_error = {
                     "type": "read_error",
@@ -2117,7 +2729,9 @@ class CacheService:
                     "attempt": attempt + 1,
                     "duration_ms": int((time.time() - start_time) * 1000),
                 }
-                logger.error(f"Read error fetching {action}: {e} (attempt {attempt + 1}/{retries + 1})")
+                logger.error(
+                    f"Read error fetching {action}: {e} (attempt {attempt + 1}/{retries + 1})", extra=CONSOLE_ONLY
+                )
             except httpx.ConnectError as e:
                 last_error = {
                     "type": "connection_error",
@@ -2125,7 +2739,7 @@ class CacheService:
                     "attempt": attempt + 1,
                     "duration_ms": int((time.time() - start_time) * 1000),
                 }
-                logger.error(f"Connection error fetching {action}: {e}")
+                logger.error(f"Connection error fetching {action}: {e}", extra=CONSOLE_ONLY)
                 break
             except Exception as e:
                 last_error = {
@@ -2134,14 +2748,13 @@ class CacheService:
                     "attempt": attempt + 1,
                     "duration_ms": int((time.time() - start_time) * 1000),
                 }
-                logger.error(f"Error fetching {action}: {e}")
+                logger.error(f"Error fetching {action}: {e}", extra=CONSOLE_ONLY)
                 break
             if attempt < retries:
                 await asyncio.sleep(2**attempt)
         return {
             "ok": False,
             "action": action,
-            "data": None,
             "status_code": (last_error or {}).get("status_code"),
             "duration_ms": (last_error or {}).get("duration_ms"),
             "attempts": retries + 1,
@@ -2164,7 +2777,10 @@ class CacheService:
         existing_sources_ref: dict[str, dict],
         total_sources: int,
         progress: dict,
+        worker: BackgroundWorker,
+        full_lists: dict[str, dict[str, SavedList]],
     ) -> tuple[str, dict, bool]:
+        """Fetch the six lists of a source. The whole titles go to *full_lists*, the slim ones are returned."""
         source_id = source.get("id", "default")
         source_name = source.get("name", source_id)
         host = source.get("host", "").rstrip("/")
@@ -2194,28 +2810,42 @@ class CacheService:
             step_result["error"] = None
             step_result["duration_ms"] = None
             step_result["preserved_existing"] = False
+
+            def received(size: int, step: dict = step_result) -> None:
+                step["received"] = size
+                progress["percent"] = max(progress["percent"], self._fetch_percent(progress["source_results"]))
+                self._show_progress(progress)
+
             progress["current_step"] = f"{source_name}: {label}"
             progress["summary"] = self._build_refresh_summary(progress["source_results"], total_sources)
-            progress["percent"] = min(
-                95,
-                int(
-                    (progress["summary"].get("processed_steps", 0) / max(progress["summary"].get("total_steps", 1), 1))
-                    * 100
-                ),
-            )
+            progress["percent"] = max(progress["percent"], self._fetch_percent(progress["source_results"]))
             self.save_refresh_progress(progress)
             logger.info(
                 f"[{source_name}] Step {step_idx + 1}/{len(REFRESH_STEP_DEFINITIONS)}: {label} "
                 f"(progress: {progress['percent']}%)"
             )
 
-            fetch_result = await self.fetch_from_upstream(host, username, password, action)
+            fetch_result = await self.fetch_from_upstream(
+                worker, host, username, password, action, on_received=received
+            )
             step_result["duration_ms"] = fetch_result.get("duration_ms")
             if fetch_result.get("ok"):
-                data = fetch_result.get("data") or []
-                source_cache[cache_key] = data
+                full = fetch_result["full"]
+                if not full and existing_source.get(cache_key):
+                    # Seen when a provider is in trouble: it answers "200 OK"
+                    # with an empty list. Taking it would wipe the catalogue.
+                    fetch_result = {
+                        "ok": False,
+                        "error": {
+                            "type": "empty_response",
+                            "message": "The provider sent an empty list",
+                        },
+                    }
+            if fetch_result.get("ok"):
+                full_lists.setdefault(source_id, {})[cache_key] = full
+                source_cache[cache_key] = await asyncio.to_thread(list, fetch_result["slim"])
                 step_result["status"] = "success"
-                step_result["count"] = len(data)
+                step_result["count"] = len(full)
                 source_updated = True
             else:
                 # Selective rollback: shallow-copy only this step's existing list
@@ -2239,13 +2869,7 @@ class CacheService:
             source_result["counts"] = self._build_source_counts(source_cache)
             source_result["status"] = self._derive_source_status(source_result)
             progress["summary"] = self._build_refresh_summary(progress["source_results"], total_sources)
-            progress["percent"] = min(
-                95,
-                int(
-                    (progress["summary"].get("processed_steps", 0) / max(progress["summary"].get("total_steps", 1), 1))
-                    * 100
-                ),
-            )
+            progress["percent"] = max(progress["percent"], self._fetch_percent(progress["source_results"]))
             self.save_refresh_progress(progress)
 
         if source_updated:
@@ -2265,9 +2889,26 @@ class CacheService:
         try:
             task.result()
         except asyncio.CancelledError:
+            self._waiting_refresh = None
             logger.info("Cache refresh task cancelled")
         except Exception:
             logger.exception("Unhandled exception in cache refresh task")
+        self._start_waiting_refresh()
+
+    def _start_waiting_refresh(self) -> None:
+        if self._waiting_refresh is not None:
+            (callback,), self._waiting_refresh = self._waiting_refresh, None
+            self.start_refresh(callback)
+
+    def refresh_after_change(self, on_cache_refreshed=None) -> bool:
+        """Refresh now, or as soon as the current work ends: it started with the old accounts.
+
+        Returns whether the refresh started now.
+        """
+        if self.start_refresh(on_cache_refreshed):
+            return True
+        self._waiting_refresh = (on_cache_refreshed,)
+        return False
 
     def start_refresh(self, on_cache_refreshed=None) -> bool:
         """Start one background refresh task, returning whether it was started."""
@@ -2320,6 +2961,11 @@ class CacheService:
     async def cancel_refresh(self, reason: str = "Cancelled by user") -> bool:
         """Cancel the active refresh and wait until no refresh work remains."""
         task = self._refresh_task
+        if task is not None and not task.done() and self._guide_task is not None:
+            self._guide_task.cancel()
+            await asyncio.wait([task])
+            journal("cache", "TV guide refresh stopped", {"reason": reason}, "warning")
+            return True
         if task is not None and not task.done():
             self._refresh_cancel_requested = True
             self._refresh_cancel_reason = reason
@@ -2333,6 +2979,7 @@ class CacheService:
             finally:
                 self._refresh_cancel_requested = False
                 self._refresh_cancel_reason = ""
+            journal("cache", "Cache refresh cancelled", {"reason": reason}, "warning")
             return True
 
         progress = self.load_refresh_progress()
@@ -2349,7 +2996,58 @@ class CacheService:
             logger.info("Refresh already running, skipping")
             return False
         async with self._refresh_lock:
-            return await self._refresh_cache_locked(on_cache_refreshed)
+            refreshed = await self._refresh_cache_locked(on_cache_refreshed)
+        if refreshed and not self._after_refresh_started:
+            self._start_after_refresh()
+        self._after_refresh_started = False
+        return refreshed
+
+    def _start_after_refresh(self) -> None:
+        if self.after_refresh is None:
+            return
+        self._after_refresh_started = True
+        # Not awaited: it may have to wait for downloads.
+        task = asyncio.create_task(self.after_refresh())
+        self.after_refresh_tasks.add(task)
+        task.add_done_callback(self.after_refresh_tasks.discard)
+
+    async def _refresh_guide(self, progress: dict) -> None:
+        """Bring the TV guide up to date, as the last part of a refresh. The catalogue is already in use."""
+        guides = {result["source_id"]: result["guide"] for result in progress["source_results"]}
+        start = _PREPARED_PERCENT * self._catalogue_share
+
+        def tell(what: str, source_id: str, value: float) -> None:
+            if what == "merged":
+                share = _GUIDE_DOWNLOAD_SHARE + (1 - _GUIDE_DOWNLOAD_SHARE) * value
+            else:
+                guide = guides.get(source_id, {})
+                if what == "received":
+                    guide.update(status="running", received=int(value))
+                else:
+                    guide["status"] = "success" if value else "failed"
+                share = _GUIDE_DOWNLOAD_SHARE * sum(
+                    1 if guide["status"] in ("success", "failed")
+                    else min(0.95, guide["received"] / guide["expected"]) if guide["expected"]
+                    else 0
+                    for guide in guides.values()
+                ) / max(len(guides), 1)
+            progress["percent"] = max(progress["percent"], int(start + share * (99 - start)))
+            self._show_progress(progress)
+
+        progress["phase"] = "guide"
+        progress["current_source_name"] = ""
+        progress["current_step"] = "Updating the TV guide"
+        progress["percent"] = max(progress["percent"], int(start))
+        self.save_refresh_progress(progress)
+        announce("cache")  # the new titles are there
+        # A task of its own: stopping it leaves the refresh as it is, complete.
+        self._guide_task = asyncio.create_task(self.epg_service.refresh_epg_cache(tell))
+        try:
+            await asyncio.wait([self._guide_task])
+        finally:
+            self._guide_task.cancel()
+            await asyncio.wait([self._guide_task])
+            self._guide_task = None
 
     async def _refresh_cache_locked(self, on_cache_refreshed=None) -> bool:
         """Refresh all cached data from all configured sources.
@@ -2477,6 +3175,7 @@ class CacheService:
 
         config = self.config_service.config
         sources = config.get("sources", [])
+        uses_source_list = bool(sources)
 
         # Backward compat
         if not sources and config.get("xtream", {}).get("host"):
@@ -2539,14 +3238,27 @@ class CacheService:
             sid: src.get("last_refresh") for sid, src in raw_sources.items()
         }
 
+        expected = self._expected_sizes(existing_progress.get("source_results", []))
         source_results = [
             self._build_source_result(
                 source.get("id", "default"),
                 source.get("name", source.get("id", "default")),
                 existing_last_refresh.get(source.get("id", "default")),
+                expected,
             )
             for source in enabled_sources
         ]
+        guide_is_due = self.epg_service is not None and self.epg_service.is_refresh_due()
+        self._catalogue_share = _SHARE_BEFORE_GUIDE if guide_is_due else 1.0
+        self._after_refresh_started = False
+        for result in source_results:
+            before = next((r for r in existing_progress["source_results"] if r.get("source_id") == result["source_id"]), {})
+            guide = before.get("guide") or {}
+            result["guide"] = {
+                "status": "pending" if guide_is_due else "skipped",
+                "received": 0,
+                "expected": (guide.get("received") if guide.get("status") == "success" else guide.get("expected")) or 0,
+            }
         progress = self._normalise_refresh_progress(
             {
                 "in_progress": True,
@@ -2577,6 +3289,8 @@ class CacheService:
         any_source_updated = False
         persistence_failed = False
         final_status = "failed"
+        worker = BackgroundWorker(self.data_dir)
+        full_lists: dict[str, dict[str, SavedList]] = {}
 
         try:
             tasks = [
@@ -2587,6 +3301,8 @@ class CacheService:
                     raw_sources,
                     total_sources,
                     progress,
+                    worker,
+                    full_lists,
                 )
                 for source_idx, source in enumerate(enabled_sources)
             ]
@@ -2605,7 +3321,42 @@ class CacheService:
             partial_sources = summary.get("partial_sources", 0)
 
             if new_sources_cache or existing_source_ids:
+                names = {source.get("id", "default"): source.get("name", "") for source in enabled_sources}
+
+                def saved(source_id: str, share: float) -> None:
+                    progress["current_source_name"] = names.get(source_id, "")
+                    progress["percent"] = int(
+                        (_FETCHED_PERCENT + share * (_SAVED_PERCENT - _FETCHED_PERCENT)) * self._catalogue_share
+                    )
+                    self._show_progress(progress)
+
+                def prepared(kind: str, share: float) -> None:
+                    started = progress["phase"] == "browse"
+                    progress["phase"] = "browse"
+                    progress["current_source_name"] = _KIND_NAMES.get(kind, "")
+                    progress["current_step"] = "Preparing Browse"
+                    progress["percent"] = int(
+                        (_SAVED_PERCENT + share * (_PREPARED_PERCENT - _SAVED_PERCENT)) * self._catalogue_share
+                    )
+                    if started:
+                        self._show_progress(progress)
+                    else:
+                        self.save_refresh_progress(progress)
+
+                progress["phase"] = "saving"
+                progress["current_source_name"] = ""
+                progress["current_step"] = "Saving the catalogue"
+                progress["percent"] = int(_FETCHED_PERCENT * self._catalogue_share)
+                self.save_refresh_progress(progress)
                 async with self._cache_lock:
+                    if uses_source_list:
+                        # A source may have been deleted while its lists were loading.
+                        configured = {source.get("id", "default") for source in self.config_service.config["sources"]}
+                        new_sources_cache = {
+                            source_id: source_cache
+                            for source_id, source_cache in new_sources_cache.items()
+                            if source_id in configured
+                        }
                     self._api_cache["sources"] = new_sources_cache
                     # Always update last_refresh so the UI shows the most recent
                     # attempt time. The last_refresh_outcome field distinguishes
@@ -2616,30 +3367,30 @@ class CacheService:
                 await self.rebuild_stream_source_map()
                 await asyncio.to_thread(self._rebuild_stream_index)
                 try:
-                    await self.save_cache_to_disk_async()
+                    await self.save_cache_to_disk_async(worker, full_lists, saved)
                 except Exception:
                     persistence_failed = True
                     raise
-                finally:
-                    # Persistence failures must not leave the full upstream
-                    # payload resident in the long-lived in-memory cache.
-                    await asyncio.to_thread(self._slim_cache_in_memory)
-                    await asyncio.to_thread(self._inject_source_info)
-                    await asyncio.to_thread(self._rebuild_stream_index)
 
-                if self._refresh_cancel_requested:
-                    raise asyncio.CancelledError
-
-                if on_cache_refreshed and any_source_updated:
-                    progress["in_progress"] = True
-                    progress["phase"] = "categories"
-                    progress["current_source"] = total_sources
-                    progress["current_source_name"] = "Browse categories"
-                    progress["current_step"] = "Refreshing configured browse categories..."
-                    progress["percent"] = 95
-                    progress["summary"] = summary
-                    await self.save_refresh_progress_async(progress, force=True)
-                    await on_cache_refreshed()
+                try:
+                    if self._refresh_cancel_requested:
+                        raise asyncio.CancelledError
+                    if on_cache_refreshed and any_source_updated:
+                        progress["in_progress"] = True
+                        progress["phase"] = "categories"
+                        progress["current_source"] = total_sources
+                        progress["current_source_name"] = "Browse categories"
+                        progress["current_step"] = "Refreshing configured browse categories..."
+                        progress["percent"] = int(_SAVED_PERCENT * self._catalogue_share)
+                        progress["summary"] = summary
+                        await self.save_refresh_progress_async(progress, force=True)
+                        await on_cache_refreshed()
+                except BaseException:
+                    self.invalidate_group_counts_cache()
+                    raise
+                # After the categories, to have them too.
+                self.stop_preparing()
+                await self.prepare_browse(worker, replace=True, on_progress=prepared)
 
                 if failed_sources or partial_sources:
                     final_status = "partial" if any_source_updated or partial_sources else "failed"
@@ -2663,6 +3414,10 @@ class CacheService:
                 if failed_steps:
                     details["failed_steps"] = failed_steps
                 await self._log_activity(level, msg, details)
+                if guide_is_due:
+                    if final_status != "failed":
+                        self._start_after_refresh()
+                    await self._refresh_guide(progress)
             else:
                 logger.warning("Refresh completed but no data was fetched from any source")
                 await self._log_activity("error", "Cache refresh failed — no data fetched from any source")
@@ -2671,13 +3426,14 @@ class CacheService:
                     self._api_cache["last_refresh"] = datetime.now(timezone.utc).isoformat()
                 final_status = "failed"
         except Exception as exc:
-            logger.error(f"Cache refresh failed unexpectedly: {exc}")
+            logger.error(f"Cache refresh failed unexpectedly: {exc}", extra=CONSOLE_ONLY)
             await self._log_activity("error", f"Cache refresh failed unexpectedly: {exc}")
             progress["last_error"] = progress.get("last_error") or str(exc)
             final_status = "failed" if persistence_failed else ("partial" if any_source_updated else "failed")
             async with self._cache_lock:
                 self._api_cache["refresh_in_progress"] = False
         finally:
+            await worker.close()
             current_task = asyncio.current_task()
             cancelled = self._refresh_cancel_requested or (current_task is not None and current_task.cancelling())
             async with self._cache_lock:
@@ -2746,14 +3502,22 @@ class CacheService:
             self._stream_source_map = {"live": {}, "vod": {}, "series": {}}
         self._stream_index = {}
         self._source_names = {}
+        self.stop_preparing()
         self.invalidate_group_counts_cache()
+        async with self._db_write_lock:
+            forget_views(self.data_dir)
+            await asyncio.to_thread(self._clear_catalogue_in_db)
+        self.invalidate_group_counts_cache()  # what was asked for meanwhile
+        announce("cache")
+        journal("cache", "Catalogue cleared", level="warning")
+
+    def _clear_catalogue_in_db(self) -> None:
         conn = db_connect(self.db_path)
         try:
-            conn.execute("DELETE FROM streams")
-            conn.execute("DELETE FROM source_categories")
-            conn.execute("DELETE FROM source_last_refresh")
-            conn.execute("DELETE FROM cache_meta")
+            for table in ("stream_order", "source_categories", "source_last_refresh", "cache_meta"):
+                conn.execute(f"DELETE FROM {table}")
             conn.commit()
+            self._delete_streams(conn, [row[0] for row in conn.execute("SELECT rowid FROM streams")], None)
         except Exception as e:
             logger.error(f"Failed to clear cache in DB: {e}")
         finally:

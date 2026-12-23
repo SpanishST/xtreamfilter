@@ -18,28 +18,28 @@ Async (category pattern-refresh hot-path):
 """
 from __future__ import annotations
 
-import re
-import sqlite3
+import asyncio
 import logging
+import os
+import sqlite3
+from collections.abc import Sequence
+from contextlib import closing
+
+from app.title_keys import fill_title_keys
 
 logger = logging.getLogger(__name__)
 
 DB_NAME = "app.db"
 
 
+def data_folder() -> str:
+    """Where the application keeps its data."""
+    return os.environ.get("DATA_DIR", "/data" if os.path.exists("/data") else "./data")
+
+
 # ---------------------------------------------------------------------------
 # Low-level connection helpers
 # ---------------------------------------------------------------------------
-
-def _regexp(pattern: str, value: str | None) -> bool:
-    """SQLite user function: REGEXP(pattern, string)."""
-    if value is None:
-        return False
-    try:
-        return bool(re.search(pattern, value))
-    except re.error:
-        return False
-
 
 def db_connect(db_path: str) -> sqlite3.Connection:
     """Return a synchronous :class:`sqlite3.Connection` tuned for performance.
@@ -57,7 +57,6 @@ def db_connect(db_path: str) -> sqlite3.Connection:
     # RSS grows solely with pages actually touched.
     conn.execute("PRAGMA mmap_size=1073741824")
     conn.execute("PRAGMA recursive_triggers=ON")
-    conn.create_function("regexp", 2, _regexp)
     return conn
 
 
@@ -69,17 +68,12 @@ async def _pragma_setup_async(conn) -> None:
     await conn.execute("PRAGMA cache_size=-32768")
     await conn.execute("PRAGMA mmap_size=1073741824")
     await conn.execute("PRAGMA recursive_triggers=ON")
-    await conn.create_function("regexp", 2, _regexp)
 
 
 async def adb_connect(db_path: str) -> aiosqlite.Connection:
     """Return an async :class:`aiosqlite.Connection` tuned for performance.
 
-    Usage::
-
-        async with adb_connect(db_path) as conn:
-            await conn.execute(...)
-            await conn.commit()
+    For reading only: use :func:`db_write` to write.
     """
     import aiosqlite
     conn = await aiosqlite.connect(db_path, timeout=30)
@@ -88,47 +82,29 @@ async def adb_connect(db_path: str) -> aiosqlite.Connection:
     return conn
 
 
-class adb_transaction:
-    """Async context manager for transactional SQLite operations.
+async def db_write(db_path: str, sql: str, params: Sequence = (), *, many: bool = False) -> int:
+    """Run one write statement in a thread, from the opening to the commit. Returns the number of rows.
 
-    Usage::
-
-        async with adb_transaction(conn) as tx:
-            await tx.execute(...)
-        # auto-commits on success, rolls back on exception
-
-    Or with a db_path directly::
-
-        async with adb_transaction(db_path) as tx:
-            await tx.execute(...)
+    Not with an async connection: it needs the event loop between the statement
+    and the commit, while it holds the database. A route that saves on the event
+    loop at that moment waits for the database, and both wait for each other.
     """
 
-    def __init__(self, conn_or_path):
-        if isinstance(conn_or_path, str):
-            self._db_path = conn_or_path
-            self.conn: aiosqlite.Connection | None = None
-        else:
-            self._db_path = None
-            self.conn = conn_or_path
-        self._committed = False
+    def write() -> int:
+        with closing(db_connect(db_path)) as conn:
+            cursor = conn.executemany(sql, params) if many else conn.execute(sql, params)
+            conn.commit()
+            return cursor.rowcount
 
-    async def __aenter__(self) -> aiosqlite.Connection:
-        if self.conn is None:
-            self.conn = await adb_connect(self._db_path)
-        return self.conn
-
-    async def __aexit__(self, exc_type, exc_val, exc_tb) -> bool | None:
-        if self.conn is None:
-            return False
-        try:
-            if exc_type is not None:
-                await self.conn.rollback()
-                return False
-            await self.conn.commit()
-            self._committed = True
-            return False
-        finally:
-            await self.conn.close()
+    writing = asyncio.ensure_future(asyncio.to_thread(write))
+    try:
+        return await asyncio.shield(writing)
+    except asyncio.CancelledError:
+        # A thread cannot be stopped: let it end, or it could undo what the caller saves next.
+        await asyncio.wait({writing})
+        if not writing.cancelled():
+            writing.exception()  # taken, so that nobody reports it as forgotten
+        raise
 
 
 def _row_to_dict(row: aiosqlite.Row) -> dict:
@@ -158,6 +134,7 @@ CREATE TABLE IF NOT EXISTS source_last_refresh (
 -- 'group_name'/'rating' are denormalised from source_categories/data JSON so that
 -- browse sorting/filtering can use plain indexes instead of joins and json_extract.
 -- 'data' holds the full upstream JSON blob so no API signature changes.
+-- 'title_key' is shared by the versions of one title: see app/title_keys.py.
 CREATE TABLE IF NOT EXISTS streams (
     source_id    TEXT NOT NULL,
     content_type TEXT NOT NULL,
@@ -171,23 +148,34 @@ CREATE TABLE IF NOT EXISTS streams (
     icon         TEXT,
     tmdb_id      TEXT,
     container_ext TEXT,
+    name_key     TEXT,
+    title_key    TEXT,
     PRIMARY KEY (source_id, content_type, stream_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_streams_source_ct
-    ON streams (source_id, content_type);
-CREATE INDEX IF NOT EXISTS idx_streams_source_ct_cat
-    ON streams (source_id, content_type, category_id);
-CREATE INDEX IF NOT EXISTS idx_streams_name_lower
-    ON streams (lower(name));
-CREATE INDEX IF NOT EXISTS idx_streams_ct
-    ON streams (content_type);
+-- Dropped: the primary key and the (content_type, ...) indexes below already
+-- cover what these did, and each one slowed every catalogue save.
+DROP INDEX IF EXISTS idx_streams_source_ct;
+DROP INDEX IF EXISTS idx_streams_source_ct_cat;
+DROP INDEX IF EXISTS idx_streams_name_lower;
+DROP INDEX IF EXISTS idx_streams_ct;
+DROP INDEX IF EXISTS idx_streams_tmdb;
 CREATE INDEX IF NOT EXISTS idx_streams_ct_added
     ON streams (content_type, added);
 CREATE INDEX IF NOT EXISTS idx_streams_ct_name
     ON streams (content_type, lower(name));
 -- Created after column upgrades in init_db() because older databases gain
 -- group_name/rating through _apply_column_upgrades(), which runs post-schema.
+
+-- The provider's own order of a catalogue, and its "num" fields. Both move for
+-- thousands of titles whenever one is added, so they are kept out of streams:
+-- {"ids": [...], "nums": [...]}.
+CREATE TABLE IF NOT EXISTS stream_order (
+    source_id    TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    data         TEXT NOT NULL,
+    PRIMARY KEY (source_id, content_type)
+);
 
 CREATE TABLE IF NOT EXISTS source_categories (
     source_id     TEXT NOT NULL,
@@ -215,7 +203,8 @@ END;
 CREATE TRIGGER IF NOT EXISTS streams_ad AFTER DELETE ON streams BEGIN
     INSERT INTO streams_fts(streams_fts, rowid, name) VALUES('delete', old.rowid, old.name);
 END;
-CREATE TRIGGER IF NOT EXISTS streams_au AFTER UPDATE ON streams BEGIN
+DROP TRIGGER IF EXISTS streams_au;
+CREATE TRIGGER streams_au AFTER UPDATE OF name ON streams WHEN old.name IS NOT new.name BEGIN
     INSERT INTO streams_fts(streams_fts, rowid, name) VALUES('delete', old.rowid, old.name);
     INSERT INTO streams_fts(rowid, name) VALUES (new.rowid, new.name);
 END;
@@ -386,6 +375,14 @@ CREATE INDEX IF NOT EXISTS idx_download_history_series
 CREATE INDEX IF NOT EXISTS idx_download_history_completed_at
     ON download_history (completed_at DESC);
 
+-- How many episodes a source has of a series, as last seen.
+CREATE TABLE IF NOT EXISTS series_episode_totals (
+    source_id TEXT NOT NULL,
+    series_id TEXT NOT NULL,
+    total     INTEGER NOT NULL,
+    PRIMARY KEY (source_id, series_id)
+) WITHOUT ROWID;
+
 -- ── Monitored series ──────────────────────────────────────────────────────
 
 CREATE TABLE IF NOT EXISTS monitored_series (
@@ -494,6 +491,23 @@ CREATE TABLE IF NOT EXISTS epg_meta (
 
 INSERT OR IGNORE INTO epg_meta (id, last_refresh) VALUES (1, NULL);
 
+-- ── Account of the web UI ────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS users (
+    id            INTEGER PRIMARY KEY,
+    email         TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    created_at    TEXT NOT NULL
+);
+
+-- Browsers signed in. Only a hash of what their cookie holds.
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id    INTEGER NOT NULL
+               REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
+);
+
 -- ── Activity logs ────────────────────────────────────────────────────────
 
 CREATE TABLE IF NOT EXISTS activity_logs (
@@ -543,8 +557,10 @@ def init_db(db_path: str) -> None:
         _apply_column_upgrades(conn)
         _backfill_cart_order(conn)
         _backfill_download_history(conn)
-        _create_denormalized_browse_indexes(conn)
+        conn.execute(_UNFILLED_INDEX)
         _backfill_streams_denormalized(conn)
+        fill_title_keys(conn)
+        _create_denormalized_browse_indexes(conn)
         conn.commit()
         logger.info(f"Database initialised at {db_path}")
     finally:
@@ -562,7 +578,21 @@ _BROWSE_DENORMALIZED_INDEXES: list[tuple[str, str]] = [
         "CREATE INDEX IF NOT EXISTS idx_streams_ct_rating "
         "ON streams (content_type, rating, source_id, stream_id)",
     ),
+    # Holds all that Browse needs to sort and filter titles: grouping a whole
+    # catalogue never reads the table itself.
+    (
+        "idx_streams_title",
+        "CREATE INDEX IF NOT EXISTS idx_streams_title "
+        "ON streams (content_type, title_key, added, rating, source_id, stream_id, name, group_name)",
+    ),
 ]
+
+# The titles saved by an older version, normally none: finding them must not
+# read the whole catalogue at every start.
+_UNFILLED_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_streams_unfilled ON streams (content_type) "
+    "WHERE group_name IS NULL OR icon IS NULL OR container_ext IS NULL OR name_key IS NULL"
+)
 
 
 def _create_denormalized_browse_indexes(conn: sqlite3.Connection) -> None:
@@ -633,6 +663,9 @@ _COLUMN_UPGRADES: list[tuple[str, str, str]] = [
     ("monitored_series", "canonical_name", "TEXT"),
     ("monitored_series", "custom_category_ids", "TEXT"),
     ("monitored_movies", "custom_category_ids", "TEXT"),
+    ("monitored_movies", "cart_item_id", "TEXT"),
+    ("monitored_movies", "use_source_filters", "INTEGER NOT NULL DEFAULT 0"),
+    ("monitored_series", "baseline_pending", "TEXT"),
     ("refresh_progress", "status", "TEXT NOT NULL DEFAULT 'idle'"),
     ("refresh_progress", "phase", "TEXT NOT NULL DEFAULT 'sources'"),
     ("refresh_progress", "source_results", "TEXT NOT NULL DEFAULT '[]'"),
@@ -652,6 +685,8 @@ _COLUMN_UPGRADES: list[tuple[str, str, str]] = [
     ("streams", "icon", "TEXT"),
     ("streams", "tmdb_id", "TEXT"),
     ("streams", "container_ext", "TEXT"),
+    ("streams", "name_key", "TEXT"),
+    ("streams", "title_key", "TEXT"),
 ]
 
 

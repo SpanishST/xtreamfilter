@@ -1,4 +1,4 @@
-"""Player API routes — stream info, remux proxy for in-browser playback."""
+"""Player API routes — stream info and conversion for in-browser playback."""
 from __future__ import annotations
 
 import asyncio
@@ -12,9 +12,11 @@ from app.dependencies import (
     get_cache_service,
     get_config_service,
 )
+from app.player_log import note_stream
 from app.services.cache_service import CacheService
 from app.services.config_service import ConfigService
-from app.services.stream_service import proxy_stream, remux_stream, transcode_stream
+from app.services.stream_service import proxy_stream, transcode_stream
+from app.services.xtream_service import encode_virtual_id
 
 logger = logging.getLogger(__name__)
 
@@ -142,10 +144,10 @@ async def _probe_audio_tracks(upstream_url: str) -> list[dict]:
             await _cleanup_probe_process(proc)
 
 
-@router.get("/info/{content_type}/{source_index}/{stream_id}")
+@router.get("/info/{content_type}/{source_number}/{stream_id}")
 async def get_player_info(
     content_type: str,
-    source_index: int,
+    source_number: int,
     stream_id: int,
     ext: str = "ts",
     cfg: ConfigService = Depends(get_config_service),
@@ -155,13 +157,11 @@ async def get_player_info(
 
     Response:
         stream_url: proxied stream URL (always via proxy, never redirect)
-        remux_url: remux endpoint URL (for non-native formats)
         format: detected format (ts, mp4, mkv, m3u8, ...)
-        needs_remux: whether the browser needs the remux endpoint
         content_type: live / vod / series
         epg_channel_id: EPG channel ID for live streams (if available)
     """
-    source = cfg.get_source_by_index(source_index)
+    source = cfg.get_source_by_number(source_number)
     if not source:
         return Response(content="Source not found", status_code=404)
 
@@ -170,16 +170,13 @@ async def get_player_info(
 
     # Build the proxy stream URL (always proxied for in-browser playback / CORS)
     if content_type == "live":
-        stream_url = f"/merged/live/user/pass/{source_index * 10_000_000 + stream_id}.{fmt}"
+        stream_url = f"/merged/live/user/pass/{encode_virtual_id(source_number, stream_id)}.{fmt}"
     elif content_type == "vod":
-        stream_url = f"/merged/movie/user/pass/{source_index * 10_000_000 + stream_id}.{fmt}"
+        stream_url = f"/merged/movie/user/pass/{encode_virtual_id(source_number, stream_id)}.{fmt}"
     elif content_type == "series":
-        stream_url = f"/merged/series/user/pass/{source_index * 10_000_000 + stream_id}.{fmt}"
+        stream_url = f"/merged/series/user/pass/{encode_virtual_id(source_number, stream_id)}.{fmt}"
     else:
         return Response(content="Invalid content type", status_code=400)
-
-    needs_remux = False  # deprecated — always transcode non-native formats
-    remux_url = None
 
     # Find EPG channel ID for live streams
     epg_channel_id = None
@@ -212,9 +209,7 @@ async def get_player_info(
 
     return {
         "stream_url": stream_url,
-        "remux_url": remux_url,
         "format": fmt,
-        "needs_remux": needs_remux,
         "content_type": content_type,
         "epg_channel_id": epg_channel_id,
         "duration": duration,
@@ -224,36 +219,14 @@ async def get_player_info(
 
 
 # ------------------------------------------------------------------
-# Remux endpoint — ffmpeg remux to fMP4 for non-native containers
-# ------------------------------------------------------------------
-
-@router.get("/remux/{content_type}/{source_index}/{stream_id}")
-async def player_remux_stream(
-    request: Request,
-    content_type: str,
-    source_index: int,
-    stream_id: int,
-    ext: str = "mkv",
-    cfg: ConfigService = Depends(get_config_service),
-):
-    """Remux a stream through ffmpeg to fragmented MP4 for browser playback."""
-    source = cfg.get_source_by_index(source_index)
-    if not source:
-        return Response(content="Source not found", status_code=404)
-
-    upstream_url = _build_upstream_url(source, content_type, stream_id, ext)
-    return await remux_stream(upstream_url, request)
-
-
-# ------------------------------------------------------------------
 # Transcode endpoint — ffmpeg H.265→H.264 for HEVC streams
 # ------------------------------------------------------------------
 
-@router.get("/transcode/{content_type}/{source_index}/{stream_id}")
+@router.get("/transcode/{content_type}/{source_number}/{stream_id}")
 async def player_transcode_stream(
     request: Request,
     content_type: str,
-    source_index: int,
+    source_number: int,
     stream_id: int,
     ext: str = "ts",
     audio_only: bool = False,
@@ -275,11 +248,12 @@ async def player_transcode_stream(
         audio_track: 0-based audio stream index to select (via -map 0:a:<idx>).
                      -1 means use ffmpeg default (first audio).
     """
-    source = cfg.get_source_by_index(source_index)
+    source = cfg.get_source_by_number(source_number)
     if not source:
         return Response(content="Source not found", status_code=404)
 
     upstream_url = _build_upstream_url(source, content_type, stream_id, ext)
+    note_stream(request, source, content_type, stream_id)
     is_live = content_type == "live"
     return await transcode_stream(
         upstream_url, request, is_live=is_live,
@@ -292,17 +266,17 @@ async def player_transcode_stream(
 # Force-proxied stream for the player (always proxy, even if global proxy is off)
 # ------------------------------------------------------------------
 
-@router.get("/stream/{content_type}/{source_index}/{stream_id}")
+@router.get("/stream/{content_type}/{source_number}/{stream_id}")
 async def player_proxy_stream(
     request: Request,
     content_type: str,
-    source_index: int,
+    source_number: int,
     stream_id: int,
     ext: str = "",
     cfg: ConfigService = Depends(get_config_service),
 ):
     """Always-proxied stream endpoint for in-browser playback (bypasses global proxy toggle)."""
-    source = cfg.get_source_by_index(source_index)
+    source = cfg.get_source_by_number(source_number)
     if not source:
         return Response(content="Source not found", status_code=404)
 
@@ -310,5 +284,6 @@ async def player_proxy_stream(
         ext = "ts" if content_type == "live" else "mp4"
 
     upstream_url = _build_upstream_url(source, content_type, stream_id, ext)
+    note_stream(request, source, content_type, stream_id)
     stream_type = "live" if content_type == "live" else content_type
     return await proxy_stream(upstream_url, request, stream_type=stream_type)

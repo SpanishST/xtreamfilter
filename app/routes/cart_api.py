@@ -178,17 +178,12 @@ async def remove_from_cart(
     cart: CartService = Depends(get_cart_service),
     log_service: LogService = Depends(get_log_service),
 ):
-    removed_name = "Unknown"
-    original_len = len(cart._download_cart)
-    for i in cart._download_cart:
-        if i.get("id") == item_id:
-            removed_name = i.get("name", "Unknown")
-            break
-    cart._download_cart[:] = [i for i in cart._download_cart if i.get("id") != item_id]
-    if len(cart._download_cart) == original_len:
+    removed = cart.remove_item(item_id)
+    if removed is None:
         return JSONResponse(status_code=404, content={"error": "Item not found"})
-    cart.save_cart()
-    await log_service.log("cart", "info", f"Removed from cart: {removed_name}", {"item_id": item_id})
+    await log_service.log(
+        "cart", "info", f"Removed from cart: {removed.get('name', 'Unknown')}", {"item_id": item_id}
+    )
     return {"status": "ok"}
 
 
@@ -202,16 +197,13 @@ async def retry_cart_item(
         if item.get("id") == item_id:
             if item.get("status") not in ("failed", "cancelled", "move_failed"):
                 return JSONResponse(status_code=400, content={"error": "Item is not in a retryable state"})
-            item["status"] = "queued"
-            item["progress"] = 0
-            item["error"] = None
-            item["file_path"] = None
-            item["file_size"] = None
-            item["retried_once"] = False
-            item.pop("temp_path", None)
-            cart.save_cart()
-            await log_service.log("cart", "info", f"Manual retry: {item.get('name', '')}", {"item_id": item_id})
-            return {"status": "ok", "message": f"Re-queued: {item.get('name', '')}"}
+            result = await cart.retry_item(item)
+            level = "error" if result == "failed" else "info"
+            await log_service.log("cart", level, f"Manual retry: {item.get('name', '')}", {"item_id": item_id, "result": result})
+            if result == "failed":
+                return JSONResponse(status_code=500, content={"error": item.get("error") or "Move failed"})
+            verb = "Moved" if result == "moved" else "Re-queued"
+            return {"status": "ok", "result": result, "message": f"{verb}: {item.get('name', '')}"}
     return JSONResponse(status_code=404, content={"error": "Item not found"})
 
 
@@ -228,15 +220,9 @@ async def move_cart_item(
             temp_path = item.get("temp_path")
             if not temp_path or not os.path.exists(temp_path):
                 return JSONResponse(status_code=400, content={"error": f"Temp file not found: {temp_path}"})
-            file_path = cart.build_download_filepath(item)
-            item["status"] = "downloading"
-            move_ok = await cart._move_temp_to_destination(item, temp_path, file_path)
-            if move_ok:
-                await cart._emit_webhook("download.item.completed", cart._webhook_item(item))
-                await cart._finalize_completed_download(item)
+            if await cart.move_item(item):
                 await log_service.log("cart", "info", f"Move retry succeeded: {item.get('name', '')}", {"item_id": item_id})
                 return {"status": "ok", "message": f"Moved successfully: {item.get('name', '')}"}
-            await cart._emit_webhook("download.item.failed", cart._webhook_item(item, include_error=True))
             await log_service.log("cart", "error", f"Move retry failed: {item.get('name', '')}", {"item_id": item_id, "error": item.get("error", "")})
             return JSONResponse(status_code=500, content={"error": item.get("error", "Move failed")})
     return JSONResponse(status_code=404, content={"error": "Item not found"})
@@ -247,20 +233,15 @@ async def retry_all_failed(
     cart: CartService = Depends(get_cart_service),
     log_service: LogService = Depends(get_log_service),
 ):
-    count = 0
-    for item in cart._download_cart:
-        if item.get("status") in ("failed", "cancelled", "move_failed"):
-            item["status"] = "queued"
-            item["progress"] = 0
-            item["error"] = None
-            item["file_path"] = None
-            item["file_size"] = None
-            item["retried_once"] = False
-            item.pop("temp_path", None)
-            count += 1
-    cart.save_cart()
-    await log_service.log("cart", "info", f"Retry all: {count} item(s) re-queued", {"count": count})
-    return {"status": "ok", "retried": count}
+    counts = await cart.retry_all()
+    retried = counts["queued"] + counts["moved"]
+    await log_service.log(
+        "cart",
+        "warning" if counts["failed"] else "info",
+        f"Retry all: {counts['queued']} item(s) re-queued, {counts['moved']} moved",
+        counts,
+    )
+    return {"status": "ok", "retried": retried, **counts}
 
 
 @router.post("/api/cart/clear")
@@ -347,45 +328,13 @@ async def resume_downloads(
 
 @router.get("/api/cart/status")
 async def cart_status(cart: CartService = Depends(get_cart_service)):
-    dl = cart._download_cart
-    queued = len([i for i in dl if i.get("status") == "queued"])
-    downloading = len([i for i in dl if i.get("status") == "downloading"])
-    completed = len([i for i in dl if i.get("status") == "completed"])
-    failed = len([i for i in dl if i.get("status") in ("failed", "cancelled", "move_failed")])
+    return cart.get_status()
 
-    current = None
-    if cart._download_current_item:
-        ci = cart._download_current_item
-        current = {
-            "name": ci.get("name", ""),
-            "series_name": ci.get("series_name"),
-            "season": ci.get("season"),
-            "episode_num": ci.get("episode_num"),
-            "progress": ci.get("progress", 0),
-            "bytes_downloaded": cart._download_progress.get("bytes_downloaded", 0),
-            "total_bytes": cart._download_progress.get("total_bytes", 0),
-            "speed": cart._download_progress.get("speed", 0),
-            "eta_speed": cart._download_progress.get("eta_speed", 0),
-            "paused": cart._download_progress.get("paused", False),
-            "pause_remaining": cart._download_progress.get("pause_remaining", 0),
-        }
 
-    is_running = cart._download_task is not None and not cart._download_task.done()
-    schedule = cart.config_service.get_download_schedule()
-    schedule_active = schedule.get("enabled", False)
-    in_window = cart.is_in_download_window() if schedule_active else True
-    return {
-        "is_running": is_running,
-        "queued": queued,
-        "downloading": downloading,
-        "completed": completed,
-        "failed": failed,
-        "total": len(dl),
-        "current": current,
-        "queue_paused": cart.queue_paused,
-        "schedule_enabled": schedule_active,
-        "in_download_window": in_window,
-    }
+@router.get("/api/cart/series-folder/{source_id}/{series_id}")
+async def get_series_folder_api(source_id: str, series_id: str, cart: CartService = Depends(get_cart_service)):
+    """The folder name that the next episodes of this series will use, null for a new series."""
+    return {"folder": await asyncio.to_thread(cart.series_folder, source_id, series_id)}
 
 
 @router.get("/api/cart/series-episodes/{source_id}/{series_id}")
@@ -393,13 +342,16 @@ async def get_series_episodes_api(
     source_id: str,
     series_id: str,
     xtream: XtreamService = Depends(get_xtream_service),
+    cart: CartService = Depends(get_cart_service),
 ):
     episodes = await xtream.fetch_series_episodes(source_id, series_id)
     if not episodes:
         return JSONResponse(status_code=400, content={"error": "Could not fetch episodes"})
+    downloaded = await asyncio.to_thread(cart.downloaded_episodes, source_id, series_id)
     seasons: dict[str, list] = {}
     for ep in episodes:
         s = ep["season"]
+        ep["downloaded"] = (str(s), str(ep.get("episode_num"))) in downloaded
         seasons.setdefault(s, []).append(ep)
     sorted_seasons = {}
     for s in sorted(seasons.keys(), key=lambda x: int(x) if x.isdigit() else 0):

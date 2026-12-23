@@ -14,7 +14,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from app.database import adb_connect, adb_transaction, db_connect
+from app.database import adb_connect, db_connect, db_write
+from app.journal import journal
 
 if TYPE_CHECKING:
     from app.services.config_service import ConfigService
@@ -190,17 +191,18 @@ class WebhookService:
         if not endpoint_ids:
             return event_id
         try:
-            async with adb_transaction(self.db_path) as conn:
-                await conn.executemany(
-                    """INSERT INTO webhook_deliveries
-                    (id, event_id, endpoint_id, event_name, payload, status, attempts,
-                     next_attempt_at, created_at)
-                    VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?)""",
-                    [
-                        (str(uuid.uuid4()), event_id, endpoint_id, event_name, serialized, created_at, created_at)
-                        for endpoint_id in endpoint_ids
-                    ],
-                )
+            await db_write(
+                self.db_path,
+                """INSERT INTO webhook_deliveries
+                (id, event_id, endpoint_id, event_name, payload, status, attempts,
+                 next_attempt_at, created_at)
+                VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?)""",
+                [
+                    (str(uuid.uuid4()), event_id, endpoint_id, event_name, serialized, created_at, created_at)
+                    for endpoint_id in endpoint_ids
+                ],
+                many=True,
+            )
             self._wake.set()
         except Exception:
             logger.exception("Could not persist webhook event %s", event_name)
@@ -221,10 +223,15 @@ class WebhookService:
             "Idempotency-Key": event_id,
         }
 
-    async def send_test(self, endpoint_id: str) -> dict:
-        endpoint = next((item for item in self._endpoints() if item.get("id") == endpoint_id), None)
-        if endpoint is None:
-            raise KeyError("Webhook endpoint not found")
+    async def send_test(self, endpoint_id: str | None = None, url: str | None = None, secret: str | None = None) -> dict:
+        """Send one test event. ``url`` and ``secret`` replace the saved ones, and are not saved."""
+        endpoint: dict = {}
+        if endpoint_id:
+            endpoint = next((item for item in self._endpoints() if item.get("id") == endpoint_id), None)
+            if endpoint is None:
+                raise KeyError("Webhook endpoint not found")
+        target = _validate_url(endpoint.get("url") if url is None else url)
+        key = str(secret or endpoint.get("secret") or "")
         now = _timestamp()
         event_id = str(uuid.uuid4())
         payload = json.dumps(
@@ -232,11 +239,11 @@ class WebhookService:
             ensure_ascii=False,
             separators=(",", ":"),
         ).encode("utf-8")
-        headers = self._signature_headers(payload, endpoint.get("secret", ""), "webhook.test", event_id, event_id)
+        headers = self._signature_headers(payload, key, "webhook.test", event_id, event_id)
         try:
             client = await self.http_client.get_client()
             response = await client.post(
-                endpoint["url"],
+                target,
                 content=payload,
                 headers=headers,
                 timeout=httpx.Timeout(REQUEST_TIMEOUT_SECONDS),
@@ -263,15 +270,11 @@ class WebhookService:
 
     async def _update_delivery(self, delivery_id: str, **values) -> None:
         columns = ", ".join(f"{column} = ?" for column in values)
-        conn = await adb_connect(self.db_path)
-        try:
-            await conn.execute(
-                f"UPDATE webhook_deliveries SET {columns} WHERE id = ?",
-                (*values.values(), delivery_id),
-            )
-            await conn.commit()
-        finally:
-            await conn.close()
+        await db_write(
+            self.db_path,
+            f"UPDATE webhook_deliveries SET {columns} WHERE id = ?",
+            (*values.values(), delivery_id),
+        )
 
     async def _deliver(self, delivery: dict) -> None:
         endpoint = next(
@@ -336,6 +339,13 @@ class WebhookService:
             last_error=error,
         )
         logger.warning("Webhook delivery %s failed: %s", delivery["id"], error)
+        # Between the first try and the last one, the list of deliveries is enough.
+        details = {"event": delivery["event_name"], "reason": error, "attempts": attempts}
+        name = endpoint.get("name") or endpoint["id"]
+        if terminal:
+            journal("integrations", f"Webhook given up: {name}", details, "error")
+        elif attempts == 1:
+            journal("integrations", f"Webhook not delivered, new tries follow: {name}", details, "warning")
 
     async def deliver_due(self, limit: int = 20) -> int:
         deliveries = await self._due_deliveries(limit)
@@ -345,15 +355,11 @@ class WebhookService:
 
     async def prune_old_deliveries(self) -> None:
         cutoff = _timestamp(_utc_now() - timedelta(days=DELIVERY_RETENTION_DAYS))
-        conn = await adb_connect(self.db_path)
-        try:
-            await conn.execute(
-                "DELETE FROM webhook_deliveries WHERE status IN ('delivered', 'failed', 'cancelled') AND created_at < ?",
-                (cutoff,),
-            )
-            await conn.commit()
-        finally:
-            await conn.close()
+        await db_write(
+            self.db_path,
+            "DELETE FROM webhook_deliveries WHERE status IN ('delivered', 'failed', 'cancelled') AND created_at < ?",
+            (cutoff,),
+        )
 
     async def run(self) -> None:
         """Background outbox worker. Pending deliveries survive app restarts."""

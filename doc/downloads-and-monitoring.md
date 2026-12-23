@@ -1,53 +1,62 @@
 # Downloads and Monitoring
 
-## Download Manager
+## Downloads
 
-The download workflow is exposed through the Browse page and the Cart page.
+Add movies, episodes, seasons or whole series to the cart from **Browse**. They start at once, or wait for the [set hours](#download-hours), and download one after the other.
 
-### Supported Downloads
+![The cart, with a download in progress](images/cart.webp)
 
-- Single VOD movie
-- Single series episode
-- Full season
-- Entire series
+The **Cart** page (`/cart`) shows the queue. There you can:
 
-Downloads are persisted and processed sequentially. Item states include `queued`, `downloading`, `completed`, `failed`, `cancelled`, and `move_failed`.
+- Pause and resume the queue, or cancel the current file
+- Change the order, or the folder of one file
+- Try again what failed. If the file was downloaded but could not be moved to its folder, only the move is done again
 
-### Queue Features
+Good to know:
 
-- Retry failed or cancelled items, or retry all failed items
-- Resume the move step when the temp-to-final move failed
-- Pause and resume the entire queue without cancelling the active item
-- Track current speed, ETA-related speed, and pause state
-- Optional Telegram notifications when queueing or completing downloads
-- Optional Jellyfin full-library refresh after completed downloads
-- Duplicate prevention for active queued/downloading entries
-- Crash recovery for interrupted download state
+- Pausing keeps the part already downloaded, and the queue stays paused after a restart.
+- A download cut by the provider or the network is tried again a few times, after a growing delay, and goes on from where it stopped when the provider allows it.
+- If XtreamFilter stops during a download, that file goes back to the queue and starts over.
+- What is already in the queue is not added twice.
 
-Pausing is session-only. The active stream stops after its current chunk, its partial temporary file is preserved, and the worker resumes from that point when the queue is resumed. A process restart clears the pause state.
+The **Downloads** page (`/downloads`) lists every file saved, with its source, size and folder.
 
-### Throttling and Scheduling
+![The Downloads page](images/downloads.webp)
 
-Download options are configurable from the UI and API:
+### Download Hours
 
-- Bandwidth limit
-- Periodic pause interval and pause duration
-- Player-profile emulation
-- Burst reconnect behavior
-- Per-day download schedule windows
+Turn on **Download at set times** in **Settings → Download settings**, and choose the hours of each day. Outside these hours, files wait in the cart. **Start downloads** in the cart starts them at any time.
 
-If a download schedule is enabled, automatic monitoring downloads wait until the configured window is open.
+![The download hours of each day](images/download-settings.webp)
+
+- Hours that end before they start run into the next morning, and belong to the day they start on: Saturday from 23:00 to 09:00 ends on Sunday morning.
+- Hours that start and end at the same time never open.
+- The hours follow the clock of the server. In Docker, set it with the `TZ` variable.
+- The file being downloaded when the hours close is finished first.
+
+### Speed and Discretion
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| Present yourself as | TiviMate | The player that the provider sees |
+| Speed limit | None | In KB/s |
+| Pause every, Pause for | 10 seconds, 1 second | Short pauses, like a player filling its buffer; 0 turns them off |
+| Reconnect every | 20 seconds | Opens a new connection, for providers that slow down long transfers; 0 turns it off |
+
+### When a Download Ends
+
+Under **Settings → Download settings**, choose whether to send a Telegram message after each file, or when the queue is finished, and whether finished files then leave the cart. Jellyfin scans are set in [Integrations](integrations.md#jellyfin).
 
 ### Output Layout
 
-Downloads are organized into media-library-friendly folders and include metadata. The library root is the configured `download_path`. Movie and series destinations are configurable subfolders below that root; the cart also supports a per-item folder override through the in-app folder picker.
+Files download to the temporary folder first, then move below the download folder. Choose the folders of movies and series in **Download settings**; the cart can change the folder of a single file.
 
 ```text
-<download_path>/
+<download folder>/
 ├── Films/
-│   └── Movie Name/
-│       ├── Movie Name.mp4
-│       ├── Movie Name.nfo
+│   └── Movie Name (2024)/
+│       ├── Movie Name (2024).mkv
+│       ├── Movie Name (2024).nfo
 │       └── poster.jpg
 └── Series/
     └── Show Name/
@@ -60,38 +69,42 @@ Downloads are organized into media-library-friendly folders and include metadata
             └── Show Name S02E01 - Episode Title.mp4
 ```
 
+- Downloading the same version again replaces its file. Another version with the same name is kept next to it, as `Movie Name (2024) - Version 2.mkv`.
+- A series keeps the folder it already has, whichever source its next episodes come from.
+
 Download queue and option endpoints are listed in the [API reference](api-reference.md#download-apis).
 
 ## Monitoring
 
-The Monitor page is available at `/monitor` and includes separate tabs for series and movies.
+The **Monitor** page (`/monitor`) lists the series and movies being watched for. Checks run after every catalogue refresh, and with **Check now**.
 
-### Series Monitoring
+![The Monitor page](images/monitor.webp)
 
-Series modes:
+Whatever is found can be downloaded, announced on [Telegram](integrations.md#telegram), or both. Downloads follow the download hours. Each entry can be turned off without losing its settings.
 
-- `new_only`: snapshot the current set as known and only react to future episodes
-- `season`: watch one season only
-- `all`: treat all discovered episodes as candidates
+### Series
 
-Series actions are `download`, `notify`, or `both`. Features include multi-source matching, optional restrictions to selected sources or custom categories used as monitoring channels, episode previews grouped by season, enable/disable without deleting an entry, and backfill support when editing an existing entry.
+Open a series in **Browse** and choose **Monitor series**.
 
-Backfill can queue all known episodes, all known episodes from one season, or no backfill.
+![Monitoring a series](images/monitor-series.webp)
 
-### Movie Monitoring
+| Which episodes | Description |
+| --- | --- |
+| New episodes only | Ignores everything that is already out |
+| Every episode | Existing and future episodes |
+| One season | New episodes of the season you pick. **Also download what is already out** adds its existing episodes to the cart |
 
-Movie monitoring watches for a VOD title to become available:
+Choose which sources to search, and limit them to some of your categories if you like. The name you give is also the name of the folder.
 
-1. Add a movie from the Monitor page.
-2. Search by title or `tmdb:<id>`.
-3. Optionally rename the local canonical title used for downloads.
-4. Restrict the search to selected sources.
-5. Optionally restrict those sources to selected VOD categories.
-6. Optionally restrict matching further through custom categories.
-7. Choose whether the result should notify, download, or do both.
+### Movies
 
-When a matching movie is found, it is marked as found or downloaded depending on the configured action and whether it was queued or already present on disk.
+For a film that none of your sources has yet, choose **Wait for a movie** in the **Movies** tab:
 
-### Monitoring Checks
+1. Enter a title, or `tmdb:12345`.
+2. Choose the sources to search, and their groups if you like. **Apply source filters** skips what your rules hide.
+3. Choose what to do when the movie appears.
+4. Give the file another name if you want one.
 
-Monitoring checks run after cache refresh in the background loop and can be manually triggered through `/api/monitor/check`. Monitoring endpoints are listed in the [API reference](api-reference.md#monitoring-apis).
+Once found, the movie is no longer searched for. You can ask to watch for it again.
+
+Monitoring endpoints are listed in the [API reference](api-reference.md#monitoring-apis).

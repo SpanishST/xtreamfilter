@@ -1,18 +1,19 @@
 # Configuration, Sources, and Playlists
 
-## Source Model
+## Sources
 
-Each provider is configured as a separate source with:
+Each provider account is a source. Add one with **Add source** on the **Overview** page, and change it with **Edit**:
 
-- Name
-- Host
-- Username and password
-- Dedicated route
-- Optional group prefix
-- Maximum connections
-- Per-source filters
+| Setting | Description |
+| --- | --- |
+| Name | How the source is shown in XtreamFilter |
+| Server address, username, password | The details your provider gave you. **Test connection** checks them |
+| Address on this server | The route of the source, such as `main` in `/main/player_api.php` |
+| Connections allowed | How many streams the provider accepts at once. You are warned before playing if downloads already use them all |
+| Prefix added to group names | Optional, to tell the groups of several sources apart |
+| Use this source | Turn it off to hide its titles without losing its settings |
 
-Dedicated routes are important because upstream providers can reuse IDs for streams, VOD items, or series.
+![The Overview page, with the sources and the addresses for players](images/overview-dark.webp)
 
 ## Merged and Dedicated Access
 
@@ -21,106 +22,128 @@ XtreamFilter exposes content in two ways:
 - **Merged access:** all enabled sources appear under one virtualized endpoint.
 - **Dedicated access:** each source keeps its own Xtream-compatible endpoint.
 
-## Connection URLs
+IDs in the merged catalogue contain a permanent number given to each source. Reordering, disabling, or deleting a source never makes a saved channel play another provider. A deleted source that is added again gets a new number: reload the playlist in your players.
 
-### Merged Xtream Endpoint
+## Addresses for Players
 
-Use this when you want one combined playlist across all enabled sources:
+The **Overview** page lists them under **Connect a player**, ready to copy. In a player that asks for a server, a username and a password, enter one of these servers:
 
-```text
-Server: http://YOUR_SERVER_IP:8080/merged
-Username: proxy
-Password: proxy
-```
+| Server | What the player receives |
+| --- | --- |
+| `http://YOUR_SERVER_IP:8080/merged` | Every source, filtered. The server address alone gives the same |
+| `http://YOUR_SERVER_IP:8080/full` | Every source, without the filters |
+| `http://YOUR_SERVER_IP:8080/<route>` | One source, filtered |
+| `http://YOUR_SERVER_IP:8080/<route>/full` | One source, without the filters |
 
-### Per-Source Xtream Endpoints
-
-Filtered endpoint:
-
-```text
-Server: http://YOUR_SERVER_IP:8080/<route>
-Username: <provider username>
-Password: <provider password>
-```
-
-Unfiltered endpoint:
-
-```text
-Server: http://YOUR_SERVER_IP:8080/<route>/full
-Username: <provider username>
-Password: <provider password>
-```
+Any username and password work: XtreamFilter does not check them, and uses those of each source with the provider. This also means that these addresses are [open to whoever can reach them](installation.md#access).
 
 ### M3U Playlists
 
 | URL | Description |
 | --- | --- |
-| `/playlist.m3u` | Merged playlist using virtual IDs |
-| `/<route>/playlist.m3u` | Filtered playlist for one source |
-| `/<route>/full/playlist.m3u` | Unfiltered playlist for one source |
+| `/playlist.m3u` | Every source, filtered |
+| `/playlist_full.m3u` | Every source, without the filters |
+| `/<route>/playlist.m3u` | One source, filtered |
+| `/<route>/full/playlist.m3u` | One source, without the filters |
+
+### TV Guide
+
+| URL | Description |
+| --- | --- |
+| `/merged/xmltv.php` | XMLTV guide of every source |
+| `/<route>/xmltv.php` | XMLTV guide of one source |
 
 ## Stream Proxy Mode
 
-When proxy mode is enabled, clients stream through XtreamFilter instead of receiving upstream redirect URLs directly. This can hide upstream server URLs from clients, centralize stream access, improve playback stability on problematic sources, and keep client configuration simple when upstream URLs change.
+With **Settings → Send streams through this server**, on by default, players receive the video from XtreamFilter and never contact the provider. When it is off, XtreamFilter redirects them to the address of the provider, which holds your username and password.
 
-Read or change proxy mode through the API:
+The same setting in the API, once [signed in](api-reference.md#account):
 
 ```bash
-curl http://localhost:8080/api/options/proxy
+curl -b cookies.txt http://localhost:8080/api/options/proxy
 
-curl -X POST http://localhost:8080/api/options/proxy \
+curl -b cookies.txt -X POST http://localhost:8080/api/options/proxy \
   -H "Content-Type: application/json" \
   -d '{"enabled": true}'
 ```
 
-## Filtering
+## Logs
 
-Filters are configured per source and per content type.
+The **Logs** page (`/logs`) tells what XtreamFilter did, newest first. Choose an area, or **All**:
 
-Content types: `live`, `vod`, and `series`.
-
-Filter targets: `groups` and `channels`.
-
-| Match mode | Description |
+| Area | What it holds |
 | --- | --- |
-| `contains` | Value appears anywhere |
-| `not_contains` | Value must not appear |
-| `starts_with` | Name begins with value |
-| `ends_with` | Name ends with value |
-| `exact` | Exact match |
-| `regex` | Regular expression |
-| `all` | Match everything |
+| Refresh | Catalogue and guide refreshes, sources that sent no guide, a cancelled refresh, a cleared catalogue |
+| Cart | Queue changes, downloads, retries, moves, download hours, and the alerts about them |
+| Monitor | Series and movies added, changed or removed, every check and what it found |
+| Settings | Sources, filter rules, categories and options: what changed, with the old and the new value |
+| Integrations | Telegram bot, Jellyfin scans, webhooks that could not be delivered, and the tests of each |
+| Players | Players that connect, what they play, and streams that fail, with the address of the player |
+| System | Start and stop, database cleanup, and unexpected errors |
 
-Typical uses include excluding all content and then whitelisting selected items, keeping only specific streaming-service groups, excluding adult content globally, or applying separate rules to live, VOD, and series.
+- Usernames, passwords, tokens, keys and webhook addresses are never written: the page only says that they changed.
+- A player that asks for the same thing many times gives one line: a stream is written again after 30 minutes without a request, a connection after 6 hours. An unexpected error that repeats is written once an hour.
+- Entries are deleted after the time chosen in **Keep for** (30 days by default), once a day.
 
-## Cache
+The console (`docker logs`) shows the same lines, and more technical ones.
 
-The application builds and refreshes a local cache of upstream categories and content.
+## Filters
 
-- Default cache TTL: `3600` seconds
-- Refresh runs in the background and progress is visible in the UI.
-- Cache survives restarts.
-- Automatic categories refresh after a cache refresh.
-- The cache UI shows the last refresh time, next refresh estimate, validity, per-source item counts, and current refresh progress/step.
+The **Filters** page (`/filters`) chooses what each source sends to your players, separately for live TV, movies and series.
+
+![The Filters page](images/filters.webp)
+
+- Turn a group on or off in the list on the right, or write rules on the names of groups or titles.
+- “Keep” rules choose what stays. Without any, everything stays. “Hide” rules then remove from it.
+- **Hide everything, then pick groups** starts from an empty list: only what you keep comes back.
+- Each rule is saved as soon as it changes. Players see the result on their next update, and automatic categories that apply the source filters follow at once.
+
+In the API and in `config.json`, a “Keep” rule has the type `include` and a “Hide” rule the type `exclude`. Rules on groups are under `groups`, and rules on titles under `channels`, for each of `live`, `vod` and `series`:
+
+| `match` | In the page | Description |
+| --- | --- | --- |
+| `contains` | contains | The text appears anywhere |
+| `not_contains` | does not contain | The text does not appear |
+| `starts_with` | starts with | The name begins with the text |
+| `ends_with` | ends with | The name ends with the text |
+| `exact` | is exactly | The name is the text |
+| `regex` | matches the pattern | Regular expression |
+| `all` | | Everything. With `exclude`, it hides everything until an `include` rule exists, and that rule then decides what comes back |
+
+## Refreshes
+
+XtreamFilter keeps a copy of the catalogue of each source, so players and the web UI never wait for the providers.
+
+- It is refreshed every hour. Change this in **Settings → Automatic refresh**, or start one with **Refresh now** on the **Overview** page, which also shows the progress and what failed.
+- When a source does not answer, the copy it already had is kept.
+- Automatic categories and [monitoring](downloads-and-monitoring.md#monitoring) run after each refresh.
+- The TV guide is refreshed every 6 hours.
+
+**Settings → Maintenance** can empty the catalogue until the next refresh, or optimise the database.
 
 ## Data and Configuration Storage
 
 Runtime data is stored under `/data`, including:
 
 - `config.json` for source and option settings
-- `app.db` for cache indexes, categories, monitoring state, and related persisted data
-- Cache and download metadata used by the UI and background jobs
+- `app.db` for the catalogue, categories, cart, download history, monitoring, and logs
+- The copy of the TV guide
 
-Configuration is primarily stored in `/data/config.json`. Important areas include:
+Back up this folder to keep your setup. `config.json` holds the passwords of your sources in clear text: do not share it.
+
+You can set everything in the web UI. The main parts of `config.json` are:
 
 - `sources`: provider definitions and per-source filters
-- `content_types`: global enablement of live, VOD, and series
+- `content_types`: global enablement of live, VOD, and series, for every M3U and Xtream address given to players
 - `options.proxy_streams`: stream proxy toggle
-- `options.telegram`: Telegram credentials and enablement
+- `options.refresh_interval`: seconds between two refreshes
+- `options.telegram`: Telegram credentials, alerts, and chat bot
 - `options.jellyfin`: Jellyfin base URL, API key, and refresh triggers
+- `options.webhooks`: webhook addresses, their events, and their secrets
 - `options.download_path` and `options.download_temp_path`: file-system destinations
 - `options.download_movie_destination` and `options.download_series_destination`: relative folders below `download_path`
-- `options.download_*`: throttling, pause, profile, notifications, and scheduling
+- `options.download_schedule`: download hours of each day
+- `options.download_*`: speed limit, pauses, player profile, and notifications
 
 Example configuration shape:
 

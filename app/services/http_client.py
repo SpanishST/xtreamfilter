@@ -1,7 +1,9 @@
 """HTTP client service — managed httpx.AsyncClient with connection pooling."""
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Callable
 from typing import Optional
 
 import httpx
@@ -16,6 +18,18 @@ HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
     "Connection": "keep-alive",
 }
+# For a single question to a source. It must look like the other calls: some
+# panels hang up on what is not a browser or a player.
+ONE_CALL_HEADERS = {**HEADERS, "Connection": "close"}
+
+
+def network_problem(exc: Exception) -> str:
+    """Why a call failed, in words. Several httpx errors have no text of their own."""
+    if isinstance(exc, httpx.TimeoutException):
+        return "the source did not answer in time"
+    if isinstance(exc, (httpx.ReadError, httpx.RemoteProtocolError)):
+        return "the source closed the connection without answering"
+    return str(exc) or type(exc).__name__
 
 
 class HttpClientService:
@@ -39,3 +53,22 @@ class HttpClientService:
             await self._client.aclose()
             self._client = None
             logger.info("Global HTTP client closed")
+
+
+async def save_body(response: httpx.Response, path: str, on_received: Callable[[int], None] | None = None) -> int:
+    """Write a streamed answer to *path* as it arrives, and return its size.
+
+    A slow disk only holds up a thread. ``on_received(bytes so far)`` is called along the way.
+    """
+    received, waiting = 0, bytearray()
+    with open(path, "wb") as file:
+        async for part in response.aiter_bytes():
+            waiting += part
+            received += len(part)
+            if on_received is not None:
+                on_received(received)
+            if len(waiting) >= 1024 * 1024:
+                await asyncio.to_thread(file.write, waiting)
+                waiting = bytearray()
+        await asyncio.to_thread(file.write, waiting)
+    return received

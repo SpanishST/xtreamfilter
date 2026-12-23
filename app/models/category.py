@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
 from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.clock import now_iso
 
 
 class PatternRule(BaseModel):
@@ -28,7 +29,7 @@ class CachedItem(BaseModel):
 
 class ManualItem(CachedItem):
     """An item manually added to a category."""
-    added_at: str = Field(default_factory=lambda: datetime.now().isoformat())
+    added_at: str = Field(default_factory=now_iso)
 
 
 class Category(BaseModel):

@@ -1,15 +1,20 @@
 """Source management API routes."""
 from __future__ import annotations
 
+import copy
+import json
 import uuid
 
 import httpx
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from app.dependencies import get_cache_service, get_config_service
+from app.dependencies import get_cache_service, get_category_service, get_config_service
+from app.journal import journal
 from app.services.cache_service import CacheService
-from app.services.config_service import ConfigService
+from app.services.category_service import CategoryService
+from app.services.config_service import ConfigService, public_source, route_problem
+from app.services.http_client import ONE_CALL_HEADERS, network_problem
 
 router = APIRouter(prefix="/api/sources", tags=["sources"])
 
@@ -20,15 +25,22 @@ _DEFAULT_FILTERS = {
 }
 
 
+def _public_sources(cfg: ConfigService) -> list[dict]:
+    return [public_source(source) for source in cfg.config.get("sources", [])]
+
+
 @router.get("")
 async def get_sources(cfg: ConfigService = Depends(get_config_service)):
-    return {"sources": cfg.config.get("sources", [])}
+    return {"sources": _public_sources(cfg)}
 
 
 @router.post("")
 async def add_source(request: Request, cfg: ConfigService = Depends(get_config_service)):
     data = await request.json()
     config = cfg.config
+    problem = route_problem(str(data.get("route") or "").strip(), config.get("sources", []))
+    if problem:
+        return JSONResponse({"error": problem}, status_code=400)
     new_source = {
         "id": str(uuid.uuid4())[:8],
         "name": data.get("name", "New Source"),
@@ -37,21 +49,33 @@ async def add_source(request: Request, cfg: ConfigService = Depends(get_config_s
         "password": data.get("password", ""),
         "enabled": data.get("enabled", True),
         "prefix": data.get("prefix", ""),
+        "route": str(data.get("route") or "").strip(),
         "max_connections": int(data.get("max_connections", 1)),
-        "filters": data.get("filters", dict(_DEFAULT_FILTERS)),
+        "filters": data.get("filters", copy.deepcopy(_DEFAULT_FILTERS)),
     }
     config.setdefault("sources", []).append(new_source)
     cfg.save()
-    return {"status": "ok", "source": new_source, "sources": config["sources"]}
+    return {"status": "ok", "source": public_source(new_source), "sources": _public_sources(cfg)}
 
 
 @router.post("/test")
-async def test_source(request: Request):
+async def test_source(request: Request, cfg: ConfigService = Depends(get_config_service)):
     """Test Xtream source credentials without triggering a cache refresh.
 
-    Body: ``{host, username, password}``. Works for both saved sources
-    (modal pre-fills the fields) and unsaved edits.
+    Body: ``{host, username, password}``. With ``source_id``, an empty password
+    stands for the one saved for that source.
     """
+    answer = await _test_account(request, cfg)
+    refused = isinstance(answer, JSONResponse)
+    if not refused or answer.status_code != 400:  # 400: the form is not filled in yet
+        text = json.loads(answer.body)["message"] if refused else answer["message"]
+        level = "warning" if refused else "info"
+        journal("settings", f"Source test {'failed' if refused else 'succeeded'}", {"answer": text}, level)
+    return answer
+
+
+async def _test_account(request: Request, cfg: ConfigService) -> dict | JSONResponse:
+    """The answer to a test, an error being a ``JSONResponse``."""
     try:
         data = await request.json()
     except Exception:
@@ -60,6 +84,9 @@ async def test_source(request: Request):
     host = str(data.get("host", "") or "").strip().rstrip("/")
     username = str(data.get("username", "") or "").strip()
     password = str(data.get("password", "") or "")
+    if not password and data.get("source_id"):
+        saved = next((s for s in cfg.config.get("sources", []) if s.get("id") == data["source_id"]), {})
+        password = str(saved.get("password", "") or "")
 
     if not host or not username or not password:
         return JSONResponse(
@@ -80,13 +107,13 @@ async def test_source(request: Request):
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(10.0),
             follow_redirects=True,
-            headers={"Connection": "close"},
+            headers=ONE_CALL_HEADERS,
         ) as client:
             resp = await client.get(url, params=params)
     except httpx.HTTPError as e:
         return JSONResponse(
             status_code=502,
-            content={"status": "error", "message": f"Connection failed: {e}"},
+            content={"status": "error", "message": f"Connection failed: {network_problem(e)}"},
         )
 
     if resp.status_code != 200:
@@ -146,7 +173,7 @@ async def test_source(request: Request):
 async def get_source(source_id: str, cfg: ConfigService = Depends(get_config_service)):
     for source in cfg.config.get("sources", []):
         if source.get("id") == source_id:
-            return {"source": source}
+            return {"source": public_source(source)}
     return JSONResponse({"error": "Source not found"}, status_code=404)
 
 
@@ -196,13 +223,13 @@ async def get_source_info(source_id: str, request: Request, cfg: ConfigService =
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(10.0),
             follow_redirects=True,
-            headers={"Connection": "close"},
+            headers=ONE_CALL_HEADERS,
         ) as client:
             resp = await client.get(url, params=params)
     except httpx.HTTPError as e:
         return JSONResponse(
             status_code=502,
-            content={"status": "error", "message": f"Connection failed: {e}"},
+            content={"status": "error", "message": f"Connection failed: {network_problem(e)}"},
         )
 
     if resp.status_code != 200:
@@ -235,6 +262,8 @@ async def get_source_info(source_id: str, request: Request, cfg: ConfigService =
     if isinstance(allowed, str):
         allowed = [allowed]
     user_info = {**user_info, "allowed_output_formats": allowed}
+    # The provider repeats the password in its answer.
+    user_info.pop("password", None)
 
     return {
         "status": "ok",
@@ -246,21 +275,37 @@ async def get_source_info(source_id: str, request: Request, cfg: ConfigService =
 
 
 @router.put("/{source_id}")
-async def update_source(source_id: str, request: Request, cfg: ConfigService = Depends(get_config_service)):
+async def update_source(
+    source_id: str,
+    request: Request,
+    cfg: ConfigService = Depends(get_config_service),
+    cat_svc: CategoryService = Depends(get_category_service),
+):
     data = await request.json()
     config = cfg.config
     for i, source in enumerate(config.get("sources", [])):
         if source.get("id") == source_id:
-            for key in ("name", "host", "username", "password", "enabled", "route", "filters"):
+            if "route" in data:
+                route = str(data["route"] or "").strip()
+                problem = route_problem(route, config["sources"], source_id)
+                if problem and route != source.get("route"):
+                    return JSONResponse({"error": problem}, status_code=400)
+                source["route"] = route
+            for key in ("name", "host", "username", "enabled", "filters"):
                 if key in data:
                     source[key] = data[key]
+            # The API never shows the password: an empty one means "unchanged".
+            if data.get("password"):
+                source["password"] = data["password"]
             if "prefix" in data:
                 source["prefix"] = data["prefix"] if data["prefix"] else ""
             if "max_connections" in data:
                 source["max_connections"] = max(1, int(data["max_connections"]))
             config["sources"][i] = source
             cfg.save()
-            return {"status": "ok", "source": source, "sources": config["sources"]}
+            if "filters" in data:
+                await cat_svc.apply_source_filters()
+            return {"status": "ok", "source": public_source(source), "sources": _public_sources(cfg)}
     return JSONResponse({"error": "Source not found"}, status_code=404)
 
 
@@ -281,7 +326,7 @@ async def delete_source(
             if source.get("id")
         }
         await cache.prune_sources_to_ids(remaining_ids)
-        return {"status": "ok", "sources": config["sources"]}
+        return {"status": "ok", "sources": _public_sources(cfg)}
     return JSONResponse({"error": "Source not found"}, status_code=404)
 
 
@@ -294,7 +339,12 @@ async def get_source_filters(source_id: str, cfg: ConfigService = Depends(get_co
 
 
 @router.post("/{source_id}/filters")
-async def save_source_filters(source_id: str, request: Request, cfg: ConfigService = Depends(get_config_service)):
+async def save_source_filters(
+    source_id: str,
+    request: Request,
+    cfg: ConfigService = Depends(get_config_service),
+    cat_svc: CategoryService = Depends(get_category_service),
+):
     data = await request.json()
     config = cfg.config
     for i, source in enumerate(config.get("sources", [])):
@@ -302,12 +352,18 @@ async def save_source_filters(source_id: str, request: Request, cfg: ConfigServi
             source["filters"] = data
             config["sources"][i] = source
             cfg.save()
+            await cat_svc.apply_source_filters()
             return {"status": "ok", "filters": source["filters"]}
     return JSONResponse({"error": "Source not found"}, status_code=404)
 
 
 @router.post("/{source_id}/filters/add")
-async def add_source_filter(source_id: str, request: Request, cfg: ConfigService = Depends(get_config_service)):
+async def add_source_filter(
+    source_id: str,
+    request: Request,
+    cfg: ConfigService = Depends(get_config_service),
+    cat_svc: CategoryService = Depends(get_category_service),
+):
     data = await request.json()
     config = cfg.config
     category = data.get("category", "live")
@@ -320,18 +376,24 @@ async def add_source_filter(source_id: str, request: Request, cfg: ConfigService
     }
     for i, source in enumerate(config.get("sources", [])):
         if source.get("id") == source_id:
-            source.setdefault("filters", dict(_DEFAULT_FILTERS))
+            source.setdefault("filters", copy.deepcopy(_DEFAULT_FILTERS))
             source["filters"].setdefault(category, {"groups": [], "channels": []})
             source["filters"][category].setdefault(target, [])
             source["filters"][category][target].append(rule)
             config["sources"][i] = source
             cfg.save()
+            await cat_svc.apply_source_filters()
             return {"status": "ok", "filters": source["filters"]}
     return JSONResponse({"error": "Source not found"}, status_code=404)
 
 
 @router.post("/{source_id}/filters/delete")
-async def delete_source_filter(source_id: str, request: Request, cfg: ConfigService = Depends(get_config_service)):
+async def delete_source_filter(
+    source_id: str,
+    request: Request,
+    cfg: ConfigService = Depends(get_config_service),
+    cat_svc: CategoryService = Depends(get_category_service),
+):
     data = await request.json()
     config = cfg.config
     category = data.get("category", "live")
@@ -345,5 +407,6 @@ async def delete_source_filter(source_id: str, request: Request, cfg: ConfigServ
                     filter_list.pop(index)
                     config["sources"][i] = source
                     cfg.save()
+            await cat_svc.apply_source_filters()
             return {"status": "ok", "filters": source.get("filters", {})}
     return JSONResponse({"error": "Source not found"}, status_code=404)

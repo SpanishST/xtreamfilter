@@ -1,11 +1,15 @@
 """Xtream service — virtual ID encoding, source resolution, provider info."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import httpx
+from fastapi.responses import JSONResponse, Response
+
+from app.services.http_client import ONE_CALL_HEADERS, network_problem
 
 if TYPE_CHECKING:
     from app.services.cache_service import CacheService
@@ -101,16 +105,55 @@ def _normalize_episode_num(
     return parsed_ep, parsed_season
 
 
-def encode_virtual_id(source_index: int, original_id) -> int:
-    """Encode a source index and original stream ID into a virtual ID."""
+#: The questions of a player that list a whole type, and that type.
+LIST_ACTIONS = {
+    "get_live_categories": "live",
+    "get_live_streams": "live",
+    "get_vod_categories": "vod",
+    "get_vod_streams": "vod",
+    "get_series_categories": "series",
+    "get_series": "series",
+}
+
+
+def login_answer(data: Any, query, url: str) -> Any:
+    """The answer of a provider to a login, made ours before it goes to a player.
+
+    It repeats the account of the provider: the player gets back what it sent.
+    """
+    if not isinstance(data, dict):
+        return data
+    if isinstance(data.get("server_info"), dict):
+        data["server_info"].update(url=url, port="80", https_port="443", rtmp_port="80")
+    if isinstance(data.get("user_info"), dict):
+        data["user_info"].update(username=query.get("username", ""), password=query.get("password", ""))
+    return data
+
+
+def relayed_answer(response: httpx.Response, query, url: str) -> Response:
+    """Pass on the answer of a provider to an action that is only relayed.
+
+    Providers answer an action they do not know as if it were a login.
+    """
     try:
-        return source_index * VIRTUAL_ID_OFFSET + int(original_id)
+        data = response.json()
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and "user_info" in data:
+        return JSONResponse(login_answer(data, query, url), status_code=response.status_code)
+    return Response(content=response.content, status_code=response.status_code, media_type="application/json")
+
+
+def encode_virtual_id(source_number: int, original_id) -> int:
+    """Encode the permanent number of a source and an original ID into a virtual ID."""
+    try:
+        return source_number * VIRTUAL_ID_OFFSET + int(original_id)
     except (ValueError, TypeError):
         return original_id
 
 
 def decode_virtual_id(virtual_id) -> tuple[int, int]:
-    """Decode a virtual ID back to (source_index, original_id)."""
+    """Decode a virtual ID back to (source_number, original_id)."""
     try:
         vid = int(virtual_id)
         return vid // VIRTUAL_ID_OFFSET, vid % VIRTUAL_ID_OFFSET
@@ -140,7 +183,7 @@ class XtreamService:
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(10.0),
                 follow_redirects=True,
-                headers={"Connection": "close"},
+                headers=ONE_CALL_HEADERS,
             ) as client:
                 resp = await client.get(f"{host}/player_api.php", params=params)
                 if resp.status_code == 200:
@@ -154,7 +197,7 @@ class XtreamService:
                     result["has_free_slot"] = active < max_cons
                     result["allowed_output_formats"] = allowed
         except Exception as e:
-            logger.warning(f"Could not check provider info: {e}")
+            logger.warning(f"Could not check provider info: {network_problem(e)}")
         return result
 
     async def check_provider_connections(self, source: dict) -> bool:
@@ -217,11 +260,15 @@ class XtreamService:
             logger.error(f"Error fetching series info for {series_id}: {e}")
             return None
 
-    async def fetch_series_episodes(self, source_id: str, series_id: str) -> list:
-        """Fetch all episodes for a series from upstream."""
+    async def fetch_series_episodes(self, source_id: str, series_id: str) -> list | None:
+        """Fetch all episodes for a series from upstream.
+
+        Returns *None* when the provider gave no usable answer, which is not
+        the same as a series without episodes.
+        """
         source = self.config_service.get_source_by_id(source_id)
         if not source:
-            return []
+            return None
         host = source["host"].rstrip("/")
         params = {
             "username": source["username"],
@@ -233,12 +280,20 @@ class XtreamService:
             client = await self.http_client.get_client()
             response = await client.get(f"{host}/player_api.php", params=params, timeout=60.0)
             if response.status_code != 200:
-                return []
+                return None
             data = response.json()
+            if not isinstance(data, dict) or "episodes" not in data:
+                logger.warning(f"No episode list in the answer for series {series_id}")
+                return None
             episodes: list[dict] = []
-            series_info = data.get("info", {})
-            series_name = series_info.get("name", "") or series_info.get("title", "")
-            for season_num, season_episodes in data.get("episodes", {}).items():
+            series_info = data.get("info")
+            if not isinstance(series_info, dict):
+                series_info = {}  # panels send [] for "nothing"
+            series_name = series_info.get("name") or series_info.get("title") or ""
+            seasons = data.get("episodes") or {}
+            if isinstance(seasons, list):
+                seasons = dict(enumerate(seasons))
+            for season_num, season_episodes in seasons.items():
                 season_size = len(season_episodes) if isinstance(season_episodes, list) else 0
                 for ep in season_episodes:
                     raw_ep_num = ep.get("episode_num", 0)
@@ -252,12 +307,15 @@ class XtreamService:
                             "season": parsed_season or str(season_num),
                             "episode_num": norm_ep_num,
                             "title": raw_title,
-                            "container_extension": ep.get("container_extension", "mp4"),
+                            "container_extension": ep.get("container_extension") or "mp4",
                             "info": compact_episode_info(ep.get("info", {})),
                             "series_name": series_name,
                         }
                     )
+            if episodes:
+                numbers = {(episode["season"], str(episode["episode_num"])) for episode in episodes}
+                await asyncio.to_thread(self.cache_service.save_episode_total, source_id, series_id, len(numbers))
             return episodes
         except Exception as e:
             logger.error(f"Error fetching series episodes: {e}")
-            return []
+            return None

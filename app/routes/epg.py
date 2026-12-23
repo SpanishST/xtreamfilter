@@ -4,20 +4,25 @@ from __future__ import annotations
 import asyncio
 
 from fastapi import APIRouter, Depends
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 
 from app.dependencies import get_epg_service
+from app.player_log import note_player
 from app.services.epg_service import EpgService
 
 router = APIRouter(tags=["epg"])
 
+_XML = "application/xml; charset=utf-8"
 
-@router.get("/xmltv.php")
-@router.get("/merged/xmltv.php")
+
+@router.get("/xmltv.php", dependencies=[Depends(note_player)])
+@router.get("/merged/xmltv.php", dependencies=[Depends(note_player)])
+@router.get("/merged/epg.xml", dependencies=[Depends(note_player)])
+@router.get("/full/xmltv.php", dependencies=[Depends(note_player)])
+@router.get("/full/epg.xml", dependencies=[Depends(note_player)])
 async def get_merged_xmltv(epg: EpgService = Depends(get_epg_service)):
-    data = epg.get_epg_data()
-    if data:
-        return Response(content=data, media_type="application/xml", headers={"Content-Type": "application/xml; charset=utf-8"})
+    if guide := epg.read_guide():
+        return StreamingResponse(guide, media_type=_XML)
 
     if epg._epg_cache.get("refresh_in_progress"):
         return Response(
@@ -26,9 +31,8 @@ async def get_merged_xmltv(epg: EpgService = Depends(get_epg_service)):
         )
 
     await epg.refresh_epg_cache()
-    data = epg.get_epg_data()
-    if data:
-        return Response(content=data, media_type="application/xml", headers={"Content-Type": "application/xml; charset=utf-8"})
+    if guide := epg.read_guide():
+        return StreamingResponse(guide, media_type=_XML)
 
     return Response(
         content='<?xml version="1.0" encoding="UTF-8"?><tv generator-info-name="XtreamFilter"><!-- No EPG data available --></tv>',

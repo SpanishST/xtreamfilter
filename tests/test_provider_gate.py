@@ -1,6 +1,7 @@
 """ProviderGate claim/exclusion behavior."""
 
 import asyncio
+from contextlib import asynccontextmanager
 
 import pytest
 
@@ -194,7 +195,9 @@ async def test_on_wait_callback_fires_while_deferring():
 
 class _EpgResponse:
     status_code = 200
-    content = b"<tv/>"
+
+    async def aiter_bytes(self):
+        yield b"<tv/>"
 
 
 class _EpgClient:
@@ -209,9 +212,10 @@ class _EpgClient:
     async def __aexit__(self, *_):
         pass
 
-    async def get(self, *_, **__):
+    @asynccontextmanager
+    async def stream(self, *_, **__):
         type(self).calls += 1
-        return _EpgResponse()
+        yield _EpgResponse()
 
 
 def test_epg_fetch_defers_to_active_transfer(tmp_path, monkeypatch):
@@ -234,15 +238,15 @@ def test_epg_fetch_defers_to_active_transfer(tmp_path, monkeypatch):
 
     async def exercise():
         await gate.begin_transfer()
-        task = asyncio.create_task(epg._fetch_epg_from_source(source))
+        task = asyncio.create_task(epg._fetch_epg_from_source(source, str(tmp_path / "guide")))
         await asyncio.sleep(0.05)
         assert _EpgClient.calls == 0  # parked while the download streams
         assert not task.done()
         gate.end_transfer()
         return await asyncio.wait_for(task, timeout=1)
 
-    content = asyncio.run(exercise())
-    assert content == b"<tv/>"
+    assert asyncio.run(exercise()) is True
+    assert (tmp_path / "guide").read_bytes() == b"<tv/>"
     assert _EpgClient.calls == 1
 
 

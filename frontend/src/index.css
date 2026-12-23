@@ -1,0 +1,171 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+@custom-variant dark (&:is(.dark *));
+@custom-variant light (&:is(.light *));
+
+/* From here on, pages that are lists or forms use a second column. */
+@theme {
+    --breakpoint-wide: 112.5rem;
+    /* Crosses a progress bar, to show that work goes on between two steps. */
+    --animate-sheen: sheen 1.8s ease-in-out infinite;
+    @keyframes sheen {
+        to {
+            transform: translateX(300%);
+        }
+    }
+}
+
+@theme inline {
+    --font-heading: var(--font-sans);
+    --font-sans: 'Geist Variable', 'Segoe UI', system-ui, sans-serif;
+    --font-mono: 'Geist Mono Variable', Consolas, monospace;
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-destructive-foreground: var(--destructive-foreground);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-primary-hover: var(--primary-hover);
+    --color-soft: var(--soft);
+    --color-switch-off: var(--switch-off);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --color-control: var(--control);
+    --color-live: var(--live);
+    --color-vod: var(--vod);
+    --color-series: var(--series);
+    --color-success: var(--success);
+    --color-success-panel: var(--success-panel);
+    --color-success-panel-foreground: var(--success-panel-foreground);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+}
+
+/* `live`, `vod` and `series` identify a content type everywhere it appears;
+   they are never used as decoration. Every colour has a value in both themes.
+   `.dark` also works on a part of the page: the player stays dark. */
+:root,
+.dark {
+    color-scheme: dark;
+    --background: #141317;
+    --foreground: #f3f1f6;
+    --card: #1e1d23;
+    --card-foreground: #f3f1f6;
+    --popover: #1e1d23;
+    --popover-foreground: #f3f1f6;
+    --primary: #f3f1f6;
+    --primary-foreground: #141317;
+    --primary-hover: #ffffff;
+    --secondary: #2a2831;
+    --secondary-foreground: #f3f1f6;
+    --muted: #2a2831;
+    --muted-foreground: #aca8b8;
+    --soft: #d9d6e0;
+    --accent: #2a2831;
+    --accent-foreground: #f3f1f6;
+    --destructive: #ff9d8a;
+    --destructive-foreground: #141317;
+    --border: #35323d;
+    --input: #514d5c;
+    --control: #8b8698;
+    --switch-off: #5b5766;
+    --ring: #f2c94c;
+    --live: #f2c94c;
+    --vod: #4fb0bd;
+    --series: #d0679a;
+    --success: #7fd1a0;
+    --success-panel: #17352a;
+    --success-panel-foreground: #c9dccf;
+    --radius: 0.625rem;
+}
+
+.light {
+    color-scheme: light;
+    --background: #f8f7fa;
+    --foreground: #1b191f;
+    --card: #ffffff;
+    --card-foreground: #1b191f;
+    --popover: #ffffff;
+    --popover-foreground: #1b191f;
+    --primary: #1b191f;
+    --primary-foreground: #ffffff;
+    --primary-hover: #3a3644;
+    --secondary: #e9e7ee;
+    --secondary-foreground: #1b191f;
+    --muted: #e9e7ee;
+    --muted-foreground: #5d5869;
+    --soft: #3f3b49;
+    --accent: #e9e7ee;
+    --accent-foreground: #1b191f;
+    --destructive: #b3261e;
+    --destructive-foreground: #ffffff;
+    --border: #dcd9e3;
+    --input: #aaa5b7;
+    --control: #777285;
+    --switch-off: #8b8698;
+    --ring: #8a6500;
+    --live: #8a6500;
+    --vod: #17717d;
+    --series: #a43a6e;
+    --success: #1b7343;
+    --success-panel: #dcf2e4;
+    --success-panel-foreground: #22492f;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  html {
+    @apply font-sans;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-size: 15px;
+    line-height: 1.5;
+  }
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  select:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  summary {
+    list-style: none;
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

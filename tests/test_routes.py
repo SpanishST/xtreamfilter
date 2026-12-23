@@ -33,10 +33,10 @@ def _build_app(data_dir: str):
         category_api,
         config_api,
         epg,
-        filter_api,
         health,
         log_api,
         monitor_api,
+        player_api,
         playlist,
         source_api,
         stream_proxy,
@@ -65,6 +65,7 @@ def _build_app(data_dir: str):
     cache.log_service = log_svc
     cart.log_service = log_svc
     monitor.log_service = log_svc
+    notif.log_service = log_svc
 
     app = FastAPI()
 
@@ -93,9 +94,9 @@ def _build_app(data_dir: str):
         return response
 
     for r in (
-        ui, health, filter_api, source_api, config_api,
+        ui, health, source_api, config_api,
         cache_api, cart_api, monitor_api, log_api, epg, category_api,
-        browse_api, playlist, xtream_merged, stream_proxy, xtream_source,
+        browse_api, player_api, playlist, xtream_merged, stream_proxy, xtream_source,
     ):
         app.include_router(r.router)
 
@@ -134,12 +135,6 @@ def test_health(client):
     r = client.get("/health")
     assert r.status_code == 200
     assert r.json()["status"] == "ok"
-
-
-def test_preview_without_sources(client):
-    r = client.get("/preview")
-    assert r.status_code == 200
-    assert r.json() == {"stats": "# Error: No sources configured", "sample_channels": []}
 
 
 def test_version(client):
@@ -551,30 +546,6 @@ def test_jellyfin_refresh_cooldown_skips_immediate_duplicate(client, monkeypatch
 
 
 # -------------------------------------------------------------------
-# Filters API
-# -------------------------------------------------------------------
-
-def test_get_filters(client):
-    r = client.get("/api/filters")
-    assert r.status_code == 200
-    data = r.json()
-    assert "live" in data
-
-
-def test_add_filter(client):
-    rule = {
-        "content_type": "live",
-        "filter_type": "groups",
-        "rule": {"type": "include", "match": "contains", "value": "sports", "case_sensitive": False},
-    }
-    r = client.post("/api/filters/add", json=rule)
-    assert r.status_code == 200
-
-    r = client.get("/api/filters")
-    assert len(r.json()["live"]["groups"]) == 1
-
-
-# -------------------------------------------------------------------
 # Sources API
 # -------------------------------------------------------------------
 
@@ -682,11 +653,16 @@ def test_source_replacement_prunes_cache_and_routes_new_source(client, monkeypat
         return Response(status_code=200)
 
     monkeypatch.setattr(stream_proxy, "proxy_stream", fake_proxy)
-    response = client.get("/merged/live/user/pass/7.ts")
+    # The channel saved for the old source never plays the new one.
+    assert client.get("/merged/live/user/pass/7.ts").status_code == 404
+    assert captured == {}
+
+    number = client.get(f"/api/sources/{new_id}").json()["source"]["number"]
+    response = client.get(f"/merged/live/user/pass/{number * 10_000_000 + 7}.ts")
 
     assert response.status_code == 200
     assert captured == {"url": "http://new.example/new-user/new-pass/7.ts", "stream_type": "live"}
-    assert client.app.state.config_service.get_source_by_index(0)["id"] == new_id
+    assert client.app.state.config_service.get_source_by_number(number)["id"] == new_id
 
 
 # -------------------------------------------------------------------
@@ -820,6 +796,8 @@ def test_cart_status(client):
 
 
 def test_cart_pause_and_resume(client):
+    # Outside the download hours the movie waits instead of starting at once.
+    client.post("/api/options/download_schedule", json={"enabled": True})
     r = client.post("/api/cart/pause")
     assert r.status_code == 400
 
@@ -923,6 +901,7 @@ def test_cart_batch_adds_movies_from_multiple_sources_and_reports_duplicates(cli
 
 
 def test_cart_batch_resolves_series_scope_server_side(client, monkeypatch):
+    client.post("/api/options/download_schedule", json={"enabled": True})  # closed hours: nothing starts
     async def fetch_series_episodes(source_id, series_id):
         assert source_id == "source-1"
         assert series_id == "series-1"
@@ -1045,39 +1024,40 @@ def test_player_profiles(client):
 # UI pages serve HTML
 # -------------------------------------------------------------------
 
-def test_index_page(client):
-    r = client.get("/")
-    assert r.status_code == 200
+def _assert_spa_page(r):
+    """Assert a UI route serves the SPA shell (or the build hint on 503)."""
+    from app.routes import ui
+
     assert "text/html" in r.headers["content-type"]
-    assert "Jellyfin Refresh" in r.text
+    if ui.SPA_AVAILABLE:
+        # The SPA shell is served; page content renders client-side
+        # (covered by the e2e suite).
+        assert r.status_code == 200
+        assert '<div id="root"></div>' in r.text
+    else:
+        # No frontend build: a helpful 503 explains how to build it.
+        assert r.status_code == 503
+        assert "npm run build" in r.text
+
+
+def test_index_page(client):
+    _assert_spa_page(client.get("/"))
 
 
 def test_browse_page(client):
-    r = client.get("/browse")
-    assert r.status_code == 200
-    assert "download-history-badge" in r.text
-    assert "/api/download-history/item" in r.text
+    _assert_spa_page(client.get("/browse"))
 
 
 def test_cart_page(client):
-    r = client.get("/cart")
-    assert r.status_code == 200
-    assert "Jellyfin Refresh" not in r.text
-    assert "/api/cart/reorder" in r.text
-    assert "drag-handle" in r.text
+    _assert_spa_page(client.get("/cart"))
 
 
 def test_monitor_page(client):
-    r = client.get("/monitor")
-    assert r.status_code == 200
+    _assert_spa_page(client.get("/monitor"))
 
 
 def test_history_page(client):
-    r = client.get("/history")
-    assert r.status_code == 200
-    assert "Download History" in r.text
-    assert 'id="history-pagination"' in r.text
-    assert "goToHistoryPage" in r.text
+    _assert_spa_page(client.get("/history"))
 
 
 # -------------------------------------------------------------------

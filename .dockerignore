@@ -21,10 +21,15 @@ dist
 # Local data (users mount their own)
 data/
 
+# Frontend build artifacts and dependencies (the image rebuilds the SPA)
+frontend/node_modules
+frontend/dist
+**/node_modules
+
 # Development files
 *.md
-*.lock
 test.*
-pyproject.toml
 .python-version
 docker-compose.yml
+docker-publish.yml
+test.yml

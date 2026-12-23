@@ -1,9 +1,12 @@
-"""Tests for M3U generation and the bounded preview path."""
+"""Tests for M3U generation."""
 
+from app.services.config_service import ConfigService
 from app.services.m3u_service import M3uService
 
 
 class _Config:
+    sends = ConfigService.sends
+
     def __init__(self, config):
         self.config = config
 
@@ -34,7 +37,7 @@ def _source(filters=None):
     }
 
 
-def test_preview_returns_exact_stats_and_bounded_sample():
+def test_playlist_applies_the_filters_and_counts():
     filters = {
         "live": {
             "groups": [{"type": "include", "match": "exact", "value": "Sports"}],
@@ -65,20 +68,16 @@ def test_preview_returns_exact_stats_and_bounded_sample():
         }
     })
 
-    result = M3uService(config, cache).generate_preview("http://server", sample_limit=2)
+    lines = M3uService(config, cache).generate_m3u("http://server").splitlines()
 
-    assert result == {
-        "stats": "# Content: 1 live, 1 movies, 0 series | 2 excluded | 1 source(s)",
-        "sample_channels": ["Good match", "Movie"],
-    }
+    assert lines[1] == "# Content: 1 live, 1 movies, 0 series | 2 excluded | 1 source(s)"
+    assert [line.rsplit(",", 1)[1] for line in lines if line.startswith("#EXTINF")] == ["Good match", "Movie"]
 
 
-def test_preview_does_not_require_a_configured_source():
+def test_playlist_does_not_require_a_configured_source():
     config = _Config({
         "sources": [],
         "content_types": {"live": True, "vod": True, "series": True},
     })
 
-    result = M3uService(config, _Cache({})).generate_preview("http://server")
-
-    assert result == {"stats": "# Error: No sources configured", "sample_channels": []}
+    assert M3uService(config, _Cache({})).generate_m3u("http://server") == "#EXTM3U\n# Error: No sources configured\n"

@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import enum
 import uuid
-from datetime import datetime
 from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.clock import now_iso
 
 
 class CartItemStatus(str, enum.Enum):
@@ -34,7 +35,7 @@ class CartItem(BaseModel):
     icon: str = ""
     group: str = ""
     container_extension: str = "mp4"
-    added_at: str = Field(default_factory=lambda: datetime.now().isoformat())
+    added_at: str = Field(default_factory=now_iso)
     queue_order: Optional[int] = None
     status: str = "queued"
     progress: float = 0

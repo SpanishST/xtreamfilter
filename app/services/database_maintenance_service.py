@@ -13,6 +13,8 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from app.database import DB_NAME, db_connect
+from app.journal import CONSOLE_ONLY, journal
+from app.live import announce
 
 if TYPE_CHECKING:
     from app.services.cache_service import CacheService
@@ -137,6 +139,18 @@ class DatabaseMaintenanceService:
             )
             self._status = status
         self._persist_status_sync(status)
+        self._tell_outcome()
+
+    def _tell_outcome(self) -> None:
+        """Write in the journal how the cleanup ended."""
+        status = self.get_status()
+        outcome = status["status"]
+        if outcome == "succeeded":
+            fields = ("database_size_before", "database_size_after", "sources_removed", "rows_removed")
+            journal("system", "Database cleanup completed", {field: status[field] for field in fields})
+        else:
+            details = {"reason": status["last_error"], "phase": status["phase"]}
+            journal("system", f"Database cleanup {outcome}", details, "error" if outcome == "failed" else "warning")
 
     def _persist_status_sync(self, status: dict[str, Any]) -> None:
         details = status.get("details", {})
@@ -205,6 +219,7 @@ class DatabaseMaintenanceService:
                 and current.get("status") in MAINTENANCE_STATUSES
             )
             self._status = current
+        announce("maintenance")
         self._persist_status_sync(current)
 
     def get_status(self) -> dict[str, Any]:
@@ -263,6 +278,7 @@ class DatabaseMaintenanceService:
         )
         with self._status_lock:
             self._status = status
+        announce("maintenance")
         self._persist_status_sync(status)
 
         stop_event = threading.Event()
@@ -270,6 +286,7 @@ class DatabaseMaintenanceService:
         try:
             self._task = asyncio.create_task(self._run(stop_event, self._configured_source_ids()))
             self._task.add_done_callback(self._task_done)
+            journal("system", "Database cleanup started")
         except Exception:
             self._stop_event = None
             self.cache_service.end_maintenance()
@@ -338,7 +355,7 @@ class DatabaseMaintenanceService:
             )
             raise
         except Exception as exc:
-            logger.exception("Database maintenance failed")
+            logger.exception("Database maintenance failed", extra=CONSOLE_ONLY)
             self._set_status(
                 status="failed",
                 phase=self.get_status().get("phase", "unknown"),
@@ -348,6 +365,7 @@ class DatabaseMaintenanceService:
         finally:
             self._stop_event = None
             self.cache_service.end_maintenance()
+            self._tell_outcome()
 
     def _run_sync(self, stop_event: threading.Event, source_ids: set[str]) -> None:
         current_phase = "preflight"
@@ -495,6 +513,8 @@ class DatabaseMaintenanceService:
                 categories_cursor = conn.execute(
                     f"DELETE FROM source_categories WHERE source_id NOT IN ({placeholders})", params
                 )
+                for table in ("stream_order", "series_episode_totals"):
+                    conn.execute(f"DELETE FROM {table} WHERE source_id NOT IN ({placeholders})", params)
                 source_refresh_cursor = conn.execute(
                     f"DELETE FROM source_last_refresh WHERE source_id NOT IN ({placeholders})", params
                 )
@@ -503,6 +523,8 @@ class DatabaseMaintenanceService:
                 )
             else:
                 streams_cursor = conn.execute("DELETE FROM streams")
+                conn.execute("DELETE FROM stream_order")
+                conn.execute("DELETE FROM series_episode_totals")
                 categories_cursor = conn.execute("DELETE FROM source_categories")
                 source_refresh_cursor = conn.execute("DELETE FROM source_last_refresh")
                 cached_items_cursor = conn.execute("DELETE FROM category_cached_items")

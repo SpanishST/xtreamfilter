@@ -27,6 +27,7 @@ from app.background import in_background
 from app.browse_views import PREPARE_DELAY
 from app.clock import now_iso
 from app.database import DB_NAME, db_connect
+from app.live import announce
 from app.models.xtream import CUSTOM_CAT_ID_BASE, ICON_EMOJI_MAP
 from app.services.filter_service import has_rules, register_filter_functions, rule_to_sql, source_rules_predicate
 
@@ -78,6 +79,10 @@ class CategoryService:
         self._refresh_lock = threading.Lock()
         # The same rule between the background process and a thread: the last to start ends last.
         self._refresh_in_turn = asyncio.Lock()
+        #: How far the categories are in following the rules of the sources. ``failed`` stays until they do.
+        self.rules_progress = {"in_progress": False, "done": 0, "total": 0, "failed": False}
+        self._rules_version = 0
+        self._applying_rules: asyncio.Task | None = None
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -745,13 +750,21 @@ class CategoryService:
 
         return notifications, matched_count
 
-    def _refresh_pattern_categories_internal(self, following_rules_only: bool = False) -> list[tuple[str, list]]:
-        """Refresh all automatic categories using indexed SQL queries."""
+    def _refresh_pattern_categories_internal(
+        self, following_rules_only: bool = False, go_on: Callable[[int, int, bool], bool] | None = None
+    ) -> list[tuple[str, list]]:
+        """Refresh all automatic categories using indexed SQL queries.
+
+        ``go_on(categories done, total, whether one failed)`` is called before
+        each one and at the end. The rest is left as it is when it says no.
+        """
         # One at a time: the last one to start has seen the latest rules, so it must end last.
         with self._refresh_lock:
-            return self._refresh_pattern_categories_locked(following_rules_only)
+            return self._refresh_pattern_categories_locked(following_rules_only, go_on or (lambda *_: True))
 
-    def _refresh_pattern_categories_locked(self, following_rules_only: bool) -> list[tuple[str, list]]:
+    def _refresh_pattern_categories_locked(
+        self, following_rules_only: bool, go_on: Callable[[int, int, bool], bool]
+    ) -> list[tuple[str, list]]:
         conn = db_connect(self.db_path)
         notifications_to_send: list[tuple[str, list]] = []
         config = self.config_service.config
@@ -766,15 +779,21 @@ class CategoryService:
                 (int(following_rules_only),),
             ).fetchall()
 
-            for cat_row in auto_cats:
+            failed = False
+            for done, cat_row in enumerate(auto_cats):
+                if not go_on(done, len(auto_cats), failed):
+                    break
                 try:
                     notifs, _ = self._refresh_single_pattern_category(conn, cat_row, sources_config, current_time)
                 except Exception as e:
                     # One category deleted meanwhile must not stop the others.
                     conn.rollback()
                     logger.error(f"Error refreshing category {cat_row['id']}: {e}")
+                    failed = True
                     continue
                 notifications_to_send.extend(notifs)
+            else:
+                go_on(len(auto_cats), len(auto_cats), failed)
         except Exception as e:
             logger.error(f"Error in pattern category refresh: {e}", exc_info=True)
         finally:
@@ -825,19 +844,74 @@ class CategoryService:
             )
         if self.cache_service is not None:
             self.cache_service.invalidate_group_counts_cache(titles_changed=False)
+        if self.rules_progress["failed"]:
+            self._show_rules_progress(failed=False)  # every category has just followed the rules
         if not notify:
             return
         for category_name, new_items in notifications:
             await self.notification_service.send_category_notification(category_name, new_items)
 
-    async def apply_source_filters(self) -> None:
-        """Bring the categories that follow the sources' rules in line with them.
+    def _show_rules_progress(self, **changes) -> None:
+        self.rules_progress = {**self.rules_progress, **changes}
+        announce("categories")
 
-        Nobody is told: what a rule brings back is not new in the catalogue.
+    def _count_following_rules(self) -> int:
+        conn = db_connect(self.db_path)
+        try:
+            return conn.execute(
+                "SELECT COUNT(*) FROM custom_categories WHERE mode='automatic' AND use_source_filters = 1"
+            ).fetchone()[0]
+        finally:
+            conn.close()
+
+    def apply_source_filters(self) -> None:
+        """Bring the categories that follow the sources' rules in line with them, without waiting for it.
+
+        It can take minutes: ``rules_progress`` tells the pages how far it is.
+        When the rules change again meanwhile, it starts over with the new ones.
         """
-        async with self._refresh_in_turn:
-            await asyncio.to_thread(self._refresh_pattern_categories_internal, True)
+        self._rules_version += 1
+        if self.cache_service is not None:
+            # What is being counted right now follows the old rules.
+            self.cache_service.invalidate_group_counts_cache(titles_changed=False)
+        following = self._count_following_rules()
+        if not following:
+            self.prepare_views()
+            return
+        self._show_rules_progress(in_progress=True, done=0, total=following, failed=False)
+        if self._applying_rules is None or self._applying_rules.done():
+            self._applying_rules = asyncio.create_task(self._apply_source_filters())
+
+    async def _apply_source_filters(self) -> None:
+        applied = None
+        complete = False
+        try:
+            while applied != self._rules_version:
+                applied = self._rules_version
+                complete = False
+
+                def go_on(done: int, total: int, failed: bool, version: int = applied) -> bool:
+                    nonlocal complete
+                    if version != self._rules_version:
+                        return False
+                    complete = done == total and not failed
+                    self._show_rules_progress(done=done, total=total)
+                    return True
+
+                async with self._refresh_in_turn:
+                    # Nobody is notified: what a rule brings back is not new in the catalogue.
+                    await asyncio.to_thread(self._refresh_pattern_categories_internal, True, go_on)
+        finally:
+            self._show_rules_progress(in_progress=False, failed=not complete)
         self.prepare_views()  # with the new rules
+
+    async def finish_applying_rules(self, seconds: float | None = None) -> None:
+        """Wait for the categories to follow the rules, and give up after *seconds*."""
+        if self._applying_rules is None or self._applying_rules.done():
+            return
+        if not (await asyncio.wait([self._applying_rules], timeout=seconds))[0]:
+            self._applying_rules.cancel()
+            await asyncio.wait([self._applying_rules])
 
     async def refresh_single_pattern_category_async(self, category_id: str) -> None:
         notifications = await asyncio.to_thread(self._refresh_single_pattern_category_by_id, category_id)

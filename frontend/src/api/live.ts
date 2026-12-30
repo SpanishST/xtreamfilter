@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useQueryClient, type InfiniteData, type QueryClient, type QueryKey } from "@tanstack/react-query";
 
-import type { CacheStatusResponse, LogEntry, RefreshProgress } from "./types";
+import type { CacheStatusResponse, CategoryProgress, LogEntry, RefreshProgress } from "./types";
 
 /** The server says something every 20 s at least: after this long, the connection is dead. */
 const SILENCE_MS = 50_000;
@@ -21,6 +21,7 @@ const QUERIES: Record<string, QueryKey[]> = {
 /** What may have changed while nobody listened. The status of the cart comes first in every new stream. */
 const NOT_HEARD: QueryKey[] = [
   ["database-maintenance-status"],
+  ["category-progress"],
   ["browse"],
   ["categories"],
   ...Object.values(QUERIES).flat(),
@@ -75,6 +76,12 @@ function connect(queryClient: QueryClient): () => void {
     });
     on("cart-status", (data) => void replace(queryClient, ["cart-status"], JSON.parse(data)));
     on("maintenance", (data) => void replace(queryClient, ["database-maintenance-status"], JSON.parse(data)));
+    on("categories", (data) => {
+      const progress = JSON.parse(data) as CategoryProgress;
+      void replace(queryClient, ["category-progress"], progress);
+      // What was read since the filters changed is a mix of old and new.
+      if (!progress.in_progress) askAgain(queryClient, [["browse"], ["categories"]]);
+    });
     on("refresh", (data) => {
       const progress = JSON.parse(data) as RefreshProgress;
       const before = queryClient.getQueryData<CacheStatusResponse>(["cache-status"])?.refresh_progress;

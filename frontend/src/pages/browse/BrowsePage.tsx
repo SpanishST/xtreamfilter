@@ -7,6 +7,7 @@ import { useCacheStatusPanel } from "@/api/hooks/settings";
 import { useSources } from "@/api/hooks/sources";
 import { isCatalogueRefreshing } from "@/api/live";
 import type { ContentType } from "@/api/types";
+import { CategoryUpdate } from "@/components/common/CategoryUpdate";
 import { PageHeader } from "@/components/common/PageHeader";
 import { Pager } from "@/components/common/Pager";
 import { Segmented } from "@/components/common/Segmented";
@@ -346,6 +347,8 @@ export default function BrowsePage() {
           A refresh is running. You can keep browsing: the new titles show up here once they are ready.
         </p>
       )}
+
+      <CategoryUpdate />
 
       <section
         aria-label="Results"

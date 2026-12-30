@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import threading
+from types import SimpleNamespace
+
 import pytest
 
 from app.database import db_connect
@@ -29,8 +32,14 @@ def catalogue(browse):  # noqa: F811
     def set_rules(**rules) -> None:
         assert browse.client.post("/api/sources/a/filters", json=_rules(**rules)).status_code == 200
 
-    browse.rules = set_rules
-    return browse
+    def settle() -> None:
+        """The categories follow the rules in the background."""
+        browse.client.portal.call(browse.app.state.category_service.finish_applying_rules)
+        assert browse.client.get("/api/categories/progress").json()["in_progress"] is False
+
+    browse.rules, browse.settle = set_rules, settle
+    with browse.client:
+        yield browse
 
 
 @pytest.mark.parametrize("rules, groups", [
@@ -77,6 +86,7 @@ def test_automatic_categories_follow_a_change_of_rules(catalogue, monkeypatch):
     assert (_count(client, following), _count(client, free)) == (3, 3)
 
     catalogue.rules(groups=[_rule("exclude", "films")])
+    catalogue.settle()
     assert (_count(client, following), _count(client, free)) == (1, 3)
     assert catalogue(f"category_id={following}")["total"] == 1
     # Browse with the option on: the chip announces what the category opens on.
@@ -85,14 +95,82 @@ def test_automatic_categories_follow_a_change_of_rules(catalogue, monkeypatch):
 
     deleted = client.post("/api/sources/a/filters/delete", json={"category": "vod", "target": "groups", "index": 0})
     assert deleted.status_code == 200
+    catalogue.settle()
     assert _count(client, following) == 3
     added = {"category": "vod", "target": "channels", "type": "exclude", "match": "contains", "value": "two"}
     assert client.post("/api/sources/a/filters/add", json=added).status_code == 200
+    catalogue.settle()
     assert _count(client, following) == 2
     assert client.put("/api/sources/a", json={"filters": _rules()}).status_code == 200
+    catalogue.settle()
     assert _count(client, following) == 3
     # Titles that a rule brings back are not new in the catalogue.
     assert told == []
+
+
+@pytest.fixture()
+def held(catalogue, monkeypatch):
+    """The categories wait before each one until told to go on."""
+    service = catalogue.app.state.category_service
+    real, started, go = service._refresh_single_pattern_category, threading.Semaphore(0), threading.Semaphore(0)
+
+    def refresh(*args):
+        started.release()
+        assert go.acquire(timeout=10)
+        return real(*args)
+
+    def hold() -> None:
+        monkeypatch.setattr(service, "_refresh_single_pattern_category", refresh)
+
+    yield SimpleNamespace(hold=hold, started=lambda: started.acquire(timeout=10), go=go.release)
+    go.release(100)
+
+
+def test_rules_are_saved_before_the_categories_follow(catalogue, held):
+    client = catalogue.client
+    progress = lambda: client.get("/api/categories/progress").json()  # noqa: E731
+    first, second = _category(client), _category(client, name="Second")
+    _category(client, name="Free", use_source_filters=False)
+    assert progress() == {"in_progress": False, "done": 0, "total": 0, "failed": False}
+
+    held.hold()
+    catalogue.rules(groups=[_rule("exclude", "films")])  # answers although nothing has been updated
+    assert held.started()
+    assert progress() == {"in_progress": True, "done": 0, "total": 2, "failed": False}
+    held.go()
+    assert held.started()
+    assert progress() == {"in_progress": True, "done": 1, "total": 2, "failed": False}
+
+    # Changed again meanwhile: it starts over, and ends with the last rules.
+    catalogue.rules(groups=[_rule("exclude", "drama")])
+    assert progress()["done"] == 0
+    held.go()
+    assert held.started()
+    held.go()
+    assert held.started()
+    held.go()
+    catalogue.settle()
+    assert progress() == {"in_progress": False, "done": 2, "total": 2, "failed": False}
+    assert (_count(client, first), _count(client, second)) == (2, 2)
+
+
+def test_a_category_that_cannot_follow_the_rules_is_told(catalogue, monkeypatch):
+    client, service = catalogue.client, catalogue.app.state.category_service
+    category = _category(client)
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "_refresh_single_pattern_category", lambda *_: 1 / 0)
+        catalogue.rules(groups=[_rule("exclude", "films")])
+        catalogue.settle()
+    assert client.get("/api/categories/progress").json()["failed"] is True
+    assert client.post("/api/categories/refresh").status_code == 200
+    assert client.get("/api/categories/progress").json()["failed"] is False
+    assert _count(client, category) == 1
+
+
+def test_no_category_to_update_shows_nothing(catalogue):
+    _category(catalogue.client, use_source_filters=False)
+    catalogue.rules(groups=[_rule("exclude", "films")])
+    assert catalogue.client.get("/api/categories/progress").json()["in_progress"] is False
 
 
 @pytest.mark.parametrize("rules, found", [

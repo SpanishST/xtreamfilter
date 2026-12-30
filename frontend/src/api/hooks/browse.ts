@@ -8,6 +8,7 @@ import type {
   CategoriesSummaryResponse,
   CartAddResponse,
   CategoryPayload,
+  CategoryProgress,
   CategoryResponse,
   ItemDownloadHistoryResponse,
   SeriesEpisodesResponse,
@@ -126,6 +127,14 @@ export function useCategoriesSummary(useSourceFilters = false) {
     placeholderData: (previous) => previous,
     staleTime: 30_000,
     retry: 1,
+  });
+}
+
+/** How far the categories are in following new source filters. Kept up to date by `live.ts`. */
+export function useCategoryProgress() {
+  return useQuery({
+    queryKey: ["category-progress"],
+    queryFn: () => apiGet<CategoryProgress>("/api/categories/progress"),
   });
 }
 

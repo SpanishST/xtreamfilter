@@ -96,7 +96,7 @@ The **Filters** page (`/filters`) chooses what each source sends to your players
 - Turn a group on or off in the list on the right, or write rules on the names of groups or titles.
 - “Keep” rules choose what stays. Without any, everything stays. “Hide” rules then remove from it.
 - **Hide everything, then pick groups** starts from an empty list: only what you keep comes back.
-- Each rule is saved as soon as it changes. Players see the result on their next update, and automatic categories that apply the source filters follow at once.
+- Each rule is saved as soon as it changes. Players see the result on their next update, and automatic categories that apply the source filters are updated right after, in the background. On a large catalogue this takes a while: the page shows how many are done.
 
 In the API and in `config.json`, a “Keep” rule has the type `include` and a “Hide” rule the type `exclude`. Rules on groups are under `groups`, and rules on titles under `channels`, for each of `live`, `vod` and `series`:
 

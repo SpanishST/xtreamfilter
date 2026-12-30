@@ -9,6 +9,7 @@ import {
   useSaveCategory,
 } from "@/api/hooks/browse";
 import type { BrowseCategory, CategoryPattern, ContentType } from "@/api/types";
+import { CategoryUpdate } from "@/components/common/CategoryUpdate";
 import { ConfirmInline } from "@/components/common/ConfirmInline";
 import { CheckRow, Field, RadioList } from "@/components/common/fields";
 import { Panel } from "@/components/common/Panel";
@@ -82,6 +83,7 @@ export function CategoriesPanel({ onClose }: { onClose: () => void }) {
         </>
       }
     >
+      <CategoryUpdate />
       {summary.isLoading && <Loading />}
       {summary.isError && <Problem error={summary.error} onRetry={() => void summary.refetch()} />}
       {summary.data && categories.length === 0 && (

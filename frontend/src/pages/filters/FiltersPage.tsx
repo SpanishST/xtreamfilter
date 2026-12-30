@@ -7,6 +7,7 @@ import { useBrowseGroups, useKeptTotals } from "@/api/hooks/browse";
 import { useSaveSourceFilters, useSetup, useSourceFilters } from "@/api/hooks/settings";
 import { useSources } from "@/api/hooks/sources";
 import type { ContentType, GroupFilterRule, SourceFilterCategory, SourceFilters } from "@/api/types";
+import { CategoryUpdate } from "@/components/common/CategoryUpdate";
 import { PageHeader } from "@/components/common/PageHeader";
 import { Segmented } from "@/components/common/Segmented";
 import { Empty, Loading, Problem } from "@/components/common/states";
@@ -234,6 +235,8 @@ export default function FiltersPage() {
           )}
         </div>
       )}
+      {/* Last, and stuck to the bottom: seen from anywhere in a long list, and nothing moves when it comes. */}
+      <CategoryUpdate className="sticky bottom-24 z-10 rounded-xl border bg-card px-5 py-3.5 shadow-lg md:bottom-4" />
     </>
   );
 }

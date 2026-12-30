@@ -267,6 +267,7 @@ async def lifespan(app: FastAPI):
 
     # --- shutdown ---
     await cache.cancel_refresh("Application shutdown")
+    await cat.finish_applying_rules(seconds=5)
     if preparing := cache.stop_preparing():
         await asyncio.wait([preparing])
     bg_task.cancel()

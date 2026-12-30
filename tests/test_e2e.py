@@ -1117,6 +1117,59 @@ def test_a_rule_changed_while_saving_is_not_lost(page: Page):
 
 
 @requires_spa
+@pytest.mark.parametrize("size", [DESKTOP, PHONE], ids=["desktop", "phone"])
+def test_a_rule_says_that_the_categories_are_being_updated(page: Page, monkeypatch, size: dict):
+    from app.services.category_service import CategoryService
+
+    real, go = CategoryService._refresh_single_pattern_category, threading.Semaphore(0)
+
+    def held(*args):
+        assert go.acquire(timeout=30)
+        return real(*args)
+
+    page.set_viewport_size(size)
+    rule = {"match": "contains", "value": "a", "case_sensitive": False}
+    made = [
+        page.request.post("/api/categories", data={
+            "name": name, "mode": "automatic", "content_types": ["vod"], "patterns": [rule], "use_source_filters": True,
+        }).json()["category"]["id"]
+        for name in ("Follows one", "Follows two")
+    ]
+    chip = page.locator("[aria-label='Your categories'] button").filter(has_text="Follows one")
+    try:
+        page.goto("/filters?source=smarters&type=vod")
+        page.get_by_role("region", name="Groups").get_by_role("switch").first.wait_for()
+        monkeypatch.setattr(CategoryService, "_refresh_single_pattern_category", held)
+        page.get_by_role("button", name="Hide everything, then pick groups").click()
+        # The rule itself is saved at once.
+        expect(page.get_by_role("status").filter(has_text="Saved.")).to_be_visible()
+        notice = page.get_by_role("status").filter(has_text="Updating your categories")
+        expect(notice).to_contain_text("0 of 2 done")
+        expect(notice).to_be_in_viewport()
+        assert page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") <= 0
+        go.release()
+        expect(notice).to_contain_text("1 of 2 done")
+
+        # Another page says it too, and shows the new titles by itself.
+        page.goto("/browse")
+        expect(notice).to_contain_text("1 of 2 done")
+        if size == PHONE:
+            page.get_by_role("button", name=re.compile("^Filters")).click()
+        go.release()
+        expect(page.get_by_text("Your categories follow your filters again.")).to_be_visible()
+        expect(notice).to_have_count(0)
+        summary = _get(page, "/api/categories/summary?use_source_filters=true")["categories"]
+        count = next(item["title_count"] for item in summary if item["id"] == made[0])
+        expect(chip).to_have_text(f"Follows one {count}")
+    finally:
+        go.release(100)
+        monkeypatch.undo()
+        _set_rules(page, "smarters")
+        for category in made:
+            page.request.delete(f"/api/categories/{category}")
+
+
+@requires_spa
 def test_a_rule_that_cannot_be_saved_is_sent_again(page: Page):
     page.goto("/filters?source=smarters&type=vod")
     switch = page.get_by_role("region", name="Groups").get_by_role("switch").first

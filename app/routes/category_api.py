@@ -42,6 +42,12 @@ async def get_categories_summary(
     }
 
 
+@router.get("/progress")
+async def get_categories_progress(cat_svc: CategoryService = Depends(get_category_service)):
+    """How far the automatic categories are in following the rules of the sources, after a change."""
+    return cat_svc.rules_progress
+
+
 @router.post("")
 async def create_category(request: Request, cat_svc: CategoryService = Depends(get_category_service)):
     try:

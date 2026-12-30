@@ -44,7 +44,14 @@ async def get_categories_summary(
 
 @router.get("/progress")
 async def get_categories_progress(cat_svc: CategoryService = Depends(get_category_service)):
-    """How far the automatic categories are in following the rules of the sources, after a change."""
+    """Whether the automatic categories follow the rules of the sources, and how far their update is."""
+    return await asyncio.to_thread(lambda: cat_svc.rules_progress)
+
+
+@router.post("/update")
+async def update_outdated_categories(cat_svc: CategoryService = Depends(get_category_service)):
+    """Bring the categories in line with the last rules of the sources. Answers at once: see ``/progress``."""
+    cat_svc.update_outdated()
     return cat_svc.rules_progress
 
 

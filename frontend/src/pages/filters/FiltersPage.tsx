@@ -236,7 +236,10 @@ export default function FiltersPage() {
         </div>
       )}
       {/* Last, and stuck to the bottom: seen from anywhere in a long list, and nothing moves when it comes. */}
-      <CategoryUpdate className="sticky bottom-24 z-10 rounded-xl border bg-card px-5 py-3.5 shadow-lg md:bottom-4" />
+      <CategoryUpdate
+        saving={saving}
+        className="sticky bottom-24 z-10 rounded-xl border bg-card px-5 py-3.5 shadow-lg md:bottom-4"
+      />
     </>
   );
 }

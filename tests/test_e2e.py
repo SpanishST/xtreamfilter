@@ -1118,7 +1118,7 @@ def test_a_rule_changed_while_saving_is_not_lost(page: Page):
 
 @requires_spa
 @pytest.mark.parametrize("size", [DESKTOP, PHONE], ids=["desktop", "phone"])
-def test_a_rule_says_that_the_categories_are_being_updated(page: Page, monkeypatch, size: dict):
+def test_the_categories_are_updated_once_the_rules_are_chosen(page: Page, monkeypatch, size: dict):
     from app.services.category_service import CategoryService
 
     real, go = CategoryService._refresh_single_pattern_category, threading.Semaphore(0)
@@ -1140,12 +1140,24 @@ def test_a_rule_says_that_the_categories_are_being_updated(page: Page, monkeypat
         page.goto("/filters?source=smarters&type=vod")
         page.get_by_role("region", name="Groups").get_by_role("switch").first.wait_for()
         monkeypatch.setattr(CategoryService, "_refresh_single_pattern_category", held)
-        page.get_by_role("button", name="Hide everything, then pick groups").click()
-        # The rule itself is saved at once.
-        expect(page.get_by_role("status").filter(has_text="Saved.")).to_be_visible()
         notice = page.get_by_role("status").filter(has_text="Updating your categories")
+        waiting = page.get_by_role("status").filter(has_text="2 categories need an update")
+        update = page.get_by_role("button", name="Update the categories")
+        expect(update).to_have_count(0)
+        page.get_by_role("button", name="Hide everything, then pick groups").click()
+        # Each rule is saved at once, and the categories wait.
+        for _ in range(2):
+            expect(page.get_by_role("status").filter(has_text="Saved.")).to_be_visible()
+            expect(waiting).to_be_visible()
+            expect(notice).to_have_count(0)
+            page.get_by_role("region", name="Groups").get_by_role("switch").first.click()
+        expect(page.get_by_role("status").filter(has_text="Saved.")).to_be_visible()
+        expect(update).to_be_in_viewport()
+        assert page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") <= 0
+        update.click()
         expect(notice).to_contain_text("0 of 2 done")
         expect(notice).to_be_in_viewport()
+        expect(waiting).to_have_count(0)
         assert page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") <= 0
         go.release()
         expect(notice).to_contain_text("1 of 2 done")

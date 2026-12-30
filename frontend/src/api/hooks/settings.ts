@@ -256,7 +256,7 @@ export function useSaveSourceFilters() {
       void queryClient.invalidateQueries({ queryKey: ["sources"] });
       void queryClient.invalidateQueries({ queryKey: ["browse"] });
       void queryClient.invalidateQueries({ queryKey: ["categories"] });
-      // The rules are saved, the categories that apply them come after.
+      // The categories that apply the rules now wait for an update.
       void queryClient.invalidateQueries({ queryKey: ["category-progress"] });
       void queryClient.invalidateQueries({ queryKey: ["monitor", "vod-categories"] });
     },

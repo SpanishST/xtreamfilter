@@ -111,6 +111,7 @@ function useCategoryInvalidation() {
   return () => {
     void queryClient.invalidateQueries({ queryKey: ["browse"] });
     void queryClient.invalidateQueries({ queryKey: ["monitor", "custom-categories"] });
+    void queryClient.invalidateQueries({ queryKey: ["category-progress"] });
     return queryClient.invalidateQueries({ queryKey: ["categories"] });
   };
 }
@@ -130,11 +131,20 @@ export function useCategoriesSummary(useSourceFilters = false) {
   });
 }
 
-/** How far the categories are in following new source filters. Kept up to date by `live.ts`. */
+/** Whether the categories follow the source filters, and how far their update is. Kept up to date by `live.ts`. */
 export function useCategoryProgress() {
   return useQuery({
     queryKey: ["category-progress"],
     queryFn: () => apiGet<CategoryProgress>("/api/categories/progress"),
+  });
+}
+
+/** Bring the categories in line with the source filters. Answers at once: see useCategoryProgress. */
+export function useUpdateOutdatedCategories() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => apiSend<CategoryProgress>("POST", "/api/categories/update"),
+    onSuccess: (progress) => queryClient.setQueryData(["category-progress"], progress),
   });
 }
 

@@ -78,7 +78,7 @@ curl -b cookies.txt http://localhost:8080/api/cart/status
 | `/api/sources/{source_id}/info` | `GET` | Subscription of the source, asked to the provider: status, end date, connections. Answers `skipped` while a file downloads |
 | `/api/sources/test` | `POST` | Try a `host`, `username` and `password` without saving them. With `source_id`, an empty password stands for the saved one |
 | `/api/sources/{source_id}/filters` | `GET` | Get source filters |
-| `/api/sources/{source_id}/filters` | `POST` | Replace source filters. Like every change of filters, it answers once they are saved: the categories follow in the background, see `/api/categories/progress` |
+| `/api/sources/{source_id}/filters` | `POST` | Replace source filters. Like every change of filters, it leaves the automatic categories that apply them as they are, until `/api/categories/update` or the next refresh of the catalogue |
 | `/api/sources/{source_id}/filters/add` | `POST` | Add one filter rule |
 | `/api/sources/{source_id}/filters/delete` | `POST` | Delete one filter rule |
 
@@ -112,7 +112,8 @@ curl -b cookies.txt http://localhost:8080/api/cart/status
 | `/api/categories` | `GET` | List categories with full data |
 | `/api/categories` | `POST` | Create a category |
 | `/api/categories/summary` | `GET` | Lightweight category list for nav and quick state |
-| `/api/categories/progress` | `GET` | How far the automatic categories are in following new source filters: `in_progress`, `done`, `total`, and `failed` when some still follow the old ones |
+| `/api/categories/progress` | `GET` | Whether the automatic categories follow the source filters: `outdated` counts those that wait for an update. During one, `in_progress` is true, with `done` and `total`. `failed` is true when the last one left some behind |
+| `/api/categories/update` | `POST` | Update the `outdated` categories in the background. Answers at once, the same as `/api/categories/progress`. A change of filters meanwhile stops it |
 | `/api/categories/{category_id}` | `GET` | Get one category |
 | `/api/categories/{category_id}` | `PUT` | Update one category |
 | `/api/categories/{category_id}` | `DELETE` | Delete one category |

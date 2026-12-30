@@ -78,9 +78,12 @@ function connect(queryClient: QueryClient): () => void {
     on("maintenance", (data) => void replace(queryClient, ["database-maintenance-status"], JSON.parse(data)));
     on("categories", (data) => {
       const progress = JSON.parse(data) as CategoryProgress;
+      const before = queryClient.getQueryData<CategoryProgress>(["category-progress"]);
       void replace(queryClient, ["category-progress"], progress);
-      // What was read since the filters changed is a mix of old and new.
-      if (!progress.in_progress) askAgain(queryClient, [["browse"], ["categories"]]);
+      // The update has ended. Not when a rule only made some outdated: their titles have not moved.
+      if (!progress.in_progress && (before?.in_progress || !progress.outdated)) {
+        askAgain(queryClient, [["browse"], ["categories"]]);
+      }
     });
     on("refresh", (data) => {
       const progress = JSON.parse(data) as RefreshProgress;

@@ -275,7 +275,9 @@ CREATE TABLE IF NOT EXISTS custom_categories (
     notify_telegram     INTEGER NOT NULL DEFAULT 0,
     recently_added_days INTEGER NOT NULL DEFAULT 0,
     last_refresh        TEXT,
-    sort_order          INTEGER NOT NULL DEFAULT 0
+    sort_order          INTEGER NOT NULL DEFAULT 0,
+    -- How many times the rules of the sources changed since the category followed them.
+    outdated            INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS category_patterns (
@@ -659,6 +661,7 @@ _COLUMN_UPGRADES: list[tuple[str, str, str]] = [
     # (table, column, definition)
     ("cart_items", "series_id", "TEXT"),
     ("cart_items", "destination", "TEXT"),
+    ("custom_categories", "outdated", "INTEGER NOT NULL DEFAULT 0"),
     ("monitor_sources", "series_name", "TEXT"),
     ("monitored_series", "canonical_name", "TEXT"),
     ("monitored_series", "custom_category_ids", "TEXT"),

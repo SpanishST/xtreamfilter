@@ -784,13 +784,15 @@ export interface CacheStatusResponse {
   >;
 }
 
-/** Payload of GET /api/categories/progress: how far the categories are in following new source filters. */
+/** Payload of GET /api/categories/progress: whether the categories follow the source filters. */
 export interface CategoryProgress {
   in_progress: boolean;
   done: number;
   total: number;
-  /** Some still follow the old ones. */
+  /** The last update left some behind. */
   failed: boolean;
+  /** How many wait for an update, since the filters changed. */
+  outdated: number;
 }
 
 /** Payload of GET /api/database/cleanup/status. */

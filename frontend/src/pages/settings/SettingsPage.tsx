@@ -16,6 +16,7 @@ import {
   useSetRefreshInterval,
   useSetup,
   useTelegramConfig,
+  useTmdbConfig,
   useWebhooks,
 } from "@/api/hooks/settings";
 import type { ContentType } from "@/api/types";
@@ -117,6 +118,7 @@ export default function SettingsPage() {
   const schedule = useDownloadSchedule();
   const telegram = useTelegramConfig();
   const jellyfin = useJellyfinConfig();
+  const tmdb = useTmdbConfig();
   const webhooks = useWebhooks();
   const clearCache = useClearCache();
 
@@ -147,6 +149,13 @@ export default function SettingsPage() {
       title: "Jellyfin",
       sub: t("Scans your library after each download"),
       on: Boolean(jellyfin.data?.enabled),
+    },
+    {
+      tab: "tmdb",
+      title: "TMDB",
+      sub: t("Plots and casts in your language"),
+      on: Boolean(tmdb.data?.enabled),
+      saved: Boolean(tmdb.data?.api_key_masked),
     },
     {
       tab: "webhooks",

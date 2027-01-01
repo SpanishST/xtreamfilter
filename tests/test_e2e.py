@@ -21,6 +21,7 @@ import pytest
 import uvicorn
 from playwright.sync_api import Browser, Locator, Page, expect, sync_playwright
 
+from tests import fake_tmdb
 from tests.account import ACCOUNT, sign_up
 from tests.fake_xtream import PASSWORD, FakeXtream
 
@@ -115,7 +116,9 @@ def _server(tmp_path_factory, provider):
 
     # Force reimport with our DATA_DIR
     from app.main import app  # noqa: E402
+    from app.services.tmdb_service import TmdbService  # noqa: E402
 
+    TmdbService.URL = f"{provider.url}/3"
     host, port = "127.0.0.1", int(os.environ.get("E2E_PORT", "5199"))
     cfg = uvicorn.Config(app, host=host, port=port, log_level="warning")
     server = uvicorn.Server(cfg)
@@ -782,6 +785,106 @@ def test_search_and_source_narrow_a_category(page: Page):
 # ---------------------------------------------------------------------------
 # Downloads
 # ---------------------------------------------------------------------------
+
+
+@requires_spa
+def test_a_movie_tells_its_story(page: Page):
+    panel = _open_title(page, "Movies", "Orchard Line")
+    story = panel.get_by_role("region", name="Details")
+    expect(story.get_by_text("Three sisters keep an orchard alive")).to_be_visible()
+    for fact in ("Drama, Family", "1 h 45 min", "Marek Dunn", "Ilse Brandt, Pavel Orsa, June Okafor"):
+        expect(story.get_by_text(fact, exact=True)).to_be_visible()
+    trailer = panel.get_by_role("link", name="Trailer")
+    expect(trailer).to_have_attribute("href", "https://www.youtube.com/watch?v=orchardLine")
+    expect(panel.locator("header img[src*='orchard-wide']")).to_have_count(1)
+    # Nothing is said of a movie that nobody describes.
+    settled = _watch_requests(page)
+    _open_title(page, "Movies", "Winter Hives")
+    settled()
+    expect(panel.get_by_role("region", name="Details")).to_have_count(0)
+    expect(panel.get_by_role("link", name="Trailer")).to_have_count(0)
+    expect(panel.get_by_role("button", name="Add to cart")).to_be_enabled()
+
+
+@requires_spa
+def test_a_movie_can_be_added_before_its_story_comes(page: Page):
+    page.route("**/api/title-details?**", lambda route: None)
+    panel = _open_title(page, "Movies", "Winter Hives")
+    expect(panel.get_by_role("status", name="Loading the details")).to_be_visible()
+    expect(panel.get_by_role("button", name="Add to cart")).to_be_enabled()
+
+
+@requires_spa
+def test_an_episode_unfolds_its_story(page: Page):
+    panel = _open_title(page, "Series", "Iron Coast")
+    expect(panel.get_by_text("A harbour town finds a ship")).to_be_visible()
+    more = panel.get_by_role("button", name="About episode 2, Crevasse")
+    more.click()
+    expect(panel.get_by_text("The story of episode 2.")).to_be_visible()
+    expect(panel.get_by_text("7 Oct 2022, 52 min")).to_be_visible()
+    expect(panel.get_by_role("checkbox", checked=True)).to_have_count(0)
+    more.click()
+    expect(panel.get_by_text("The story of episode 2.")).to_have_count(0)
+    # The source tells nothing of the third one.
+    expect(panel.get_by_role("button", name=re.compile("^About episode"))).to_have_count(2)
+
+
+@requires_spa
+def test_tmdb_tells_more_with_a_key(page: Page):
+    page.route("https://image.tmdb.org/**", lambda route: route.abort())
+    page.goto("/settings")
+    page.get_by_role("link", name="Set up TMDB").click()
+    switch = page.get_by_role("switch", name="Use TMDB")
+    page.get_by_label("API key").fill("wrong")
+    expect(switch).to_be_checked()
+    page.get_by_role("button", name="Test connection").click()
+    expect(page.get_by_text("TMDB rejected the API key")).to_be_visible()
+    page.get_by_label("API key").fill(fake_tmdb.KEY)
+    page.get_by_role("button", name="Test connection").click()
+    expect(page.get_by_text("Connected to TMDB. Not saved yet.")).to_be_visible()
+    page.get_by_role("button", name="Save", exact=True).click()
+    try:
+        expect(page.get_by_text("Saved", exact=True)).to_be_visible()
+        expect(page.get_by_label("API key")).to_have_value("")
+        expect(switch).to_be_checked()
+        assert fake_tmdb.KEY not in page.request.get("/api/config/tmdb").text()
+
+        panel = _open_title(page, "Movies", "The Salt Road")
+        expect(panel.get_by_text("A salt trader crosses the desert")).to_be_visible()
+        expect(panel.get_by_role("list", name="Cast").get_by_text("Ines")).to_be_visible()
+        expect(panel.get_by_text("Details from TMDB")).to_be_visible()
+
+        page.evaluate("localStorage.setItem('language', 'fr')")
+        page.goto("/browse")
+        page.get_by_role("button", name="Séries", exact=True).click()
+        page.get_by_text("Station Nord", exact=True).first.click()
+        expect(panel.get_by_text("Neuf hivernants.")).to_be_visible()
+        panel.get_by_role("button", name="À propos de l’épisode 1, First Light").click()
+        expect(panel.get_by_text("La radio se tait dès la première nuit.")).to_be_visible()
+    finally:
+        page.request.post("/api/config/tmdb", data={"enabled": False})
+
+
+@requires_spa
+def test_a_long_story_is_cut_on_a_phone(page: Page):
+    page.set_viewport_size(PHONE)
+    story = " ".join(["The road goes on and nobody knows where it ends."] * 12)
+    empty = {"tagline": "", "genres": [], "directors": [], "cast": [], "minutes": None, "released": "", "trailer": "",
+             "backdrop": "", "from_tmdb": False, "tmdb_id": None}
+    cast = [{"name": f"Actor Number{n}", "role": "Someone", "photo": ""} for n in range(14)]
+    cast.append({"name": "Last One", "role": "", "photo": "https://image.tmdb.org/none.jpg"})
+    page.route("https://image.tmdb.org/**", lambda route: route.abort())
+    page.route("**/api/title-details?**", lambda route: route.fulfill(json={**empty, "plot": story, "cast": cast}))
+    panel = _open_title(page, "Movies", "Winter Hives")
+    text = panel.get_by_text(story)
+    height = text.bounding_box()["height"]
+    panel.get_by_role("button", name="Read more").click()
+    assert text.bounding_box()["height"] > height * 2
+    panel.get_by_role("button", name="Show less").click()
+    assert text.bounding_box()["height"] == height
+    # The faces scroll on their own, not the panel.
+    body = panel.get_by_role("region", name="Details")
+    assert body.evaluate("e => e.parentElement.scrollWidth <= e.parentElement.clientWidth")
 
 
 @requires_spa

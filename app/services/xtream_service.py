@@ -173,6 +173,7 @@ class XtreamService:
         self.config_service = config_service
         self.cache_service = cache_service
         self.http_client = http_client
+        self._series_calls: dict[tuple[str, str], asyncio.Task[httpx.Response]] = {}
 
     async def get_provider_info(self, source: dict) -> dict:
         """Fetch provider info including connection slots and allowed output formats."""
@@ -232,6 +233,36 @@ class XtreamService:
             logger.error(f"Error fetching VOD info for {vod_id}: {e}")
             return None
 
+    async def _ask_series(self, source: dict, series_id: str) -> httpx.Response:
+        """The answer of a source about a series: its sheet and its episodes.
+
+        Who asks while the same call is running gets its answer. Nothing is
+        kept after that: the monitoring always reads the present list.
+        """
+        key = (str(source.get("id")), str(series_id))
+        call = self._series_calls.get(key)
+        if call is None:
+
+            async def ask() -> httpx.Response:
+                params = {
+                    "username": source["username"],
+                    "password": source["password"],
+                    "action": "get_series_info",
+                    "series_id": series_id,
+                }
+                client = await self.http_client.get_client()
+                return await client.get(f"{source['host'].rstrip('/')}/player_api.php", params=params, timeout=60.0)
+
+            def forget(done: asyncio.Task) -> None:
+                self._series_calls.pop(key, None)
+                if not done.cancelled():
+                    done.exception()  # read, even when nobody waits any more
+
+            call = self._series_calls[key] = asyncio.create_task(ask())
+            call.add_done_callback(forget)
+        # One who leaves does not stop the call for the others.
+        return await asyncio.shield(call)
+
     async def fetch_series_info(self, source_id: str, series_id: str) -> dict | None:
         """Fetch series-level metadata from upstream Xtream API.
 
@@ -242,16 +273,8 @@ class XtreamService:
         source = self.config_service.get_source_by_id(source_id)
         if not source:
             return None
-        host = source["host"].rstrip("/")
-        params = {
-            "username": source["username"],
-            "password": source["password"],
-            "action": "get_series_info",
-            "series_id": series_id,
-        }
         try:
-            client = await self.http_client.get_client()
-            response = await client.get(f"{host}/player_api.php", params=params, timeout=60.0)
+            response = await self._ask_series(source, series_id)
             if response.status_code != 200:
                 return None
             data = response.json()
@@ -269,16 +292,8 @@ class XtreamService:
         source = self.config_service.get_source_by_id(source_id)
         if not source:
             return None
-        host = source["host"].rstrip("/")
-        params = {
-            "username": source["username"],
-            "password": source["password"],
-            "action": "get_series_info",
-            "series_id": series_id,
-        }
         try:
-            client = await self.http_client.get_client()
-            response = await client.get(f"{host}/player_api.php", params=params, timeout=60.0)
+            response = await self._ask_series(source, series_id)
             if response.status_code != 200:
                 return None
             data = response.json()

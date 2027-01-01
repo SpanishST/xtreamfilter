@@ -59,6 +59,8 @@ from app.services.monitor_service import MonitorService
 from app.services.notification_service import NotificationService
 from app.services.provider_gate import ProviderGate
 from app.services.telegram_bot_service import TelegramBotService
+from app.services.title_details_service import TitleDetailsService
+from app.services.tmdb_service import TmdbService
 from app.services.webhook_service import WebhookService
 from app.services.xtream_service import XtreamService
 
@@ -190,6 +192,7 @@ async def lifespan(app: FastAPI):
     epg_svc = EpgService(cfg, http, cache)
     xtream = XtreamService(cfg, cache, http)
     jellyfin = JellyfinService(cfg, http)
+    tmdb = TmdbService(cfg, http)
     cat = CategoryService(cfg, cache, notif)
     cart = CartService(cfg, http, notif, xtream, jellyfin, webhook_service=webhook_service)
     monitor = MonitorService(cfg, cache, xtream, notif, cart)
@@ -222,6 +225,8 @@ async def lifespan(app: FastAPI):
     app.state.notification_service = notif
     app.state.webhook_service = webhook_service
     app.state.jellyfin_service = jellyfin
+    app.state.tmdb_service = tmdb
+    app.state.title_details_service = TitleDetailsService(xtream, tmdb)
     app.state.category_service = cat
     app.state.cart_service = cart
     app.state.provider_gate = gate

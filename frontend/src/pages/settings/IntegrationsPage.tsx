@@ -8,11 +8,13 @@ import { joinNames } from "@/lib/format";
 import { useDraftKeys } from "./drafts";
 import { JellyfinTab } from "./JellyfinTab";
 import { TelegramTab } from "./TelegramTab";
+import { TmdbTab } from "./TmdbTab";
 import { WebhooksTab } from "./WebhooksTab";
 
 const TABS = [
   { value: "telegram", label: "Telegram" },
   { value: "jellyfin", label: "Jellyfin" },
+  { value: "tmdb", label: "TMDB" },
   { value: "webhooks", label: "Webhooks" },
 ];
 
@@ -43,6 +45,7 @@ export default function IntegrationsPage() {
       />
       {tab === "telegram" && <TelegramTab />}
       {tab === "jellyfin" && <JellyfinTab />}
+      {tab === "tmdb" && <TmdbTab />}
       {tab === "webhooks" && <WebhooksTab />}
     </>
   );

@@ -52,6 +52,17 @@ Notes:
 
 Jellyfin can scan its whole library after each file, or once when the queue is finished, so that new files show up without waiting for its own scan. Enter the address of the server, such as `http://jellyfin:8096`, and an API key created in the Jellyfin dashboard.
 
+## TMDB
+
+[TMDB](https://www.themoviedb.org) can describe your movies and series in the language of the page, with the photos and parts of the cast. This is optional: without it, Browse shows [the details your sources send](catalog.md#details-of-a-title).
+
+1. Create a free account on themoviedb.org, then an API key in its [settings](https://www.themoviedb.org/settings/api).
+2. Paste the key, or the read access token, in the **TMDB** tab. **Test connection** tells whether it works.
+
+The server then sends TMDB the TMDB ID of each title you open, and your browser loads the photos from its site. A title without a TMDB ID keeps the details of its source, and so does every title while TMDB does not answer. Answers are kept in memory for a day.
+
+This application uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.
+
 ## Webhooks
 
 Add one or more addresses that receive events over HTTP in the **Webhooks** tab. Each endpoint has an independent URL, enabled flag, optional signing secret, and event subscriptions. Requests are queued in SQLite and delivered in the background, so a slow receiver does not block cache refresh or downloads.

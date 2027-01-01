@@ -11,9 +11,13 @@ import type {
   CategoryProgress,
   CategoryResponse,
   ItemDownloadHistoryResponse,
+  SeasonDetails,
   SeriesEpisodesResponse,
   SeriesMeta,
+  TitleDetails,
 } from "../types";
+import { useLanguage } from "@/i18n";
+import type { Title } from "@/lib/titles";
 
 // ---- Content browsing ---------------------------------------------------------
 
@@ -283,6 +287,44 @@ export function seriesEpisodesQuery(sourceId: string, seriesId: string) {
 
 export function useSeriesEpisodesForCart(sourceId: string, seriesId: string) {
   return useQuery(seriesEpisodesQuery(sourceId, seriesId));
+}
+
+// ---- What a title is about ---------------------------------------------------------
+
+const DETAILS_KEPT = 3_600_000;
+
+/** Plot, cast, trailer… from any copy of the title, and from TMDB when it is set up. */
+export function useTitleDetails(title: Title) {
+  const language = useLanguage();
+  const query = {
+    type: title.type,
+    keys: JSON.stringify(title.variants.map((copy) => ({ source_id: copy.sourceId, stream_id: copy.itemId }))),
+    tmdb_id: title.tmdbId,
+    language,
+  };
+  return useQuery({
+    queryKey: ["title-details", query],
+    queryFn: ({ signal }) => apiGet<TitleDetails>(`/api/title-details${buildQuery(query)}`, signal),
+    staleTime: DETAILS_KEPT,
+    // The panel does without them.
+    retry: false,
+  });
+}
+
+/** Texts of the episodes in the language of the page. Asks nothing without the TMDB id of the series. */
+export function useSeasonDetails(tmdbId: string | null, season: string) {
+  const language = useLanguage();
+  return useQuery({
+    queryKey: ["title-details", "season", tmdbId, season, language],
+    queryFn: ({ signal }) =>
+      apiGet<SeasonDetails>(
+        `/api/title-details/season${buildQuery({ tmdb_id: tmdbId as string, season, language })}`,
+        signal,
+      ),
+    enabled: Boolean(tmdbId) && /^\d+$/.test(season),
+    staleTime: DETAILS_KEPT,
+    retry: false,
+  });
 }
 
 // ---- Download history popups -----------------------------------------------------

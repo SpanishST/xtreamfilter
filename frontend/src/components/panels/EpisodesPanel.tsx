@@ -1,8 +1,14 @@
 import { useState } from "react";
-import { Binoculars, ExternalLink, Play } from "lucide-react";
+import { Binoculars, ChevronDown, ExternalLink, Play } from "lucide-react";
 import { toast } from "sonner";
 
-import { useBatchCart, useSeriesEpisodesForCart, useSeriesFolder } from "@/api/hooks/browse";
+import {
+  useBatchCart,
+  useSeasonDetails,
+  useSeriesEpisodesForCart,
+  useSeriesFolder,
+  useTitleDetails,
+} from "@/api/hooks/browse";
 import { useCart } from "@/api/hooks/cart";
 import { useMonitoredSeries } from "@/api/hooks/monitor";
 import type { SeriesEpisode } from "@/api/types";
@@ -14,7 +20,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input, NativeSelect } from "@/components/ui/input";
 import { phrase, t, tn } from "@/i18n";
-import { errorText, formatRating } from "@/lib/format";
+import { errorText, formatDate, formatRating, formatSpan } from "@/lib/format";
 import {
   episodesInCart,
   findMonitor,
@@ -29,6 +35,7 @@ import {
 import { cn } from "@/lib/utils";
 
 import { TitleCategories } from "./TitleCategories";
+import { TitleDetails, TrailerLink } from "./TitleDetails";
 
 type EpisodeState = "downloaded" | "cart" | "new" | "";
 
@@ -49,9 +56,12 @@ export function EpisodesPanel({
   const [typedFolder, setTypedFolder] = useState<string | null>(null);
   const [typedSeason, setTypedSeason] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
+  /** Episodes with their text shown. */
+  const [unfolded, setUnfolded] = useState<Set<string>>(new Set());
 
   const variant = title.variants[choice] ?? title.variants[0];
   const episodes = useSeriesEpisodesForCart(variant.sourceId, variant.itemId);
+  const details = useTitleDetails(title);
   const cart = useCart();
   const batch = useBatchCart();
   const monitored = useMonitoredSeries();
@@ -80,6 +90,17 @@ export function EpisodesPanel({
   const wholeSeason = selectable.length > 0 && selectable.every((episode) => picked.has(String(episode.stream_id)));
   const downloaded = all.filter(isDownloaded).length;
 
+  const texts = useSeasonDetails(details.data?.from_tmdb ? details.data.tmdb_id : null, season).data?.episodes ?? {};
+  // A source that has more episodes than TMDB numbers them its own way.
+  const sameNumbers = shown.every((episode) => String(episode.episode_num) in texts);
+  const aboutOf = ({ about, episode_num: number }: SeriesEpisode) => {
+    const text = sameNumbers ? texts[String(number)] : undefined;
+    const plot = text?.plot || about?.plot || "";
+    const released = formatDate(text?.released || about?.released);
+    const minutes = text?.minutes || about?.minutes;
+    return { plot, facts: [released, minutes ? formatSpan(minutes * 60) : ""].filter(Boolean).join(", ") };
+  };
+
   const missing = all
     .filter((episode) => !isDownloaded(episode) && !waiting.has(String(episode.stream_id)))
     .map((episode) => String(episode.stream_id));
@@ -88,6 +109,13 @@ export function EpisodesPanel({
   if (picked.size > 0) addLabel = tn(picked.size, "Add {n} episode", "Add {n} episodes");
   else if (partly && missing.length === 0) addLabel = t("Nothing left to add");
   else if (partly) addLabel = tn(missing.length, "Add the {n} missing", "Add the {n} missing");
+
+  const unfold = (id: string) =>
+    setUnfolded((previous) => {
+      const next = new Set(previous);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
 
   const pick = (ids: string[], on: boolean) =>
     setPicked((previous) => {
@@ -148,6 +176,7 @@ export function EpisodesPanel({
     <Panel
       onClose={onClose}
       title={shortName(title.name)}
+      backdrop={details.data?.backdrop}
       media={<Poster src={title.icon} type="series" className="h-[126px] w-21 rounded-lg" />}
       sub={
         <>
@@ -160,17 +189,25 @@ export function EpisodesPanel({
               .
             </p>
           )}
-          {link && (
-            <a
-              href={link}
-              target="_blank"
-              rel="noreferrer"
-              className="mt-1 inline-flex min-h-8 items-center gap-2 text-foreground underline underline-offset-4"
-            >
-              {t("See it on TMDB")}
-              <ExternalLink className="size-3.5" aria-hidden />
-            </a>
-          )}
+          <div className="mt-1 flex flex-wrap gap-x-5">
+            {link && (
+              <a
+                href={link}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex min-h-8 items-center gap-2 text-foreground underline underline-offset-4"
+              >
+                {t("See it on TMDB")}
+                <ExternalLink className="size-3.5" aria-hidden />
+              </a>
+            )}
+            {details.data?.trailer && (
+              <TrailerLink
+                video={details.data.trailer}
+                className="inline-flex min-h-8 items-center gap-2 text-foreground underline underline-offset-4 [&_svg]:size-4"
+              />
+            )}
+          </div>
         </>
       }
       footer={
@@ -185,6 +222,8 @@ export function EpisodesPanel({
         </>
       }
     >
+      <TitleDetails details={details.data} loading={details.isLoading} type="series" />
+
       <div className="grid gap-3.5 sm:grid-cols-2">
         <Field label={t("Source")}>
           {(id) => (
@@ -249,41 +288,62 @@ export function EpisodesPanel({
               const id = String(episode.stream_id);
               const state = stateOf(season, episode);
               const name = episode.title || t("Episode {episode}", { episode: String(episode.episode_num) });
+              const about = aboutOf(episode);
+              const open = unfolded.has(id);
               return (
-                <li key={id} className="flex min-h-13 items-center border-t">
-                  <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3.5 py-2">
-                    <Checkbox
-                      checked={picked.has(id)}
-                      disabled={state === "cart"}
-                      onCheckedChange={(on) => pick([id], on === true)}
-                    />
-                    <span className="w-5 shrink-0 text-muted-foreground tabular-nums">{episode.episode_num}</span>
-                    <span className="min-w-0 flex-1 break-words">{name}</span>
-                    <span
-                      className={cn(
-                        "shrink-0 text-sm text-muted-foreground",
-                        state === "downloaded" && "text-success",
-                        state === "new" && "text-series",
-                      )}
+                <li key={id} className="border-t">
+                  <div className="flex min-h-13 items-center">
+                    <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3.5 py-2">
+                      <Checkbox
+                        checked={picked.has(id)}
+                        disabled={state === "cart"}
+                        onCheckedChange={(on) => pick([id], on === true)}
+                      />
+                      <span className="w-5 shrink-0 text-muted-foreground tabular-nums">{episode.episode_num}</span>
+                      <span className="min-w-0 flex-1 break-words">{name}</span>
+                      <span
+                        className={cn(
+                          "shrink-0 text-sm text-muted-foreground",
+                          state === "downloaded" && "text-success",
+                          state === "new" && "text-series",
+                        )}
+                      >
+                        {state && t(STATE_TEXT[state])}
+                      </span>
+                    </label>
+                    {(about.plot || about.facts) && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        aria-expanded={open}
+                        aria-label={t("About episode {episode}, {name}", { episode: String(episode.episode_num), name })}
+                        onClick={() => unfold(id)}
+                      >
+                        <ChevronDown aria-hidden className={cn("transition-transform", open && "rotate-180")} />
+                      </Button>
+                    )}
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label={t("Play episode {episode}, {name}", { episode: String(episode.episode_num), name })}
+                      onClick={() =>
+                        onPlay({
+                          ...playTarget(title, variant),
+                          itemId: id,
+                          ext: episode.container_extension || "mp4",
+                          name: `${shortName(title.name)}, ${name}`,
+                        })
+                      }
                     >
-                      {state && t(STATE_TEXT[state])}
-                    </span>
-                  </label>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label={t("Play episode {episode}, {name}", { episode: String(episode.episode_num), name })}
-                    onClick={() =>
-                      onPlay({
-                        ...playTarget(title, variant),
-                        itemId: id,
-                        ext: episode.container_extension || "mp4",
-                        name: `${shortName(title.name)}, ${name}`,
-                      })
-                    }
-                  >
-                    <Play aria-hidden />
-                  </Button>
+                      <Play aria-hidden />
+                    </Button>
+                  </div>
+                  {open && (
+                    <div className="pb-3.5 pl-9 text-sm">
+                      {about.plot && <p className="max-w-[70ch] whitespace-pre-line wrap-anywhere">{about.plot}</p>}
+                      {about.facts && <p className="text-muted-foreground">{about.facts}</p>}
+                    </div>
+                  )}
                 </li>
               );
             })}

@@ -15,6 +15,8 @@ from app.services.config_service import ConfigService
 from app.services.epg_service import EpgService
 from app.services.http_client import HttpClientService
 from app.services.jellyfin_service import JellyfinService
+from app.services.title_details_service import TitleDetailsService
+from app.services.tmdb_service import TmdbService
 from app.services.m3u_service import M3uService
 from app.services.monitor_service import MonitorService
 from app.services.notification_service import NotificationService
@@ -56,6 +58,7 @@ def _build_app(data_dir: str):
     epg_svc = EpgService(cfg, http, cache)
     xtream = XtreamService(cfg, cache, http)
     jellyfin = JellyfinService(cfg, http)
+    tmdb = TmdbService(cfg, http)
     cat = CategoryService(cfg, cache, notif)
     cart = CartService(cfg, http, notif, xtream, jellyfin, webhook_service=webhook_service)
     monitor = MonitorService(cfg, cache, xtream, notif, cart)
@@ -78,6 +81,8 @@ def _build_app(data_dir: str):
     app.state.notification_service = notif
     app.state.webhook_service = webhook_service
     app.state.jellyfin_service = jellyfin
+    app.state.tmdb_service = tmdb
+    app.state.title_details_service = TitleDetailsService(xtream, tmdb)
     app.state.category_service = cat
     app.state.cart_service = cart
     app.state.monitor_service = monitor

@@ -29,6 +29,7 @@ from app.live import announce
 from app.models.xtream import PLAYER_PROFILES
 from app.services.config_service import resolve_download_destination
 from app.services.monitor_service import _normalize_imdb_id, _normalize_tmdb_id
+from app.services.title_details_service import str_val
 from app.services.xtream_service import compact_episode_info
 
 if TYPE_CHECKING:
@@ -127,21 +128,9 @@ def _xml_prettify(elem: Element) -> str:
     return pretty
 
 
-def _str_val(value) -> str:
-    """Safely coerce an API value to a string.
-
-    Xtream APIs sometimes return lists where a string is expected.
-    """
-    if value is None:
-        return ""
-    if isinstance(value, list):
-        return ", ".join(str(v) for v in value if v)
-    return str(value)
-
-
 def _add_text(parent: Element, tag: str, text) -> None:
     """Add a text sub-element if the text is non-empty."""
-    t = _str_val(text)
+    t = str_val(text)
     if t:
         el = SubElement(parent, tag)
         el.text = t.strip()
@@ -203,7 +192,7 @@ def generate_movie_nfo(info: dict, name: str = "") -> str:
     _add_text(root, "originaltitle", info.get("o_name"))
 
     # Director
-    director_str = _str_val(info.get("director"))
+    director_str = str_val(info.get("director"))
     for director in re.split(r"[,/]", director_str):
         director = director.strip()
         if director:
@@ -249,7 +238,7 @@ def generate_movie_nfo(info: dict, name: str = "") -> str:
     _add_text(root, "country", info.get("country"))
 
     # Genres
-    genre_str = _str_val(info.get("genre") or info.get("category_name"))
+    genre_str = str_val(info.get("genre") or info.get("category_name"))
     for genre in re.split(r"[,/]", genre_str):
         genre = genre.strip()
         if genre:
@@ -258,7 +247,7 @@ def generate_movie_nfo(info: dict, name: str = "") -> str:
     _add_text(root, "studio", info.get("studio"))
 
     # Cast
-    cast_str = _str_val(info.get("cast") or info.get("actors"))
+    cast_str = str_val(info.get("cast") or info.get("actors"))
     for idx, actor_name in enumerate(re.split(r",", cast_str)):
         actor_name = actor_name.strip()
         if actor_name:
@@ -281,10 +270,10 @@ def generate_movie_nfo(info: dict, name: str = "") -> str:
         _add_uniqueid(root, "tmdb", str(tmdb_id), default=not imdb_id)
 
     # Poster / fanart — use <thumb> tags (Jellyfin/Kodi URL format)
-    cover = _str_val(info.get("cover_big") or info.get("cover") or info.get("movie_image") or info.get("stream_icon"))
+    cover = str_val(info.get("cover_big") or info.get("cover") or info.get("movie_image") or info.get("stream_icon"))
     if cover:
         _add_thumb(root, cover, aspect="poster")
-    backdrop = _str_val(info.get("backdrop_path") or info.get("backdrop"))
+    backdrop = str_val(info.get("backdrop_path") or info.get("backdrop"))
     if backdrop:
         fanart_el = SubElement(root, "fanart")
         thumb_el = SubElement(fanart_el, "thumb")
@@ -342,7 +331,7 @@ def generate_tvshow_nfo(info: dict, name: str = "") -> str:
 
     _add_text(root, "runtime", info.get("duration") or info.get("runtime"))
 
-    genre_str = _str_val(info.get("genre") or info.get("category_name"))
+    genre_str = str_val(info.get("genre") or info.get("category_name"))
     for genre in re.split(r"[,/]", genre_str):
         genre = genre.strip()
         if genre:
@@ -350,7 +339,7 @@ def generate_tvshow_nfo(info: dict, name: str = "") -> str:
 
     _add_text(root, "studio", info.get("studio"))
 
-    cast_str = _str_val(info.get("cast") or info.get("actors"))
+    cast_str = str_val(info.get("cast") or info.get("actors"))
     for idx, actor_name in enumerate(re.split(r",", cast_str)):
         actor_name = actor_name.strip()
         if actor_name:
@@ -373,10 +362,10 @@ def generate_tvshow_nfo(info: dict, name: str = "") -> str:
         _add_uniqueid(root, "tmdb", str(tmdb_id), default=not imdb_id)
 
     # Poster / fanart
-    cover = _str_val(info.get("cover") or info.get("cover_big") or info.get("stream_icon"))
+    cover = str_val(info.get("cover") or info.get("cover_big") or info.get("stream_icon"))
     if cover:
         _add_thumb(root, cover, aspect="poster")
-    backdrop = _str_val(info.get("backdrop_path") or info.get("backdrop"))
+    backdrop = str_val(info.get("backdrop_path") or info.get("backdrop"))
     if backdrop:
         fanart_el = SubElement(root, "fanart")
         thumb_el = SubElement(fanart_el, "thumb")
@@ -1122,7 +1111,7 @@ class CartService:
                 stream_id = item.get("stream_id", "")
                 info = await self.xtream_service.fetch_vod_info(source_id, stream_id)
                 if info:
-                    meta_title = _str_val(
+                    meta_title = str_val(
                         info.get("name") or info.get("title") or info.get("o_name")
                     ).strip()
                     if meta_title:
@@ -1205,7 +1194,7 @@ class CartService:
                             )
                             if not _is_monitored_name:
                                 # Fall back to metadata title (strips provider prefixes)
-                                meta_title = _str_val(
+                                meta_title = str_val(
                                     info.get("name") or info.get("title")
                                 ).strip()
                                 if _cur_sname and _cur_sname != meta_title:

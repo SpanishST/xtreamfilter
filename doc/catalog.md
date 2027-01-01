@@ -17,6 +17,12 @@ Opening a title shows what can be done with it: play it, add it to the cart, put
 
 ![A series, with its seasons and episodes](images/series.webp)
 
+### Details of a Title
+
+The panel of a movie or series tells what it is about: plot, genre, length, cast, director and trailer. In a series, the arrow next to an episode shows its story.
+
+These details come from your sources, so they are more or less complete, in the language the source chose. When the first version of a title has no plot, up to two others are asked. With your own API key, [TMDB](integrations.md#tmdb) completes them in your language. Nothing is shown when nobody describes the title.
+
 ### Versions of the Same Title
 
 A movie or series shows up once in Browse, with all its versions, whatever the number of sources. Page sizes, totals, and group and category counts are in titles, not in versions.

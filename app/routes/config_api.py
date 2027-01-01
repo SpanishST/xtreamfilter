@@ -16,6 +16,7 @@ from app.dependencies import (
     get_http_client,
     get_jellyfin_service,
     get_notification_service,
+    get_tmdb_service,
     get_webhook_service,
 )
 from app.journal import journal
@@ -26,6 +27,7 @@ from app.services.config_service import ConfigService, resolve_download_destinat
 from app.services.http_client import HttpClientService
 from app.services.jellyfin_service import JellyfinService
 from app.services.notification_service import NotificationService
+from app.services.tmdb_service import TmdbService
 from app.services.webhook_service import WebhookService
 
 router = APIRouter(tags=["config"])
@@ -126,6 +128,8 @@ def _public_options(options: dict) -> dict:
         public["telegram"].pop("bot_token", None)
     if isinstance(public.get("jellyfin"), dict):
         public["jellyfin"].pop("api_key", None)
+    if isinstance(public.get("tmdb"), dict):
+        public["tmdb"].pop("api_key", None)
     return public
 
 
@@ -445,6 +449,39 @@ async def test_jellyfin_connection(
         status_code=result.get("status_code", 500),
         content={"status": "error", "message": result.get("message", "Jellyfin test failed")},
     )
+
+
+# ---- TMDB ----
+
+@router.get("/api/config/tmdb")
+async def get_tmdb_config(tmdb: TmdbService = Depends(get_tmdb_service)):
+    return tmdb.get_masked_config()
+
+
+@router.post("/api/config/tmdb")
+async def update_tmdb_config(request: Request, cfg: ConfigService = Depends(get_config_service)):
+    """Save the settings of TMDB. Without a key, the saved one stays."""
+    data = await _json_object(request)
+    updated = cfg.get_tmdb_config()
+    if "enabled" in data:
+        updated["enabled"] = bool(data["enabled"])
+    if api_key := str(data.get("api_key") or "").strip():
+        updated["api_key"] = api_key
+    if updated["enabled"] and not updated["api_key"]:
+        return JSONResponse(status_code=400, content={"status": "error", "message": "TMDB needs an API key"})
+    cfg.config.setdefault("options", {})["tmdb"] = updated
+    cfg.save()
+    return {"status": "ok", "message": "TMDB settings updated"}
+
+
+@router.post("/api/config/tmdb/test")
+async def test_tmdb_connection(request: Request, tmdb: TmdbService = Depends(get_tmdb_service)):
+    data = await _json_object(request)
+    result = await tmdb.test_connection(str(data.get("api_key") or ""))
+    _tell_test("TMDB", result["ok"], result["message"])
+    if result["ok"]:
+        return {"status": "ok", "message": result["message"]}
+    return JSONResponse(status_code=result["status_code"], content={"status": "error", "message": result["message"]})
 
 
 # ---- Download paths ----

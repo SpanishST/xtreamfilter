@@ -34,7 +34,7 @@ Any username and password are accepted: the [account](#account) of the web UI is
 | `/filters` | Filter rules of each source |
 | `/settings` | Settings |
 | `/settings/downloads` | Folders, download hours, and speed |
-| `/settings/integrations` | Telegram, Jellyfin, and webhooks |
+| `/settings/integrations` | Telegram, Jellyfin, TMDB, and webhooks |
 | `/logs` | Activity log |
 | `/more` | Menu of the other pages, on a phone |
 
@@ -104,6 +104,8 @@ curl -b cookies.txt http://localhost:8080/api/cart/status
 | `/channels` | `GET` | Lightweight channel/item list |
 | `/api/browse` | `GET` | Main browse/search endpoint. Movies and series are grouped by title: `total` and `page` count titles, `items[].items` lists the versions. `download_status` takes `all`, `not_downloaded`, `partial` (series with episodes left, or whose number of episodes is not known yet) or `downloaded` |
 | `/api/browse/groups` | `GET` | Group list with title counts for current source/type |
+| `/api/title-details` | `GET` | Plot, cast, trailer… of a movie or series. `type` is `vod` or `series`, `keys` lists its versions as JSON (`[{"source_id": "…", "stream_id": "…"}]`), `tmdb_id` and `language` (`en`, `fr`…) are for TMDB |
+| `/api/title-details/season` | `GET` | Plot, date and length of the episodes of a season (`tmdb_id`, `season`, `language`); empty without TMDB |
 
 ## Categories API
 
@@ -177,6 +179,14 @@ The endpoints that give a status can still be read at any time, by scripts for e
 | `/api/config/jellyfin` | `GET` | Get Jellyfin settings with masked API key |
 | `/api/config/jellyfin` | `POST` | Update Jellyfin base URL, API key, and trigger settings |
 | `/api/config/jellyfin/test` | `POST` | Validate the configured Jellyfin connection |
+
+### TMDB
+
+| Endpoint | Method | Description |
+| --- | --- | --- |
+| `/api/config/tmdb` | `GET` | Get TMDB settings with masked API key |
+| `/api/config/tmdb` | `POST` | Update TMDB settings (`enabled`, `api_key`); an empty key keeps the saved one |
+| `/api/config/tmdb/test` | `POST` | Try the `api_key` given, or the saved one |
 
 ## Webhook API
 

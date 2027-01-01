@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { Dialog } from "radix-ui";
 
@@ -11,8 +11,21 @@ interface PanelProps {
   sub?: ReactNode;
   /** Shown left of the title, typically a poster. */
   media?: ReactNode;
+  /** Address of a wide picture, shown faintly behind the title. */
+  backdrop?: string;
   children: ReactNode;
   footer?: ReactNode;
+}
+
+function Backdrop({ src }: { src: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return null;
+  return (
+    <div aria-hidden className="absolute inset-0 animate-in fade-in-0 duration-500">
+      <img src={src} alt="" onError={() => setFailed(true)} className="size-full object-cover opacity-45" />
+      <div className="absolute inset-0 bg-linear-to-b from-card/55 to-card" />
+    </div>
+  );
 }
 
 /**
@@ -20,7 +33,7 @@ interface PanelProps {
  * closing unmounts it, so its form state never leaks into the next item.
  * A question asked in the footer replaces the other buttons until answered.
  */
-export function Panel({ onClose, title, sub, media, children, footer }: PanelProps) {
+export function Panel({ onClose, title, sub, media, backdrop, children, footer }: PanelProps) {
   return (
     <Dialog.Root open onOpenChange={(open) => !open && onClose()}>
       <Dialog.Portal>
@@ -29,8 +42,9 @@ export function Panel({ onClose, title, sub, media, children, footer }: PanelPro
           aria-describedby={undefined}
           className="fixed inset-y-0 right-0 z-40 flex w-full max-w-[600px] flex-col border-l bg-card text-foreground outline-none data-open:animate-in data-open:slide-in-from-right-8 data-open:fade-in-0"
         >
-          <header className="flex shrink-0 items-start justify-between gap-4 py-6 pr-4 pb-5 pl-5 sm:pl-7">
-            <div className="flex min-w-0 gap-4.5">
+          <header className="relative flex shrink-0 items-start justify-between gap-4 py-6 pr-4 pb-5 pl-5 sm:pl-7">
+            {backdrop && <Backdrop key={backdrop} src={backdrop} />}
+            <div className="relative flex min-w-0 gap-4.5">
               {media}
               <div className="min-w-0">
                 <Dialog.Title className="text-[23px] leading-[1.2] font-semibold tracking-[-0.015em] break-words sm:text-[26px]">
@@ -40,7 +54,7 @@ export function Panel({ onClose, title, sub, media, children, footer }: PanelPro
               </div>
             </div>
             <Dialog.Close asChild>
-              <Button variant="ghost" size="icon" aria-label={t("Close")} className="-mt-2">
+              <Button variant="ghost" size="icon" aria-label={t("Close")} className="relative -mt-2">
                 <X aria-hidden />
               </Button>
             </Dialog.Close>

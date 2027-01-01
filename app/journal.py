@@ -37,6 +37,7 @@ _AREA_OF_LOGGER = {
     "app.services.config_service": "settings",
     "app.services.jellyfin_service": "integrations",
     "app.services.notification_service": "integrations",
+    "app.services.tmdb_service": "integrations",
     "app.services.telegram_bot_service": "integrations",
     "app.services.webhook_service": "integrations",
     "app.services.stream_service": "players",

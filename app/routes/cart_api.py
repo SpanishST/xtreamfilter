@@ -12,6 +12,7 @@ from app.dependencies import get_cart_service, get_config_service, get_log_servi
 from app.services.cart_service import CartService
 from app.services.config_service import ConfigService
 from app.services.log_service import LogService
+from app.services.title_details_service import about_episode
 from app.services.xtream_service import XtreamService
 
 router = APIRouter(tags=["cart"])
@@ -352,6 +353,7 @@ async def get_series_episodes_api(
     for ep in episodes:
         s = ep["season"]
         ep["downloaded"] = (str(s), str(ep.get("episode_num"))) in downloaded
+        ep["about"] = about_episode(ep.get("info"))
         seasons.setdefault(s, []).append(ep)
     sorted_seasons = {}
     for s in sorted(seasons.keys(), key=lambda x: int(x) if x.isdigit() else 0):

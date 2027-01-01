@@ -18,6 +18,7 @@ import type {
   SourceUserInfo,
   TelegramBotStatus,
   TelegramConfig,
+  TmdbConfig,
   WebhookDelivery,
   WebhookEndpoint,
 } from "../types";
@@ -363,6 +364,34 @@ export function useTestJellyfin() {
   return useMutation({
     mutationFn: (payload: Record<string, unknown>) =>
       apiSend<{ status: string; message?: string }>("POST", "/api/config/jellyfin/test", payload),
+  });
+}
+
+// ---- TMDB ---------------------------------------------------------------------------
+
+export function useTmdbConfig() {
+  return useQuery({
+    queryKey: ["tmdb-config"],
+    queryFn: () => apiGet<TmdbConfig>("/api/config/tmdb"),
+  });
+}
+
+export function useSaveTmdb() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { enabled: boolean; api_key?: string }) =>
+      apiSend<{ status: string }>("POST", "/api/config/tmdb", payload),
+    onSuccess: () => {
+      queryClient.removeQueries({ queryKey: ["title-details"] });
+      return queryClient.invalidateQueries({ queryKey: ["tmdb-config"] });
+    },
+  });
+}
+
+export function useTestTmdb() {
+  return useMutation({
+    mutationFn: (payload: { api_key?: string }) =>
+      apiSend<{ status: string; message: string }>("POST", "/api/config/tmdb/test", payload),
   });
 }
 

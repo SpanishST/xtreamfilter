@@ -16,6 +16,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from tests import fake_tmdb
+
 DAY = 86_400
 PASSWORD = "secret"
 ACCOUNTS = ("strong", "smarters", "trex")
@@ -50,6 +52,28 @@ CHANNELS = [
     ("UK| Nature One 4K", "Documentary"),
     ("UK| Classic Cinema", "Movies"),
 ]
+# The sheets of the provider, by TMDB id. The others hold nothing more than the name.
+SHEETS = {
+    900003: {
+        "plot": "Three sisters keep an orchard alive while the railway plans to run through it.",
+        "cast": "Ilse Brandt, Pavel Orsa, June Okafor",
+        "director": "Marek Dunn",
+        "genre": "Drama / Family",
+        "duration_secs": 6300,
+        "duration": "01:45:00",
+        "releasedate": "2026-05-02",
+        "youtube_trailer": "https://www.youtube.com/watch?v=orchardLine",
+        "backdrop_path": ["{posters}/orchard-wide.jpg"],
+    },
+    800004: {
+        "plot": "A harbour town finds a ship that left forty years ago.",
+        "cast": "Greta Holm, Sam Iversen",
+        "genre": "Crime",
+        "episode_run_time": "52",
+        "youtube_trailer": "",
+        "backdrop_path": [],
+    },
+}
 EPISODE_TITLES = ("First Light", "Crevasse", "The Replacement", "Thaw", "Open Water", "Drift", "Distress Call")
 VOD_GROUPS = ("FR| DRAMA", "FR| 4K | DOLBY", "ADULTS 18+")
 SERIES_GROUP = "FR| SERIES"
@@ -179,6 +203,14 @@ class FakeXtream:
             if account in accounts
         ]
 
+    def _sheet(self, tmdb: object) -> dict:
+        sheet = SHEETS.get(int(tmdb or 0), {})
+        posters = f"{self.url}/posters"
+        return {
+            field: [link.replace("{posters}", posters) for link in value] if isinstance(value, list) else value
+            for field, value in sheet.items()
+        }
+
     def series_info(self, series_id: int) -> dict:
         name, poster, tmdb, _rating, seasons, _accounts = SERIES[series_id - 500]
         episodes = {}
@@ -191,11 +223,14 @@ class FakeXtream:
                     "episode_num": number,
                     "title": EPISODE_TITLES[(number - 1) % len(EPISODE_TITLES)],
                     "container_extension": "mkv",
-                    "info": {},
+                    "info": {"plot": f"The story of episode {number}.", "duration": "00:52:00", "air_date": "2022-10-07"}
+                    if tmdb in SHEETS and number < 3
+                    else {},
                 }
                 for number in range(1, count + 1)
             ]
-        return {"info": {"name": name, "cover": self._poster(poster), "tmdb": str(tmdb)}, "episodes": episodes}
+        info = {"name": name, "cover": self._poster(poster), "tmdb": str(tmdb), **self._sheet(tmdb)}
+        return {"info": info, "episodes": episodes}
 
     def live(self) -> list[dict]:
         return [
@@ -227,7 +262,10 @@ class FakeXtream:
             return self.series_info(int(query["series_id"][0]))
         if action == "get_vod_info":
             movie = next(row for row in self.vod(account) if str(row["stream_id"]) == query["vod_id"][0])
-            return {"info": {"name": movie["name"], "tmdb_id": movie["tmdb"]}, "movie_data": movie}
+            return {
+                "info": {"name": movie["name"], "tmdb_id": movie["tmdb"], **self._sheet(movie["tmdb"])},
+                "movie_data": movie,
+            }
         expiry = {"strong": str(int(time.time()) + 32 * DAY), "smarters": None}.get(
             account, str(int(time.time()) + 3 * DAY)
         )
@@ -270,6 +308,9 @@ class FakeXtream:
                 return
             data = json.dumps(self._api(account, query.get("action", [""])[0], query)).encode()
             self._send(handler, 200, data, "application/json", body, self.list_seconds if "action" in query else 0)
+        elif url.path.startswith("/3/"):
+            status, found = fake_tmdb.answer(url.path, query, handler.headers.get("Authorization", ""))
+            self._send(handler, status, json.dumps(found).encode(), "application/json", body)
         elif url.path == "/xmltv.php":
             self._send(handler, 200, b'<?xml version="1.0"?><tv></tv>', "application/xml", body, self.guide_seconds)
         elif url.path.startswith("/posters/"):

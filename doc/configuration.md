@@ -87,7 +87,7 @@ The **Logs** page (`/logs`) tells what XtreamFilter did, newest first. Choose an
 | Cart | Queue changes, downloads, retries, moves, download hours, and the alerts about them |
 | Monitor | Series and movies added, changed or removed, every check and what it found |
 | Settings | Sources, filter rules, categories and options: what changed, with the old and the new value |
-| Integrations | Telegram bot, Jellyfin scans, webhooks that could not be delivered, and the tests of each |
+| Integrations | Telegram bot, Jellyfin scans, calls to TMDB that failed, webhooks that could not be delivered, and the tests of each |
 | Players | Players that connect, what they play, and streams that fail, with the address of the player |
 | System | Start and stop, database cleanup, and unexpected errors |
 
@@ -150,6 +150,7 @@ You can set everything in the web UI. The main parts of `config.json` are:
 - `options.refresh_interval`: seconds between two refreshes
 - `options.telegram`: Telegram credentials, alerts, and chat bot
 - `options.jellyfin`: Jellyfin base URL, API key, and refresh triggers
+- `options.tmdb`: TMDB API key, for the details of movies and series
 - `options.webhooks`: webhook addresses, their events, and their secrets
 - `options.download_path` and `options.download_temp_path`: file-system destinations
 - `options.download_movie_destination` and `options.download_series_destination`: relative folders below `download_path`
@@ -197,6 +198,10 @@ Example configuration shape:
       "api_key": "",
       "trigger_file": true,
       "trigger_queue": true
+    },
+    "tmdb": {
+      "enabled": false,
+      "api_key": ""
     },
     "download_path": "/downloads",
     "download_temp_path": "/downloads/.tmp",

@@ -3,7 +3,7 @@ import { ExternalLink, Play, ShoppingCart } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
-import { useAddToCart, useItemDownloadHistory } from "@/api/hooks/browse";
+import { useAddToCart, useItemDownloadHistory, useTitleDetails } from "@/api/hooks/browse";
 import { useCart } from "@/api/hooks/cart";
 import { useDownloadDestinations } from "@/api/hooks/options";
 import { Field, RadioList } from "@/components/common/fields";
@@ -16,6 +16,7 @@ import { errorText, formatBytes, formatDate, formatRating } from "@/lib/format";
 import { playTarget, shortName, tmdbUrl, variantText, type PlayTarget, type Title } from "@/lib/titles";
 
 import { TitleCategories } from "./TitleCategories";
+import { TitleDetails, TrailerLink } from "./TitleDetails";
 
 export function MoviePanel({
   title,
@@ -30,6 +31,7 @@ export function MoviePanel({
   const [name, setName] = useState(title.name);
   const cart = useCart();
   const add = useAddToCart();
+  const details = useTitleDetails(title);
   const destinations = useDownloadDestinations();
   const history = useItemDownloadHistory(
     title.variants.map((copy) => ({ source_id: copy.sourceId, content_type: "vod", stream_id: copy.itemId })),
@@ -70,6 +72,7 @@ export function MoviePanel({
     <Panel
       onClose={onClose}
       title={shortName(title.name)}
+      backdrop={details.data?.backdrop}
       media={<Poster src={title.icon} type="vod" className="h-[138px] w-23 rounded-lg sm:h-42 sm:w-28" />}
       sub={
         <>
@@ -85,11 +88,16 @@ export function MoviePanel({
               <ExternalLink className="size-3.5" aria-hidden />
             </a>
           )}
-          <div className="mt-2">
+          <div className="mt-2 flex flex-wrap gap-2.5">
             <Button variant="outline" onClick={() => onPlay(playTarget(title, variant))}>
               <Play aria-hidden />
               {t("Play here")}
             </Button>
+            {details.data?.trailer && (
+              <Button variant="outline" asChild>
+                <TrailerLink video={details.data.trailer} />
+              </Button>
+            )}
           </div>
         </>
       }
@@ -107,6 +115,8 @@ export function MoviePanel({
         </>
       }
     >
+      <TitleDetails details={details.data} loading={details.isLoading} type="vod" />
+
       {title.variants.length > 1 ? (
         <RadioList
           label={t("Source")}

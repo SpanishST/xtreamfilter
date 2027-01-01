@@ -564,6 +564,44 @@ export interface SeriesEpisode {
   container_extension?: string;
   series_name?: string;
   downloaded?: boolean;
+  /** What the source says of it. */
+  about?: EpisodeDetails;
+}
+
+export interface CastMember {
+  name: string;
+  role: string;
+  /** Address of a picture, empty without one. */
+  photo: string;
+}
+
+/** GET /api/title-details: every field is empty when nobody knows. */
+export interface TitleDetails {
+  plot: string;
+  tagline: string;
+  genres: string[];
+  /** The creators, for a series of TMDB. */
+  directors: string[];
+  cast: CastMember[];
+  minutes: number | null;
+  /** "2025-03-14" */
+  released: string;
+  /** Id of a YouTube video. */
+  trailer: string;
+  backdrop: string;
+  from_tmdb: boolean;
+  tmdb_id: string | null;
+}
+
+export interface EpisodeDetails {
+  plot: string;
+  released: string;
+  minutes: number | null;
+}
+
+/** GET /api/title-details/season: by episode number. Empty without TMDB. */
+export interface SeasonDetails {
+  episodes: Record<string, EpisodeDetails>;
 }
 
 export interface SeriesEpisodesResponse {
@@ -860,6 +898,12 @@ export interface JellyfinConfig {
   api_key_masked?: string;
   trigger_file?: boolean;
   trigger_queue?: boolean;
+}
+
+/** GET /api/config/tmdb (API key never returned in the clear). */
+export interface TmdbConfig {
+  enabled: boolean;
+  api_key_masked: string;
 }
 
 /** One webhook endpoint as returned by GET /api/config/webhooks. */

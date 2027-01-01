@@ -888,6 +888,20 @@ def test_a_long_story_is_cut_on_a_phone(page: Page):
 
 
 @requires_spa
+@pytest.mark.parametrize(("size", "beside"), [({"width": 2530, "height": 1300}, True), (DESKTOP, True), (PHONE, False)])
+def test_a_large_screen_gives_more_room_to_a_title(page: Page, size: dict, beside: bool):
+    page.set_viewport_size(size)
+    panel = _open_title(page, "Movies", "Orchard Line")
+    plot = panel.get_by_text("Three sisters keep an orchard alive").bounding_box()
+    facts = panel.get_by_text("1 h 45 min", exact=True).bounding_box()
+    file_name = panel.get_by_label("File name").bounding_box()
+    assert (facts["x"] > plot["x"] + plot["width"]) == beside
+    assert (file_name["x"] > plot["x"] + 100) == beside
+    assert panel.bounding_box()["width"] == pytest.approx(min(size["width"], max(600, min(size["width"] * 0.56, 880))), abs=2)
+    assert panel.evaluate("e => [e, ...e.children].every((part) => part.scrollWidth <= part.clientWidth)")
+
+
+@requires_spa
 def test_download_a_movie(page: Page, provider: FakeXtream):
     panel = _open_title(page, "Movies", "Orchard Line")
     expect(panel.get_by_text("Orchard Line (2026)/Orchard Line (2026).mkv")).to_be_visible()

@@ -174,10 +174,11 @@ export function EpisodesPanel({
 
   return (
     <Panel
+      wide
       onClose={onClose}
       title={shortName(title.name)}
       backdrop={details.data?.backdrop}
-      media={<Poster src={title.icon} type="series" className="h-[126px] w-21 rounded-lg" />}
+      media={<Poster src={title.icon} type="series" className="h-[126px] w-21 rounded-lg @2xl:h-45 @2xl:w-30" />}
       sub={
         <>
           <p>{facts.filter(Boolean).join(" ")}</p>

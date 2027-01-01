@@ -70,10 +70,11 @@ export function MoviePanel({
 
   return (
     <Panel
+      wide
       onClose={onClose}
       title={shortName(title.name)}
       backdrop={details.data?.backdrop}
-      media={<Poster src={title.icon} type="vod" className="h-[138px] w-23 rounded-lg sm:h-42 sm:w-28" />}
+      media={<Poster src={title.icon} type="vod" className="h-[138px] w-23 rounded-lg sm:h-42 sm:w-28 @2xl:h-51 @2xl:w-34" />}
       sub={
         <>
           <p>{facts.filter(Boolean).join(" ")}</p>
@@ -117,53 +118,57 @@ export function MoviePanel({
     >
       <TitleDetails details={details.data} loading={details.isLoading} type="vod" />
 
-      {title.variants.length > 1 ? (
-        <RadioList
-          label={t("Source")}
-          value={choice}
-          onChange={setChoice}
-          options={title.variants.map((copy, index) => ({
-            value: String(index),
-            title: copy.sourceName,
-            sub: variantText(copy, title),
-          }))}
-        />
-      ) : (
-        <div>
-          <div className="mb-1 font-semibold">{t("Source")}</div>
-          <p>{variant.sourceName}</p>
-          <p className="text-sm text-muted-foreground">{variantText(variant, title)}</p>
-        </div>
-      )}
+      <div className="grid gap-6.5 @2xl:grid-cols-2 @2xl:items-start @2xl:gap-8">
+        {title.variants.length > 1 ? (
+          <RadioList
+            label={t("Source")}
+            value={choice}
+            onChange={setChoice}
+            options={title.variants.map((copy, index) => ({
+              value: String(index),
+              title: copy.sourceName,
+              sub: variantText(copy, title),
+            }))}
+          />
+        ) : (
+          <div>
+            <div className="mb-1 font-semibold">{t("Source")}</div>
+            <p>{variant.sourceName}</p>
+            <p className="text-sm text-muted-foreground">{variantText(variant, title)}</p>
+          </div>
+        )}
 
-      <Field
-        label={t("File name")}
-        error={fileName ? null : t("Enter a file name.")}
-        help={
-          <span className="break-words">
-            {t("Saves to {folder}", { folder: `${folder ? `${folder}/` : ""}${fileName}/${fileName}.${variant.ext}` })}
-          </span>
-        }
-      >
-        {(id) => <Input id={id} value={name} onChange={(event) => setName(event.target.value)} />}
-      </Field>
+        <div className="flex min-w-0 flex-col gap-6.5">
+          <Field
+            label={t("File name")}
+            error={fileName ? null : t("Enter a file name.")}
+            help={
+              <span className="break-words">
+                {t("Saves to {folder}", { folder: `${folder ? `${folder}/` : ""}${fileName}/${fileName}.${variant.ext}` })}
+              </span>
+            }
+          >
+            {(id) => <Input id={id} value={name} onChange={(event) => setName(event.target.value)} />}
+          </Field>
 
-      {(history.data?.items.length ?? 0) > 0 && (
-        <div>
-          <div className="mb-1 font-semibold">{t("Already downloaded")}</div>
-          {history.data?.items.map((item, index) => (
-            <p key={index} className="text-sm text-muted-foreground">
-              {[
-                formatDate(item.completed_at),
-                item.source_name && t("from {source}", { source: item.source_name }),
-                item.file_size ? formatBytes(item.file_size) : "",
-              ]
-                .filter(Boolean)
-                .join(", ")}
-            </p>
-          ))}
+          {(history.data?.items.length ?? 0) > 0 && (
+            <div>
+              <div className="mb-1 font-semibold">{t("Already downloaded")}</div>
+              {history.data?.items.map((item, index) => (
+                <p key={index} className="text-sm text-muted-foreground">
+                  {[
+                    formatDate(item.completed_at),
+                    item.source_name && t("from {source}", { source: item.source_name }),
+                    item.file_size ? formatBytes(item.file_size) : "",
+                  ]
+                    .filter(Boolean)
+                    .join(", ")}
+                </p>
+              ))}
+            </div>
+          )}
         </div>
-      )}
+      </div>
 
       <TitleCategories title={title} variant={variant} />
     </Panel>

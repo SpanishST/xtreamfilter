@@ -180,7 +180,7 @@ def from_tmdb(data: dict | None, language: str) -> dict[str, Any]:
         "minutes": _minutes(data),
         "released": _day(data.get("release_date") or data.get("first_air_date")),
         "trailer": _tmdb_trailer(_entries((data.get("videos") or {}).get("results")), language),
-        "backdrop": _picture(data.get("backdrop_path"), "w780"),
+        "backdrop": _picture(data.get("backdrop_path"), "w1280"),
     }
 
 

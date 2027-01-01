@@ -7,7 +7,7 @@ import { t } from "@/i18n";
 import { formatDate, formatSpan, joinNames } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-/** A text of any length: four lines of it, and the rest on demand. */
+/** A text of any length: its first lines, and the rest on demand. */
 function Plot({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
   const [cut, setCut] = useState(false);
@@ -22,7 +22,7 @@ function Plot({ text }: { text: string }) {
   }, [open, text]);
   return (
     <div>
-      <p ref={paragraph} className={cn("max-w-[70ch] whitespace-pre-line wrap-anywhere", !open && "line-clamp-4")}>
+      <p ref={paragraph} className={cn("max-w-[70ch] whitespace-pre-line wrap-anywhere", !open && "line-clamp-4 @2xl:line-clamp-6")}>
         {text}
       </p>
       {(cut || open) && (
@@ -41,7 +41,7 @@ function Plot({ text }: { text: string }) {
 
 function Photo({ src }: { src: string }) {
   const [failed, setFailed] = useState(false);
-  const shape = "h-[108px] w-18 rounded-lg bg-secondary";
+  const shape = "h-[108px] w-18 rounded-lg bg-secondary @2xl:h-[138px] @2xl:w-23";
   if (src && !failed) {
     return <img src={src} alt="" loading="lazy" onError={() => setFailed(true)} className={cn(shape, "object-cover")} />;
   }
@@ -60,7 +60,7 @@ function Faces({ cast }: { cast: CastMember[] }) {
       {/* Reached with the keyboard too: nothing in it can take the focus. */}
       <ul tabIndex={0} aria-label={t("Cast")} className="flex gap-3.5 overflow-x-auto pb-2">
         {cast.map((person, index) => (
-          <li key={index} className="w-18 shrink-0 text-sm">
+          <li key={index} className="w-18 shrink-0 text-sm @2xl:w-23">
             <Photo src={person.photo} />
             <span className="mt-1.5 block leading-tight break-words">{person.name}</span>
             {person.role && <span className="block leading-tight break-words text-muted-foreground">{person.role}</span>}
@@ -91,28 +91,45 @@ export function TitleDetails({ details, loading, type }: { details?: Details; lo
     [type === "series" ? t("Episode length") : t("Length"), details.minutes ? formatSpan(details.minutes * 60) : ""],
     [t("Released"), formatDate(details.released)],
     [makers, joinNames(details.directors)],
-    [t("Cast"), faces ? "" : details.cast.map((person) => person.name).join(", ")],
   ];
   const known = facts.filter(([, value]) => value);
-  if (!details.plot && !details.tagline && !faces && known.length === 0) return null;
+  const names = faces ? "" : details.cast.map((person) => person.name).join(", ");
+  const told = Boolean(details.tagline || details.plot || names);
+  if (!told && !faces && known.length === 0) return null;
 
   return (
-    <section aria-label={t("Details")} className="flex flex-col gap-4">
-      {(details.tagline || details.plot) && (
-        <div className="flex flex-col gap-1.5">
-          {details.tagline && <p className="text-muted-foreground italic">{details.tagline}</p>}
-          {details.plot && <Plot key={details.plot} text={details.plot} />}
-        </div>
-      )}
-      {known.length > 0 && (
-        <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-1">
-          {known.map(([label, value]) => (
-            <div key={label} className="contents">
-              <dt className="text-muted-foreground">{label}</dt>
-              <dd className="min-w-0 break-words">{value}</dd>
+    <section aria-label={t("Details")} className="flex flex-col gap-4 @2xl:gap-6">
+      {(told || known.length > 0) && (
+        <div className={cn("flex flex-col gap-4", told && "@2xl:flex-row @2xl:gap-8")}>
+          {told && (
+            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+              {details.tagline && <p className="text-muted-foreground italic">{details.tagline}</p>}
+              {details.plot && <Plot key={details.plot} text={details.plot} />}
+              {names && (
+                <div className="mt-2.5 first:mt-0">
+                  <div className="mb-1 font-semibold">{t("Cast")}</div>
+                  <p className="max-w-[70ch] break-words">{names}</p>
+                </div>
+              )}
             </div>
-          ))}
-        </dl>
+          )}
+          {known.length > 0 && (
+            <dl
+              className={cn(
+                "grid grid-cols-[auto_1fr] gap-x-5 gap-y-1",
+                // Beside the plot, each label goes above what it names.
+                told && "@2xl:flex @2xl:w-56 @2xl:shrink-0 @2xl:flex-col @2xl:gap-3 @2xl:border-l @2xl:pl-6",
+              )}
+            >
+              {known.map(([label, value]) => (
+                <div key={label} className={cn("contents", told && "@2xl:block")}>
+                  <dt className={cn("text-muted-foreground", told && "@2xl:text-sm")}>{label}</dt>
+                  <dd className="min-w-0 break-words">{value}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+        </div>
       )}
       {faces && <Faces cast={details.cast} />}
       {details.from_tmdb && <p className="text-sm text-muted-foreground">{t("Details from TMDB")}</p>}

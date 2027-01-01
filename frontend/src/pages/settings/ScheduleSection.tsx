@@ -6,7 +6,8 @@ import { SettingsSection, SwitchRow } from "@/components/common/Section";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { formatSpan, plural } from "@/lib/format";
+import { t, tn } from "@/i18n";
+import { formatSpan, weekdayLabel } from "@/lib/format";
 import { clockGap, dayOf, DAYS, isOvernight, neverOpens, openDays, openSpans } from "@/lib/schedule";
 import { cn } from "@/lib/utils";
 
@@ -40,15 +41,17 @@ export function ScheduleSection({
   const days = openDays(schedule);
   const gap = clockGap(useCartStatus().data);
   const ticked = DAYS.some((day) => dayOf(schedule, day).enabled);
-  let sub = "Off: files download as soon as they are added";
-  if (schedule.enabled) sub = days > 0 ? `${plural(days, "day")} a week` : "Never opens: nothing downloads on its own";
+  let sub = t("Off: files download as soon as they are added");
+  if (schedule.enabled) {
+    sub = days > 0 ? tn(days, "{n} day a week", "{n} days a week") : t("Never opens: nothing downloads on its own");
+  }
   return (
     <SettingsSection
-      title="Schedule"
-      sub="Automatic downloads only start inside these hours. “Start downloads” works at any time."
+      title={t("Schedule")}
+      sub={t("Automatic downloads only start inside these hours. “Start downloads” works at any time.")}
     >
       <SwitchRow
-        title="Download at set times"
+        title={t("Download at set times")}
         sub={sub}
         checked={schedule.enabled ?? false}
         onChange={(enabled) => onSave({ enabled, ...(enabled && !ticked ? everyDay() : {}) })}
@@ -61,22 +64,23 @@ export function ScheduleSection({
             onClick={() => onSave(Object.fromEntries(DAYS.map((day) => [day, dayOf(schedule, "monday")])))}
           >
             <Copy aria-hidden />
-            Copy Monday to every day
+            {t("Copy Monday to every day")}
           </Button>
           {gap !== 0 && (
             <p className="text-sm text-muted-foreground">
-              These are the server's hours: its clock is {formatSpan(Math.abs(gap) * 60)} {gap < 0 ? "behind" : "ahead of"}{" "}
-              yours.
+              {gap < 0
+                ? t("These are the server's hours: its clock is {span} behind yours.", { span: formatSpan(-gap * 60) })
+                : t("These are the server's hours: its clock is {span} ahead of yours.", { span: formatSpan(gap * 60) })}
             </p>
           )}
           {DAYS.some((name) => isOvernight(dayOf(schedule, name))) && (
             <p className="text-sm text-muted-foreground">
-              Hours that end before they start run into the next morning.
+              {t("Hours that end before they start run into the next morning.")}
             </p>
           )}
-          {DAYS.map((name) => {
+          {DAYS.map((name, position) => {
             const day = dayOf(schedule, name);
-            const label = name.charAt(0).toUpperCase() + name.slice(1);
+            const label = weekdayLabel(position);
             return (
               <div key={name} className="flex flex-wrap items-center gap-x-3.5 gap-y-2">
                 <label className="flex min-h-11 w-[158px] cursor-pointer items-center gap-3">
@@ -91,13 +95,13 @@ export function ScheduleSection({
                 <span className="flex items-center gap-2 text-muted-foreground">
                   {(["start", "end"] as const).map((edge, index) => (
                     <span key={edge} className="flex items-center gap-2">
-                      {index === 1 && "to"}
+                      {index === 1 && t("to||hours")}
                       <Input
                         // Remount when the saved value changes ("Copy Monday").
                         key={day[edge]}
                         type="time"
                         className="w-[112px]"
-                        aria-label={`${label}, ${edge === "start" ? "from" : "to"}`}
+                        aria-label={edge === "start" ? t("{day}, from", { day: label }) : t("{day}, to", { day: label })}
                         disabled={!day.enabled}
                         defaultValue={day[edge]}
                         onBlur={(event) => {
@@ -110,7 +114,9 @@ export function ScheduleSection({
                 </span>
                 {day.enabled && neverOpens(day) && (
                   <p className="w-full text-sm text-destructive">
-                    These hours never open: they start and end at the same time. For the whole day, use 00:00 to 23:59.
+                    {t(
+                      "These hours never open: they start and end at the same time. For the whole day, use 00:00 to 23:59.",
+                    )}
                   </p>
                 )}
               </div>

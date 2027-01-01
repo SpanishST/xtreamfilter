@@ -2,8 +2,8 @@ import { X } from "lucide-react";
 
 import type { GroupFilterRule, SourceFilterCategory } from "@/api/types";
 import { Button } from "@/components/ui/button";
+import { t, tn } from "@/i18n";
 import { isHideAll, matchesRule } from "@/lib/filterRules";
-import { plural } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 import { describeRule, describeRuleText, type RuleTarget } from "./ruleText";
@@ -32,42 +32,42 @@ export function RuleList({ filters, groupNames, sent, onRemove }: RuleListProps)
   if (ordered.length === 0) {
     return (
       <p className="border-y py-4 text-muted-foreground">
-        {sent ? "No rules. Everything is sent to your players." : "No rules yet."}
+        {sent ? t("No rules. Everything is sent to your players.") : t("No rules yet.")}
       </p>
     );
   }
   return (
     <ul className="border-b">
       {ordered.map(({ rule, target }, index) => {
-        const [phrase, value] = describeRule(rule, target);
+        const what = describeRuleText(rule, target);
         const keep = rule.type === "include";
         const matches = groupNames.filter((name) => matchesRule(name, rule)).length;
-        let scope = target === "channels" ? "Checked title by title" : `Matches ${plural(matches, "group")}`;
-        if (isHideAll(rule)) {
-          const names = target === "channels" ? "titles" : "groups";
-          scope = picks(target) ? `Except the ${names} your “Keep” rules choose` : `Until you keep some ${names}`;
+        let scope =
+          target === "channels" ? t("Checked title by title") : tn(matches, "Matches {n} group", "Matches {n} groups");
+        if (isHideAll(rule) && target === "channels") {
+          scope = picks(target) ? t("Except the titles your “Keep” rules choose") : t("Until you keep some titles");
+        } else if (isHideAll(rule)) {
+          scope = picks(target) ? t("Except the groups your “Keep” rules choose") : t("Until you keep some groups");
         }
+        if (rule.case_sensitive) scope = t("{scope}, with exact capitals", { scope });
         return (
           <li
             key={`${target}-${rule.type}-${rule.match}-${rule.value}-${index}`}
             className="flex min-h-[68px] items-center gap-4 border-t py-2"
           >
-            <span className={cn("w-12 shrink-0 font-semibold", keep ? "text-success" : "text-destructive")}>
-              {keep ? "Keep" : "Hide"}
+            <span className={cn("min-w-12 shrink-0 font-semibold", keep ? "text-success" : "text-destructive")}>
+              {keep ? t("Keep") : t("Hide")}
             </span>
             <span className="min-w-0 flex-1">
               <span className="block break-words">
-                {phrase} {value && <strong className="font-semibold">{value}</strong>}
+                {describeRule(rule, target, (text) => <strong className="font-semibold">{text}</strong>)}
               </span>
-              <span className="block text-sm text-muted-foreground">
-                {scope}
-                {rule.case_sensitive && ", with exact capitals"}
-              </span>
+              <span className="block text-sm text-muted-foreground">{scope}</span>
             </span>
             <Button
               variant="ghost"
               size="icon"
-              aria-label={`Remove rule: ${keep ? "keep" : "hide"} ${describeRuleText(rule, target)}`}
+              aria-label={keep ? t("Remove rule: keep {what}", { what }) : t("Remove rule: hide {what}", { what })}
               onClick={() => onRemove(target, rule)}
             >
               <X aria-hidden />

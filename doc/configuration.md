@@ -67,6 +67,16 @@ curl -b cookies.txt -X POST http://localhost:8080/api/options/proxy \
   -d '{"enabled": true}'
 ```
 
+## Language
+
+The web interface speaks English, French, Spanish, Galician, German, Italian and European Portuguese. It starts in the language of your browser, or in English when that one is not offered.
+
+To change it, use the button with the name of the language: in the menu on a computer, under **More** on a phone, or below the sign-in form. The choice is kept in that browser only, so each person can have their own.
+
+The entries of the **Logs** page and the messages sent on Telegram stay in English.
+
+The texts are in `frontend/src/i18n`, one JSON file per language, with the English text as the key.
+
 ## Logs
 
 The **Logs** page (`/logs`) tells what XtreamFilter did, newest first. Choose an area, or **All**:

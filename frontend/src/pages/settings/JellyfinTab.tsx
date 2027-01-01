@@ -6,6 +6,8 @@ import { Field } from "@/components/common/fields";
 import { SettingsColumns, SettingsSection, SwitchRow } from "@/components/common/Section";
 import { Loading, Problem } from "@/components/common/states";
 import { Input } from "@/components/ui/input";
+import { t } from "@/i18n";
+import { serverText } from "@/i18n/server";
 import { errorText } from "@/lib/format";
 import { normaliseHost } from "@/lib/sources";
 
@@ -41,16 +43,19 @@ function JellyfinForm({ config }: { config: JellyfinConfig }) {
       .mutateAsync({ ...server(), enabled: form.enabled, trigger_file: form.afterFile, trigger_queue: form.afterQueue })
       .then(() => {
         settle(form);
-        setOutcome({ ok: true, text: "Saved" });
+        setOutcome({ ok: true, text: t("Saved") });
       })
-      .catch((error: unknown) => setOutcome({ ok: false, text: errorText(error, "The settings could not be saved.") }));
+      .catch((error: unknown) => setOutcome({ ok: false, text: errorText(error, t("The settings could not be saved.")) }));
   };
 
   const runTest = () => {
-    setOutcome({ ok: true, text: "Contacting Jellyfin" });
+    setOutcome({ ok: true, text: t("Contacting Jellyfin") });
     test.mutate(server(), {
-      onSuccess: (data) => setOutcome({ ok: true, text: `${data.message || "Connected to Jellyfin"}${dirty ? ". Not saved yet." : ""}` }),
-      onError: (error) => setOutcome({ ok: false, text: errorText(error, "Jellyfin could not be reached.") }),
+      onSuccess: (data) => {
+        const text = serverText(data.message || "Connected to Jellyfin");
+        setOutcome({ ok: true, text: dirty ? `${text}. ${t("Not saved yet.")}` : text });
+      },
+      onError: (error) => setOutcome({ ok: false, text: errorText(error, t("Jellyfin could not be reached.")) }),
     });
   };
 
@@ -58,9 +63,9 @@ function JellyfinForm({ config }: { config: JellyfinConfig }) {
   return (
     <form onSubmit={submit} className="flex flex-col gap-8" noValidate autoComplete="off">
       <SettingsColumns>
-        <SettingsSection title="Server" sub="New files show up in Jellyfin without waiting for its own scan.">
-          <SwitchRow title="Use Jellyfin" checked={form.enabled} onChange={(enabled) => set({ enabled })} />
-          <Field label="Server address" className="border-t py-3.5">
+        <SettingsSection title={t("Server")} sub={t("New files show up in Jellyfin without waiting for its own scan.")}>
+          <SwitchRow title={t("Use Jellyfin")} checked={form.enabled} onChange={(enabled) => set({ enabled })} />
+          <Field label={t("Server address")} className="border-t py-3.5">
             {(id) => (
               <Input
                 id={id}
@@ -72,8 +77,12 @@ function JellyfinForm({ config }: { config: JellyfinConfig }) {
             )}
           </Field>
           <Field
-            label="API key"
-            help={hint ? "Saved. Leave empty to keep the current one." : "Create one in Jellyfin, under Dashboard, API Keys."}
+            label={t("API key")}
+            help={
+              hint
+                ? t("Saved. Leave empty to keep the current one.")
+                : t("Create one in Jellyfin, under Dashboard, API Keys.")
+            }
             className="border-t py-3.5"
           >
             {(id) => (
@@ -88,11 +97,11 @@ function JellyfinForm({ config }: { config: JellyfinConfig }) {
             )}
           </Field>
         </SettingsSection>
-        <SettingsSection title="Scan the library" sub="Asks Jellyfin to look for new files.">
-          <SwitchRow title="After each file" checked={form.afterFile} onChange={(afterFile) => set({ afterFile })} />
+        <SettingsSection title={t("Scan the library")} sub={t("Asks Jellyfin to look for new files.")}>
+          <SwitchRow title={t("After each file")} checked={form.afterFile} onChange={(afterFile) => set({ afterFile })} />
           <SwitchRow
-            title="When the queue is finished"
-            sub="One scan for the whole queue"
+            title={t("When the queue is finished")}
+            sub={t("One scan for the whole queue")}
             checked={form.afterQueue}
             onChange={(afterQueue) => set({ afterQueue })}
           />
@@ -100,7 +109,7 @@ function JellyfinForm({ config }: { config: JellyfinConfig }) {
       </SettingsColumns>
       <FormFooter
         outcome={outcome}
-        testLabel="Test connection"
+        testLabel={t("Test connection")}
         onTest={runTest}
         testDisabled={test.isPending || !form.url.trim()}
         saving={save.isPending}

@@ -1,5 +1,6 @@
 import { useCustomCategories } from "@/api/hooks/monitor";
 import { CheckRow } from "@/components/common/fields";
+import { t } from "@/i18n";
 
 /** Optional: only react to titles that are also in one of these categories. */
 export function CategoryLimit({
@@ -17,7 +18,7 @@ export function CategoryLimit({
   return (
     <details open={value.length > 0 || undefined}>
       <summary className="flex min-h-11 cursor-pointer items-center font-semibold">
-        Only titles in your categories
+        {t("Only titles in your categories")}
         {value.length > 0 && <span className="ml-1.5 font-normal text-muted-foreground">({value.length})</span>}
       </summary>
       <div className="border-b">

@@ -2,6 +2,7 @@ import { toast } from "sonner";
 
 import { useAddItemToCategory, useCategoriesSummary, useRemoveItemFromCategory } from "@/api/hooks/browse";
 import type { BrowseCategory } from "@/api/types";
+import { t } from "@/i18n";
 import { errorText } from "@/lib/format";
 import type { Title, TitleVariant } from "@/lib/titles";
 
@@ -35,7 +36,7 @@ export function useTitleCategories(title: Title) {
       if (current.length === 0) await add.mutateAsync(target(variant));
       else for (const copy of current) await remove.mutateAsync(target(copy));
     } catch (error) {
-      toast.error(errorText(error, "The category could not be changed."));
+      toast.error(errorText(error, t("The category could not be changed.")));
     }
   };
   return { categories, isIn: (category: BrowseCategory) => members(category).length > 0, toggle };

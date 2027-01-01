@@ -11,7 +11,8 @@ import { Poster } from "@/components/common/Poster";
 import { Empty, Loading, Problem } from "@/components/common/states";
 import { Button } from "@/components/ui/button";
 import { Input, NativeSelect } from "@/components/ui/input";
-import { dayKey, dayLabel, episodeText, formatBytes, formatClock, formatCount, plural } from "@/lib/format";
+import { t, tn } from "@/i18n";
+import { dayKey, dayLabel, episodeText, formatBytes, formatClock } from "@/lib/format";
 import { useDebounced } from "@/lib/useDebounced";
 import { cn } from "@/lib/utils";
 
@@ -53,12 +54,12 @@ function DownloadRow({ files }: { files: HistoryItem[] }) {
   const [open, setOpen] = useState(false);
   const first = files[0];
   const series = first.content_type === "series";
-  let sub = "Movie";
+  let sub = t("Movie");
   if (series) {
     sub =
       files.length === 1
         ? episodeText(first.season, first.episode_num, first.episode_title)
-        : `${episodeText(first.season)}, ${plural(files.length, "episode")}`;
+        : `${episodeText(first.season)}, ${tn(files.length, "{n} episode", "{n} episodes")}`;
   }
   const size = sizeOf(files);
   return (
@@ -72,7 +73,7 @@ function DownloadRow({ files }: { files: HistoryItem[] }) {
         <Poster src={first.icon} type={first.content_type} className="h-[72px] w-12 rounded-md" />
         <span className="min-w-0 flex-1">
           <span className="block text-base font-semibold break-words">
-            {(series && first.series_name) || first.name || "Unnamed file"}
+            {(series && first.series_name) || first.name || t("Unnamed file")}
           </span>
           <span className="block text-sm text-muted-foreground">{sub}</span>
           <span className="block text-sm text-muted-foreground md:hidden">
@@ -96,7 +97,7 @@ function DownloadRow({ files }: { files: HistoryItem[] }) {
           {files.map((file) => (
             <li key={file.id} className="flex flex-wrap justify-between gap-x-6">
               <code className="min-w-0 font-mono text-[13px] break-all text-soft">
-                {file.file_path || "The location was not recorded"}
+                {file.file_path || t("The location was not recorded")}
               </code>
               <span className="text-sm text-muted-foreground tabular-nums">
                 {file.file_size ? formatBytes(file.file_size) : ""}
@@ -124,12 +125,13 @@ export default function DownloadsPage() {
   const narrowed = Boolean(query || type || source);
   const from = (page - 1) * HISTORY_PAGE_SIZE;
 
-  let title = "Downloads";
-  if (history.data) title = narrowed ? plural(total, "matching file") : total > 0 ? plural(total, "download") : "No downloads yet";
+  let title = t("Downloads");
+  if (history.data && narrowed) title = tn(total, "{n} matching file", "{n} matching files");
+  else if (history.data) title = total > 0 ? tn(total, "{n} download", "{n} downloads") : t("No downloads yet");
 
   return (
     <>
-      <PageHeader title={title} sub="Every movie and episode saved to your library." />
+      <PageHeader title={title} sub={t("Every movie and episode saved to your library.")} />
       <div className="flex flex-wrap gap-2.5">
         <label className="relative flex-[1_1_280px] max-md:basis-full">
           <Search
@@ -138,8 +140,8 @@ export default function DownloadsPage() {
           />
           <Input
             type="search"
-            aria-label="Search your downloads"
-            placeholder="Search your downloads"
+            aria-label={t("Search your downloads")}
+            placeholder={t("Search your downloads")}
             className="pl-10.5"
             value={search}
             onChange={(event) => {
@@ -149,7 +151,7 @@ export default function DownloadsPage() {
           />
         </label>
         <NativeSelect
-          aria-label="Type"
+          aria-label={t("Type")}
           className="max-md:flex-1"
           value={type}
           onChange={(event) => {
@@ -157,12 +159,12 @@ export default function DownloadsPage() {
             setPage(1);
           }}
         >
-          <option value="">Movies and series</option>
-          <option value="vod">Movies</option>
-          <option value="series">Series</option>
+          <option value="">{t("Movies and series")}</option>
+          <option value="vod">{t("Movies")}</option>
+          <option value="series">{t("Series")}</option>
         </NativeSelect>
         <NativeSelect
-          aria-label="Source"
+          aria-label={t("Source")}
           className="max-md:flex-1"
           value={source}
           onChange={(event) => {
@@ -170,7 +172,7 @@ export default function DownloadsPage() {
             setPage(1);
           }}
         >
-          <option value="">Every source</option>
+          <option value="">{t("Every source")}</option>
           {(sources.data?.sources ?? []).map((item) => (
             <option key={item.id} value={item.id}>
               {item.name}
@@ -185,7 +187,7 @@ export default function DownloadsPage() {
         <Loading />
       ) : total === 0 ? (
         narrowed ? (
-          <Empty title="No download matches" sub="Try another name, or show every type and source.">
+          <Empty title={t("No download matches")} sub={t("Try another name, or show every type and source.")}>
             <Button
               variant="outline"
               onClick={() => {
@@ -195,13 +197,13 @@ export default function DownloadsPage() {
                 setPage(1);
               }}
             >
-              Show every download
+              {t("Show every download")}
             </Button>
           </Empty>
         ) : (
-          <Empty title="Nothing here yet" sub="Files appear here once they are saved to your library.">
+          <Empty title={t("Nothing here yet")} sub={t("Files appear here once they are saved to your library.")}>
             <Button asChild>
-              <Link to="/browse">Browse the catalogue</Link>
+              <Link to="/browse">{t("Browse the catalogue")}</Link>
             </Button>
           </Empty>
         )
@@ -223,10 +225,12 @@ export default function DownloadsPage() {
               </section>
             );
           })}
-          <nav aria-label="Pages" className="flex flex-wrap items-center justify-between gap-3">
+          <nav aria-label={t("Pages")} className="flex flex-wrap items-center justify-between gap-3">
             <span className="text-muted-foreground tabular-nums">
-              {formatCount(from + 1)} to {formatCount(Math.min(from + HISTORY_PAGE_SIZE, total))} of{" "}
-              {plural(total, "file")}
+              {tn(total, "{from} to {to} of {n} file", "{from} to {to} of {n} files", {
+                from: from + 1,
+                to: Math.min(from + HISTORY_PAGE_SIZE, total),
+              })}
             </span>
             {pages > 1 && (
               <Pager

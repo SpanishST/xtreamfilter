@@ -165,7 +165,8 @@ def signed_in(_server) -> dict:
 
 @pytest.fixture(scope="session")
 def browser_context_args(browser_context_args, signed_in):
-    return {**browser_context_args, "viewport": DESKTOP, "storage_state": signed_in}
+    # The interface speaks the language of the browser.
+    return {**browser_context_args, "viewport": DESKTOP, "storage_state": signed_in, "locale": "en-US"}
 
 
 @pytest.fixture(autouse=True)
@@ -280,7 +281,7 @@ def test_first_visit_creates_the_account(page: Page, size: dict):
 
 @requires_spa
 def test_an_account_created_meanwhile_asks_to_sign_in(browser: Browser, base_url: str):
-    context = browser.new_context(base_url=base_url)
+    context = browser.new_context(base_url=base_url, locale="en-US")
     page = context.new_page()
     page.route("**/api/auth", lambda route: route.fulfill(json={"account": False, "email": None}), times=1)
     page.goto("/")
@@ -294,7 +295,7 @@ def test_an_account_created_meanwhile_asks_to_sign_in(browser: Browser, base_url
 
 @requires_spa
 def test_sign_in_out_and_lose_the_session(browser: Browser, base_url: str):
-    context = browser.new_context(base_url=base_url, viewport=DESKTOP)
+    context = browser.new_context(base_url=base_url, viewport=DESKTOP, locale="en-US")
     page = context.new_page()
     asked = []
     page.on("request", lambda request: asked.append(request.url.removeprefix(base_url)))
@@ -445,6 +446,83 @@ def test_light_mode_is_kept(page: Page):
     assert background() < 50
     other.wait_for_function("() => document.documentElement.className === 'dark'")
     assert problems == []
+
+
+def _texts(language: str) -> dict:
+    path = Path(__file__).resolve().parent.parent / "frontend" / "src" / "i18n" / f"{language}.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@requires_spa
+@pytest.mark.parametrize("language", ["fr", "es", "gl", "de", "it", "pt"])
+def test_a_language_fits_every_page(page: Page, language: str):
+    """Longer words must not push a page sideways, nor out of the bar at the bottom of a phone."""
+    texts = _texts(language)
+    problems: list[str] = []
+    page.on("pageerror", lambda error: problems.append(str(error)))
+    page.add_init_script(f"localStorage.setItem('language', '{language}')")
+    page.set_viewport_size(PHONE)
+    for path, heading in PAGES.items():
+        page.goto(path)
+        if isinstance(heading, str):
+            expect(page.get_by_role("heading", level=1, name=texts[heading])).to_be_visible()
+        for size in (PHONE, DESKTOP):
+            page.set_viewport_size(size)
+            extra = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
+            assert extra <= 0, f"{path} is {extra}px too wide"
+        page.set_viewport_size(PHONE)
+        cut = page.evaluate(
+            "() => [...document.querySelectorAll('nav a, nav a *')]"
+            ".filter((node) => node.scrollWidth > node.clientWidth + 1 && node.clientWidth > 0).map((node) => node.textContent)"
+        )
+        assert cut == [], path
+    assert page.evaluate("() => document.documentElement.lang") == language
+    assert problems == []
+
+
+@requires_spa
+@pytest.mark.parametrize(
+    ("locale", "text"),
+    [("fr-CA", "E-mail ou mot de passe incorrect"), ("pt-BR", "E-mail ou palavra-passe errados"), ("pl-PL", "Wrong email or password")],
+)
+def test_the_first_visit_speaks_the_language_of_the_browser(browser: Browser, base_url: str, locale: str, text: str):
+    """What the server answers is translated too. A language that is not offered gives English."""
+    context = browser.new_context(base_url=base_url, locale=locale)
+    page = context.new_page()
+    page.goto("/")
+    page.locator("input[type=email]").fill(ACCOUNT["email"])
+    page.locator("input[type=password]").fill("wrong horse")
+    page.locator("button[type=submit]").click()
+    expect(page.get_by_role("alert")).to_have_text(text)
+    context.close()
+
+
+@requires_spa
+def test_another_language_is_chosen_and_kept(page: Page):
+    page.goto("/")
+    other = page.context.new_page()
+    other.goto("/settings")
+    page.get_by_role("button", name="Language: English").click()
+    page.get_by_role("menuitemradio", name="Galego").click()
+    expect(page.get_by_role("heading", level=1, name=_texts("gl")["Your catalogue is up to date"])).to_be_visible()
+    # Browsers have no Galician dates: the app writes them itself.
+    expect(page.get_by_text(re.compile(r"\d+ (xan|feb|mar|abr|maio|xuño|xul|ago|set|out|nov|dec)\.? 20\d\d")).first).to_be_visible()
+    expect(other.get_by_role("heading", level=1, name="Axustes")).to_be_visible()
+    page.reload()
+    page.get_by_role("button", name="Idioma: Galego").click()
+    page.get_by_role("menuitemradio", name="English").click()
+    expect(page.get_by_role("heading", level=1, name="Your catalogue is up to date")).to_be_visible()
+
+
+@requires_spa
+def test_texts_that_cannot_be_fetched_leave_the_language_as_it_is(page: Page):
+    page.route(re.compile(r"/assets/de-.*\.js"), lambda route: route.abort())
+    page.goto("/settings")
+    page.get_by_role("button", name="Language: English").click()
+    page.get_by_role("menuitemradio", name="Deutsch").click()
+    expect(page.get_by_text("Something went wrong. Try again.")).to_be_visible()
+    expect(page.get_by_role("heading", level=1, name="Settings")).to_be_visible()
+    assert page.evaluate("() => localStorage.getItem('language')") is None
 
 
 def _add_low_orbit(page: Page) -> None:
@@ -1491,7 +1569,9 @@ def test_opening_time_is_the_one_of_the_server(browser: Browser, _server: httpx.
     }
     item = {"id": "x", "status": "queued", "name": "Low Orbit", "content_type": "vod", "source_id": "strong", "stream_id": "1"}
     for zone, text in (("Asia/Tokyo", "today at 23:00, server time."), ("Africa/Lagos", "today at 23:00.")):
-        context = browser.new_context(timezone_id=zone, base_url=base_url, storage_state=signed_in)
+        context = browser.new_context(
+            timezone_id=zone, base_url=base_url, storage_state=signed_in, locale="en-US"
+        )
         page = context.new_page()
         page.route("**/api/events", lambda route: route.abort())  # it would tell the real status
         page.route("**/api/cart/status", lambda route: route.fulfill(json=status))

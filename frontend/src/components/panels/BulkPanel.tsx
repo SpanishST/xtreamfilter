@@ -11,7 +11,8 @@ import { Panel } from "@/components/common/Panel";
 import { Poster } from "@/components/common/Poster";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/input";
-import { errorText, plural } from "@/lib/format";
+import { t, tn } from "@/i18n";
+import { errorText, joinNames } from "@/lib/format";
 import { episodesInCart, shortName, variantText, type Title } from "@/lib/titles";
 
 interface Choice {
@@ -78,9 +79,9 @@ export function BulkPanel({
 
   const movies = titles.filter((title) => title.type === "vod").length;
   const series = titles.length - movies;
-  const summary = [movies > 0 && plural(movies, "movie"), series > 0 && plural(series, "series", "series")]
-    .filter(Boolean)
-    .join(" and ");
+  const parts: string[] = [];
+  if (movies > 0) parts.push(tn(movies, "{n} movie", "{n} movies"));
+  if (series > 0) parts.push(tn(series, "{n} series", "{n} series"));
   const total = rows.reduce((sum, row) => sum + row.files, 0);
   const waiting = cart.isLoading || rows.some((row) => row.title.type === "series" && row.list.isLoading);
   const incomplete = rows.some(
@@ -111,9 +112,9 @@ export function BulkPanel({
         const skipped = (result.skipped ?? []).reduce((sum, item) => sum + (item.count ?? 0), 0);
         const errors = result.errors?.length ?? 0;
         const text = [
-          `${plural(result.added, "file")} added to the cart`,
-          skipped > 0 && `${skipped} already there`,
-          errors > 0 && `${plural(errors, "title")} failed`,
+          tn(result.added, "{n} file added to the cart", "{n} files added to the cart"),
+          skipped > 0 && tn(skipped, "{n} already there", "{n} already there"),
+          errors > 0 && tn(errors, "{n} title failed", "{n} titles failed"),
         ]
           .filter(Boolean)
           .join(", ");
@@ -121,23 +122,23 @@ export function BulkPanel({
         else toast.success(text);
         onDone();
       },
-      onError: (error) => toast.error(errorText(error, "The selection could not be added.")),
+      onError: (error) => toast.error(errorText(error, t("The selection could not be added."))),
     });
   };
 
   return (
     <Panel
       onClose={onClose}
-      title="Review your selection"
-      sub="Choose a source where there are several, and which episodes to get."
+      title={t("Review your selection")}
+      sub={t("Choose a source where there are several, and which episodes to get.")}
       footer={
         <>
-          <span className="mr-auto text-muted-foreground">{summary}</span>
+          <span className="mr-auto text-muted-foreground">{joinNames(parts)}</span>
           <Button variant="outline" onClick={onClose}>
-            Cancel
+            {t("Cancel")}
           </Button>
           <Button disabled={batch.isPending || waiting || incomplete || total === 0} onClick={submit}>
-            {waiting ? "Counting episodes" : `Add ${plural(total, "file")}`}
+            {waiting ? t("Counting episodes") : tn(total, "Add {n} file", "Add {n} files")}
           </Button>
         </>
       }
@@ -146,10 +147,12 @@ export function BulkPanel({
         {rows.map(({ title, choice, copy, list, seasons, missing, partly, files }) => {
           const name = shortName(title.name);
           const several = title.variants.length > 1;
-          let sub = "Series";
-          if (title.type === "vod") sub = title.downloaded ? "Movie, already downloaded" : "Movie";
-          else if (list.data) sub = missing === 0 && files === 0 ? "Nothing left to add" : plural(files, "episode");
-          if (!several) sub += `, from ${copy.sourceName}`;
+          let sub = t("Series");
+          if (title.type === "vod") sub = title.downloaded ? t("Movie, already downloaded") : t("Movie");
+          else if (list.data) {
+            sub = missing === 0 && files === 0 ? t("Nothing left to add") : tn(files, "{n} episode", "{n} episodes");
+          }
+          if (!several) sub = t("{what}, from {source}", { what: sub, source: copy.sourceName });
           return (
             <li key={title.key} className="flex gap-4 border-t py-4">
               <Poster src={title.icon} type={title.type} className="h-21 w-14 rounded-md" />
@@ -163,7 +166,7 @@ export function BulkPanel({
                     variant="ghost"
                     size="icon"
                     className="-mt-2"
-                    aria-label={`Remove ${name}`}
+                    aria-label={t("Remove {name}", { name })}
                     onClick={() => onRemove(title.key)}
                   >
                     <X aria-hidden />
@@ -173,7 +176,7 @@ export function BulkPanel({
                   <div className="mt-1.5 flex flex-wrap gap-2.5">
                     {several && (
                       <NativeSelect
-                        aria-label={`Source of ${name}`}
+                        aria-label={t("Source of {name}", { name })}
                         className="flex-[1_1_160px]"
                         value={choice.copy}
                         onChange={(event) =>
@@ -189,16 +192,20 @@ export function BulkPanel({
                     )}
                     {title.type === "series" && (
                       <NativeSelect
-                        aria-label={`Episodes of ${name}`}
+                        aria-label={t("Episodes of {name}", { name })}
                         className="flex-[1_1_160px]"
                         value={!partly && choice.scope === "all" ? "missing" : choice.scope}
                         onChange={(event) => change(title, { scope: event.target.value as Choice["scope"], seasons: [] })}
                       >
                         <option value="missing">
-                          {!partly ? "Every episode" : missing > 0 ? `The ${missing} missing` : "None missing"}
+                          {!partly
+                            ? t("Every episode")
+                            : missing > 0
+                              ? tn(missing, "The {n} missing", "The {n} missing")
+                              : t("None missing")}
                         </option>
-                        {partly && <option value="all">Every episode</option>}
-                        <option value="seasons">Some seasons</option>
+                        {partly && <option value="all">{t("Every episode")}</option>}
+                        <option value="seasons">{t("Some seasons")}</option>
                       </NativeSelect>
                     )}
                   </div>
@@ -209,7 +216,13 @@ export function BulkPanel({
                       <CheckRow
                         key={number}
                         bordered={false}
-                        title={`Season ${number} (${left.length < size ? `${left.length} missing` : size})`}
+                        title={
+                          left.length < size
+                            ? tn(left.length, "Season {season} ({n} missing)", "Season {season} ({n} missing)", {
+                                season: number,
+                              })
+                            : `${t("Season {season}", { season: number })} (${size})`
+                        }
                         checked={choice.seasons.includes(number)}
                         disabled={left.length === 0}
                         onChange={(on) =>
@@ -225,7 +238,7 @@ export function BulkPanel({
                 )}
                 {title.type === "series" && list.isError && (
                   <p role="alert" className="mt-2 text-destructive">
-                    This source did not send its episode list. Pick another one or remove the series.
+                    {t("This source did not send its episode list. Pick another one or remove the series.")}
                   </p>
                 )}
               </div>

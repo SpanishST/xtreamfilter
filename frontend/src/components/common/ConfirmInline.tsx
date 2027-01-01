@@ -1,13 +1,14 @@
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { t } from "@/i18n";
 
 /** A destructive button that asks in place, without covering the page. */
 export function ConfirmInline({
   label,
   question,
   confirmLabel = label,
-  keepLabel = "Keep it",
+  keepLabel = t("Keep it"),
   onConfirm,
   busy = false,
   className,

@@ -9,12 +9,13 @@ import { Panel } from "@/components/common/Panel";
 import { Loading, Problem } from "@/components/common/states";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { t } from "@/i18n";
 import { errorText } from "@/lib/format";
 
 /** Pick a subfolder of the download folder. Paths are relative to it. */
 export function FolderPanel({
   initialPath,
-  title = "Choose a folder",
+  title = t("Choose a folder"),
   busy = false,
   onSelect,
   onClose,
@@ -31,7 +32,7 @@ export function FolderPanel({
   const listing = useDownloadFolders(path);
   const create = useCreateDownloadFolder();
   const segments = path.split("/").filter(Boolean);
-  const current = segments.at(-1) ?? "Library";
+  const current = segments.at(-1) ?? t("Library");
   // The default folders are only created by the first download.
   const missing = listing.error instanceof ApiError && listing.error.status === 404;
 
@@ -45,7 +46,7 @@ export function FolderPanel({
         setPath(result.path || target);
         setName("");
       },
-      onError: (error) => toast.error(errorText(error, "The folder could not be created.")),
+      onError: (error) => toast.error(errorText(error, t("The folder could not be created."))),
     });
   };
 
@@ -53,25 +54,25 @@ export function FolderPanel({
     <Panel
       onClose={onClose}
       title={title}
-      sub={`Inside your download folder${root.data ? `, ${root.data.download_path}` : ""}.`}
+      sub={`${t("Inside your download folder")}${root.data ? `, ${root.data.download_path}` : ""}.`}
       footer={
         <>
           <Button variant="outline" onClick={onClose}>
-            Cancel
+            {t("Cancel")}
           </Button>
           <Button
             className="max-w-full min-w-0"
             disabled={busy || listing.data?.writable === false}
             onClick={() => onSelect(path)}
           >
-            <span className="truncate">Save in {current}</span>
+            <span className="truncate">{t("Save in {folder}", { folder: current })}</span>
           </Button>
         </>
       }
     >
       <div>
-        <nav aria-label="Current folder" className="mb-2 -ml-2.5 flex flex-wrap items-center">
-          {["Library", ...segments].map((segment, index) => {
+        <nav aria-label={t("Current folder")} className="mb-2 -ml-2.5 flex flex-wrap items-center">
+          {[t("Library"), ...segments].map((segment, index) => {
             const last = index === segments.length;
             return (
               <span key={index} className="flex items-center">
@@ -90,15 +91,15 @@ export function FolderPanel({
           })}
         </nav>
         {listing.isLoading ? (
-          <Loading label="Loading folders" />
+          <Loading label={t("Loading folders")} />
         ) : missing ? (
           <p className="border-y py-4 text-muted-foreground">
-            This folder does not exist yet. It is created with the first download.
+            {t("This folder does not exist yet. It is created with the first download.")}
           </p>
         ) : listing.isError ? (
           <Problem error={listing.error} onRetry={() => void listing.refetch()} />
         ) : listing.data?.folders.length === 0 ? (
-          <p className="border-y py-4 text-muted-foreground">No folder inside {current}.</p>
+          <p className="border-y py-4 text-muted-foreground">{t("No folder inside {folder}.", { folder: current })}</p>
         ) : (
           <ul className="border-b">
             {listing.data?.folders.map((folder) => (
@@ -110,7 +111,7 @@ export function FolderPanel({
                 >
                   <Folder className="size-5 shrink-0 text-muted-foreground" strokeWidth={1.8} aria-hidden />
                   <span className="min-w-0 flex-1 break-words">{folder.name}</span>
-                  {!folder.writable && <span className="text-sm text-muted-foreground">Read only</span>}
+                  {!folder.writable && <span className="text-sm text-muted-foreground">{t("Read only")}</span>}
                   <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                 </button>
               </li>
@@ -119,16 +120,16 @@ export function FolderPanel({
         )}
         {listing.data?.writable === false && (
           <p role="alert" className="mt-3 text-destructive">
-            XtreamFilter cannot write in {current}. Choose another folder.
+            {t("XtreamFilter cannot write in {folder}. Choose another folder.", { folder: current })}
           </p>
         )}
       </div>
       <form onSubmit={createFolder} className="flex items-end gap-2.5">
-        <Field label="New folder" className="flex-1">
-          {(id) => <Input id={id} placeholder="Name" value={name} onChange={(event) => setName(event.target.value)} />}
+        <Field label={t("New folder")} className="flex-1">
+          {(id) => <Input id={id} placeholder={t("Name")} value={name} onChange={(event) => setName(event.target.value)} />}
         </Field>
         <Button type="submit" variant="outline" disabled={!name.trim() || create.isPending}>
-          Create
+          {t("Create")}
         </Button>
       </form>
     </Panel>

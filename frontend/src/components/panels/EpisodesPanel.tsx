@@ -13,7 +13,8 @@ import { Empty, Loading, Problem } from "@/components/common/states";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input, NativeSelect } from "@/components/ui/input";
-import { errorText, plural } from "@/lib/format";
+import { phrase, t, tn } from "@/i18n";
+import { errorText, formatRating } from "@/lib/format";
 import {
   episodesInCart,
   findMonitor,
@@ -31,7 +32,7 @@ import { TitleCategories } from "./TitleCategories";
 
 type EpisodeState = "downloaded" | "cart" | "new" | "";
 
-const STATE_TEXT: Record<EpisodeState, string> = { downloaded: "Downloaded", cart: "In the cart", new: "New", "": "" };
+const STATE_TEXT = { downloaded: phrase("Downloaded"), cart: phrase("In the cart"), new: phrase("New") };
 
 export function EpisodesPanel({
   title,
@@ -83,9 +84,10 @@ export function EpisodesPanel({
     .filter((episode) => !isDownloaded(episode) && !waiting.has(String(episode.stream_id)))
     .map((episode) => String(episode.stream_id));
   const partly = missing.length < all.length;
-  let addLabel = "Add every episode";
-  if (picked.size > 0) addLabel = `Add ${plural(picked.size, "episode")}`;
-  else if (partly) addLabel = missing.length > 0 ? `Add the ${missing.length} missing` : "Nothing left to add";
+  let addLabel = t("Add every episode");
+  if (picked.size > 0) addLabel = tn(picked.size, "Add {n} episode", "Add {n} episodes");
+  else if (partly && missing.length === 0) addLabel = t("Nothing left to add");
+  else if (partly) addLabel = tn(missing.length, "Add the {n} missing", "Add the {n} missing");
 
   const pick = (ids: string[], on: boolean) =>
     setPicked((previous) => {
@@ -121,18 +123,25 @@ export function EpisodesPanel({
       {
         onSuccess: (result) => {
           if (result.errors?.length) {
-            toast.error("The source did not send its episode list. Try again.");
+            toast.error(t("The source did not send its episode list. Try again."));
             return;
           }
           setPicked(new Set());
-          toast.success(result.added > 0 ? `${plural(result.added, "episode")} added to the cart` : "Already in the cart");
+          toast.success(
+            result.added > 0
+              ? tn(result.added, "{n} episode added to the cart", "{n} episodes added to the cart")
+              : t("Already in the cart"),
+          );
         },
-        onError: (error) => toast.error(errorText(error, "The episodes could not be added.")),
+        onError: (error) => toast.error(errorText(error, t("The episodes could not be added."))),
       },
     );
   };
 
-  const facts = [["Series", title.year].filter(Boolean).join(", ") + ".", title.rating && `Rated ${title.rating.toFixed(1)}.`];
+  const facts = [
+    [t("Series"), title.year].filter(Boolean).join(", ") + ".",
+    title.rating && t("Rated {rating}.", { rating: formatRating(title.rating) }),
+  ];
   const link = tmdbUrl(title);
 
   return (
@@ -146,8 +155,9 @@ export function EpisodesPanel({
           {episodes.data && (
             <p className="mt-1">
               {downloaded > 0
-                ? `${downloaded} of ${plural(all.length, "episode")} downloaded.`
-                : `${plural(all.length, "episode")}.`}
+                ? tn(all.length, "{done} of {n} episode downloaded", "{done} of {n} episodes downloaded", { done: downloaded })
+                : tn(all.length, "{n} episode", "{n} episodes")}
+              .
             </p>
           )}
           {link && (
@@ -157,7 +167,7 @@ export function EpisodesPanel({
               rel="noreferrer"
               className="mt-1 inline-flex min-h-8 items-center gap-2 text-foreground underline underline-offset-4"
             >
-              See it on TMDB
+              {t("See it on TMDB")}
               <ExternalLink className="size-3.5" aria-hidden />
             </a>
           )}
@@ -167,7 +177,7 @@ export function EpisodesPanel({
         <>
           <Button variant="outline" className="mr-auto" disabled={!monitored.data} onClick={onMonitor}>
             <Binoculars aria-hidden />
-            {monitor ? "Edit monitoring" : "Monitor series"}
+            {monitor ? t("Edit monitoring") : t("Monitor series")}
           </Button>
           <Button disabled={(picked.size === 0 && missing.length === 0) || batch.isPending} onClick={submit}>
             {addLabel}
@@ -176,7 +186,7 @@ export function EpisodesPanel({
       }
     >
       <div className="grid gap-3.5 sm:grid-cols-2">
-        <Field label="Source">
+        <Field label={t("Source")}>
           {(id) => (
             <NativeSelect
               id={id}
@@ -196,21 +206,21 @@ export function EpisodesPanel({
             </NativeSelect>
           )}
         </Field>
-        <Field label="Folder name">
+        <Field label={t("Folder name")}>
           {(id) => <Input id={id} value={folder} onChange={(event) => setTypedFolder(event.target.value)} />}
         </Field>
       </div>
 
-      {episodes.isLoading && <Loading label="Loading the episodes" />}
+      {episodes.isLoading && <Loading label={t("Loading the episodes")} />}
       {episodes.isError && (
-        <Problem error="This source did not send its episode list." onRetry={() => void episodes.refetch()} />
+        <Problem error={t("This source did not send its episode list.")} onRetry={() => void episodes.refetch()} />
       )}
-      {episodes.data && all.length === 0 && <Empty title="No episodes yet" />}
+      {episodes.data && all.length === 0 && <Empty title={t("No episodes yet")} />}
 
       {shown.length > 0 && (
         <div>
           <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2.5">
-            <div role="group" aria-label="Season" className="flex flex-wrap gap-1.5">
+            <div role="group" aria-label={t("Season")} className="flex flex-wrap gap-1.5">
               {seasons.map(([number]) => (
                 <button
                   key={number}
@@ -222,7 +232,7 @@ export function EpisodesPanel({
                     number === season ? "bg-primary text-primary-foreground" : "bg-secondary hover:bg-border",
                   )}
                 >
-                  {number === "0" ? "Specials" : `Season ${number}`}
+                  {number === "0" ? t("Specials") : t("Season {season}", { season: number })}
                 </button>
               ))}
             </div>
@@ -231,14 +241,14 @@ export function EpisodesPanel({
               disabled={selectable.length === 0}
               onClick={() => pick(selectable.map((episode) => String(episode.stream_id)), !wholeSeason)}
             >
-              {wholeSeason ? "Clear season" : "Select season"}
+              {wholeSeason ? t("Clear season") : t("Select season")}
             </Button>
           </div>
           <ul className="border-b">
             {shown.map((episode) => {
               const id = String(episode.stream_id);
               const state = stateOf(season, episode);
-              const name = episode.title || `Episode ${episode.episode_num}`;
+              const name = episode.title || t("Episode {episode}", { episode: String(episode.episode_num) });
               return (
                 <li key={id} className="flex min-h-13 items-center border-t">
                   <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3.5 py-2">
@@ -256,13 +266,13 @@ export function EpisodesPanel({
                         state === "new" && "text-series",
                       )}
                     >
-                      {STATE_TEXT[state]}
+                      {state && t(STATE_TEXT[state])}
                     </span>
                   </label>
                   <Button
                     variant="ghost"
                     size="icon"
-                    aria-label={`Play episode ${episode.episode_num}, ${name}`}
+                    aria-label={t("Play episode {episode}, {name}", { episode: String(episode.episode_num), name })}
                     onClick={() =>
                       onPlay({
                         ...playTarget(title, variant),

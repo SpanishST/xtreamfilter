@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { Dialog } from "radix-ui";
 
 import { Button } from "@/components/ui/button";
+import { t } from "@/i18n";
 
 interface PanelProps {
   onClose: () => void;
@@ -39,7 +40,7 @@ export function Panel({ onClose, title, sub, media, children, footer }: PanelPro
               </div>
             </div>
             <Dialog.Close asChild>
-              <Button variant="ghost" size="icon" aria-label="Close" className="-mt-2">
+              <Button variant="ghost" size="icon" aria-label={t("Close")} className="-mt-2">
                 <X aria-hidden />
               </Button>
             </Dialog.Close>

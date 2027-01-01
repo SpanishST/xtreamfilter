@@ -17,13 +17,14 @@ import { SwitchRow } from "@/components/common/Section";
 import { Problem } from "@/components/common/states";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { t, tn } from "@/i18n";
 import { isKept } from "@/lib/filterRules";
-import { errorText, plural } from "@/lib/format";
+import { errorText } from "@/lib/format";
 import { movieName } from "@/lib/titles";
 import { useDebounced } from "@/lib/useDebounced";
 
 import { CategoryLimit } from "./CategoryLimit";
-import { ACTION_OPTIONS } from "./monitorOptions";
+import { actionOptions } from "./monitorOptions";
 import { useTelegramNote } from "./useTelegramNote";
 
 const TMDB_ID = /^(tmdb:)?\d{4,}$/i;
@@ -47,8 +48,8 @@ function GroupPicker({
     <div className="mb-3 ml-9 rounded-xl bg-background p-3.5">
       <Input
         type="search"
-        placeholder="Find a group"
-        aria-label={`Find a group of ${name}`}
+        placeholder={t("Find a group")}
+        aria-label={t("Find a group of {name}", { name })}
         value={search}
         onChange={(event) => setSearch(event.target.value)}
       />
@@ -64,7 +65,7 @@ function GroupPicker({
             />
           );
         })}
-        {shown.length === 0 && <p className="py-3 text-muted-foreground">No group with this name.</p>}
+        {shown.length === 0 && <p className="py-3 text-muted-foreground">{t("No group with this name.")}</p>}
       </div>
     </div>
   );
@@ -123,7 +124,7 @@ export function WaitForMoviePanel({
     const searched = ticked.length > 0 || kept.length > 0 ? ticked : all;
     const hidden = (id: string) => (catalogue.data?.by_source[id]?.length ?? 0) > 0 && keptGroups(id).length === 0;
     if (searched.length > 0 && searched.every((source) => hidden(source.id))) {
-      return "Your filters hide every movie group on these sources.";
+      return t("Your filters hide every movie group on these sources.");
     }
     return [
       ...ticked.map((source) => ({
@@ -150,10 +151,10 @@ export function WaitForMoviePanel({
     };
     const handlers = {
       onSuccess: () => {
-        toast.success(movie ? "Changes saved" : `Waiting for ${picked?.name ?? text}`);
+        toast.success(movie ? t("Changes saved") : t("Waiting for {name}", { name: picked?.name ?? text }));
         onClose();
       },
-      onError: (error: unknown) => toast.error(errorText(error, "The movie could not be saved.")),
+      onError: (error: unknown) => toast.error(errorText(error, t("The movie could not be saved."))),
     };
     if (movie) {
       update.mutate({ id: movie.id, payload: common }, handlers);
@@ -170,42 +171,42 @@ export function WaitForMoviePanel({
   return (
     <Panel
       onClose={onClose}
-      title={movie ? `Edit ${movieName(movie)}` : "Wait for a movie"}
-      sub="For a film none of your sources has yet."
+      title={movie ? t("Edit {name}", { name: movieName(movie) }) : t("Wait for a movie")}
+      sub={t("For a film none of your sources has yet.")}
       footer={
         <>
           {movie && (
             <ConfirmInline
               className="mr-auto"
-              label="Stop monitoring"
-              question="Stop waiting for this movie?"
+              label={t("Stop monitoring")}
+              question={t("Stop waiting for this movie?")}
               busy={busy}
               onConfirm={() =>
                 remove.mutate(movie.id, {
                   onSuccess: onClose,
-                  onError: (error) => toast.error(errorText(error, "The monitoring could not be stopped.")),
+                  onError: (error) => toast.error(errorText(error, t("The monitoring could not be stopped."))),
                 })
               }
             />
           )}
           <Button variant="outline" onClick={onClose}>
-            Cancel
+            {t("Cancel")}
           </Button>
           <Button disabled={busy || !catalogue.data || (!movie && text.length < 2)} onClick={save}>
-            {movie ? "Save changes" : "Start monitoring"}
+            {movie ? t("Save changes") : t("Start monitoring")}
           </Button>
         </>
       }
     >
       {!movie && (
         <div>
-          <Field label="Title or TMDB ID">
+          <Field label={t("Title or TMDB ID")}>
             {(id) => (
               <Input
                 id={id}
                 value={query}
                 autoComplete="off"
-                placeholder="The Glass Harbour, or tmdb:12345"
+                placeholder={t("The Glass Harbour, or tmdb:12345")}
                 onChange={(event) => {
                   setQuery(event.target.value);
                   setPicked(null);
@@ -215,13 +216,13 @@ export function WaitForMoviePanel({
           </Field>
           <div aria-live="polite" className="mt-2 text-muted-foreground">
             {picked
-              ? `Uses the exact title from your catalogue${picked.tmdb_id ? `, TMDB ${picked.tmdb_id}` : ""}.`
+              ? `${t("Uses the exact title from your catalogue")}${picked.tmdb_id ? `, TMDB ${picked.tmdb_id}` : ""}.`
               : lookup.isFetching
-                ? "Looking in your catalogue"
+                ? t("Looking in your catalogue")
                 : text.length >= 2 && lookup.data
                   ? results.length > 0
-                    ? "Already in your catalogue. Pick it to use its exact title."
-                    : "Not in your catalogue yet, so it can be monitored."
+                    ? t("Already in your catalogue. Pick it to use its exact title.")
+                    : t("Not in your catalogue yet, so it can be monitored.")
                   : null}
           </div>
           {!picked && results.length > 0 && (
@@ -250,8 +251,8 @@ export function WaitForMoviePanel({
       )}
 
       <RadioList<MonitorAction>
-        label="When it appears"
-        options={ACTION_OPTIONS}
+        label={t("When it appears")}
+        options={actionOptions()}
         value={action}
         onChange={setAction}
         note={action !== "download" && telegramNote}
@@ -261,8 +262,12 @@ export function WaitForMoviePanel({
         <Problem error={catalogue.error} onRetry={() => void catalogue.refetch()} />
       ) : (
         <ChoiceGroup
-          label="Where to look"
-          note={sources.size === 0 ? "Nothing ticked: every source is searched." : "Only ticked sources are searched."}
+          label={t("Where to look")}
+          note={
+            sources.size === 0
+              ? t("Nothing ticked: every source is searched.")
+              : t("Only ticked sources are searched.")
+          }
         >
           {all.map((source) => {
             const ticked = sources.has(source.id);
@@ -277,10 +282,10 @@ export function WaitForMoviePanel({
                       title={source.name}
                       sub={
                         chosen.length > 0
-                          ? plural(chosen.length, "movie group")
+                          ? tn(chosen.length, "{n} movie group", "{n} movie groups")
                           : follow
-                            ? "Every movie group you have not hidden"
-                            : "All movie groups"
+                            ? t("Every movie group you have not hidden")
+                            : t("All movie groups")
                       }
                       checked={ticked}
                       onChange={(on) => {
@@ -297,10 +302,10 @@ export function WaitForMoviePanel({
                       variant="link"
                       size="inline"
                       aria-expanded={choosing === source.id}
-                      aria-label={`Choose groups of ${source.name}`}
+                      aria-label={t("Choose groups of {name}", { name: source.name })}
                       onClick={() => setChoosing(choosing === source.id ? null : source.id)}
                     >
-                      {choosing === source.id ? "Done" : "Choose groups"}
+                      {choosing === source.id ? t("Done") : t("Choose groups")}
                     </Button>
                   )}
                 </div>
@@ -320,7 +325,7 @@ export function WaitForMoviePanel({
               <CheckRow
                 bordered={false}
                 title={source.source_name || source.source_id}
-                sub="Turned off or removed: not searched for now"
+                sub={t("Turned off or removed: not searched for now")}
                 checked={sources.has(source.source_id)}
                 onChange={(on) => {
                   const next = new Set(sources);
@@ -336,18 +341,18 @@ export function WaitForMoviePanel({
 
       <SwitchRow
         className="border-y"
-        title="Apply source filters"
-        sub="Skips what your rules hide, even if you change them later"
+        title={t("Apply source filters")}
+        sub={t("Skips what your rules hide, even if you change them later")}
         checked={follow}
         onChange={setFollow}
       />
 
-      <Field label="File name (optional)">
+      <Field label={t("File name (optional)")}>
         {(id) => (
           <Input
             id={id}
             value={fileName}
-            placeholder="Uses the title found by default"
+            placeholder={t("Uses the title found by default")}
             onChange={(event) => setFileName(event.target.value)}
           />
         )}

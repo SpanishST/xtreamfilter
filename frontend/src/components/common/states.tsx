@@ -2,10 +2,11 @@ import type { ReactNode } from "react";
 import { LoaderCircle, TriangleAlert } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { t } from "@/i18n";
 import { errorText } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-export function Loading({ label = "Loading", className }: { label?: string; className?: string }) {
+export function Loading({ label = t("Loading"), className }: { label?: string; className?: string }) {
   return (
     <p role="status" className={cn("flex items-center gap-2.5 py-6 text-muted-foreground", className)}>
       <LoaderCircle className="size-[18px] animate-spin" aria-hidden />
@@ -57,7 +58,7 @@ export function Problem({
       </span>
       {onRetry && (
         <Button variant="outline" onClick={onRetry}>
-          Try again
+          {t("Try again")}
         </Button>
       )}
     </div>

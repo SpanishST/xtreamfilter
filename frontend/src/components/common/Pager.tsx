@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { formatCount } from "@/lib/format";
+import { t } from "@/i18n";
 
 export function Pager({ page, pages, onPage }: { page: number; pages: number; onPage: (page: number) => void }) {
   return (
@@ -9,19 +9,19 @@ export function Pager({ page, pages, onPage }: { page: number; pages: number; on
       <Button
         variant="outline"
         size="icon"
-        aria-label="Previous page"
+        aria-label={t("Previous page")}
         disabled={page <= 1}
         onClick={() => onPage(page - 1)}
       >
         <ChevronLeft aria-hidden />
       </Button>
       <span className="tabular-nums">
-        Page {formatCount(page)} of {formatCount(pages)}
+        {t("Page {page} of {pages}", { page, pages })}
       </span>
       <Button
         variant="outline"
         size="icon"
-        aria-label="Next page"
+        aria-label={t("Next page")}
         disabled={page >= pages}
         onClick={() => onPage(page + 1)}
       >

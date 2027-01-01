@@ -2,6 +2,8 @@ import { useState } from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { t } from "@/i18n";
+import { errorText } from "@/lib/format";
 import { apiGet, apiSend } from "../client";
 import type {
   CacheStatusResponse,
@@ -75,14 +77,14 @@ export function useCacheStatusPanel(): CacheStatusPanel {
       .then((result) => {
         if (result.status === "already_running") {
           setPreviousEnd(null);
-          setRefreshError("A refresh is already in progress");
+          setRefreshError(t("A refresh is already in progress"));
           return;
         }
         void queryClient.invalidateQueries({ queryKey: ["cache-status"] });
       })
       .catch((error: unknown) => {
         setPreviousEnd(null);
-        setRefreshError(error instanceof Error ? error.message : "Failed to start cache refresh");
+        setRefreshError(errorText(error));
       });
   };
 
@@ -97,7 +99,7 @@ export function useCacheStatusPanel(): CacheStatusPanel {
         void queryClient.invalidateQueries({ queryKey: ["cache-status"] });
       })
       .catch((error: unknown) => {
-        setCancelError(error instanceof Error ? error.message : "Failed to cancel refresh");
+        setCancelError(errorText(error));
       });
   };
 

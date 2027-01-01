@@ -14,6 +14,8 @@ import { SwitchRow } from "@/components/common/Section";
 import { Loading } from "@/components/common/states";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { t } from "@/i18n";
+import { serverText } from "@/i18n/server";
 import { describeExpiry, errorText, formatDate, joinNames } from "@/lib/format";
 import { normaliseHost, routeProblem, suggestRoute, toRoute } from "@/lib/sources";
 
@@ -21,17 +23,25 @@ const FORM_ID = "source-form";
 
 function accountSummary(info: SourceUserInfo): string {
   const parts: string[] = [];
-  const status = info.status || "Active";
+  const status = serverText(info.status || "Active");
   const expiry = describeExpiry(info.exp_date);
-  if (expiry && /^Ends /.test(expiry.detail)) parts.push(`${status} until ${expiry.detail.slice(5)}.`);
+  if (expiry?.until) parts.push(t("{status} until {date}.", { status, date: expiry.until }));
   else if (expiry) parts.push(`${status}. ${expiry.detail}.`);
   else parts.push(`${status}.`);
-  if (info.max_connections) parts.push(`${info.active_cons ?? 0} of ${info.max_connections} connections in use.`);
+  if (info.max_connections) {
+    parts.push(
+      t("{done} of {total} connections in use.", {
+        done: String(info.active_cons ?? 0),
+        total: String(info.max_connections),
+      }),
+    );
+  };
   const formats = info.allowed_output_formats ?? [];
   if (formats.length > 0) {
-    parts.push(`Sends ${joinNames(formats.map((name) => (name === "m3u8" ? "HLS" : name.toUpperCase())))}.`);
+    const names = joinNames(formats.map((name) => (name === "m3u8" ? "HLS" : name.toUpperCase())));
+    parts.push(t("Sends {formats}.", { formats: names }));
   }
-  if (info.is_trial && String(info.is_trial) !== "0") parts.push("This is a trial account.");
+  if (info.is_trial && String(info.is_trial) !== "0") parts.push(t("This is a trial account."));
   return parts.join(" ");
 }
 
@@ -39,18 +49,18 @@ function accountSummary(info: SourceUserInfo): string {
 function ProviderDetails({ info, server }: { info: SourceUserInfo; server: SourceServerInfo }) {
   const created = Number(info.created_at) > 0 ? formatDate(Number(info.created_at) * 1000) : "";
   const rows: [string, string][] = [
-    ["Account created", created],
-    ["Message", info.message ?? ""],
-    ["Server", [server.url, server.port].filter(Boolean).join(":")],
-    ["HTTPS port", String(server.https_port ?? "")],
-    ["Time zone", server.timezone ?? ""],
-    ["Server time", server.time_now ?? ""],
+    [t("Account created"), created],
+    [t("Message"), info.message ?? ""],
+    [t("Server"), [server.url, server.port].filter(Boolean).join(":")],
+    [t("HTTPS port"), String(server.https_port ?? "")],
+    [t("Time zone"), server.timezone ?? ""],
+    [t("Server time"), server.time_now ?? ""],
   ];
   const known = rows.filter(([, value]) => value);
   if (known.length === 0) return null;
   return (
     <details className="group">
-      <summary className="min-h-11 py-2.5 font-semibold underline underline-offset-4">Details from the provider</summary>
+      <summary className="min-h-11 py-2.5 font-semibold underline underline-offset-4">{t("Details from the provider")}</summary>
       <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 pt-1 text-sm">
         {known.map(([label, value]) => (
           <div key={label} className="contents">
@@ -69,7 +79,7 @@ function ConnectionResult({ info, server }: { info: SourceUserInfo; server?: Sou
       <div role="status" className="flex gap-3.5 rounded-xl bg-success-panel px-4.5 py-3.5">
         <Check className="mt-0.5 size-[18px] shrink-0 text-success" aria-hidden />
         <div>
-          <div className="font-semibold">Connected</div>
+          <div className="font-semibold">{t("Connected")}</div>
           <div className="text-success-panel-foreground">{accountSummary(info)}</div>
         </div>
       </div>
@@ -83,7 +93,7 @@ function ConnectionFailure({ message }: { message: string }) {
     <div role="alert" className="flex gap-3.5 rounded-xl border border-destructive px-4.5 py-3.5">
       <TriangleAlert className="mt-0.5 size-[18px] shrink-0 text-destructive" aria-hidden />
       <div className="min-w-0">
-        <div className="font-semibold">Not connected</div>
+        <div className="font-semibold">{t("Not connected")}</div>
         <div className="break-words text-muted-foreground">{message}</div>
       </div>
     </div>
@@ -150,10 +160,10 @@ export function SourcePanel({
   });
 
   const missing = () => {
-    if (!form.name.trim()) return { field: "name", text: "Give this source a name." };
-    if (!credentials.host) return { field: "host", text: "Enter the server address from your provider." };
-    if (!credentials.username) return { field: "username", text: "Enter the username." };
-    if (!form.password && !source?.has_password) return { field: "password", text: "Enter the password." };
+    if (!form.name.trim()) return { field: "name", text: t("Give this source a name.") };
+    if (!credentials.host) return { field: "host", text: t("Enter the server address from your provider.") };
+    if (!credentials.username) return { field: "username", text: t("Enter the username.") };
+    if (!form.password && !source?.has_password) return { field: "password", text: t("Enter the password.") };
     return null;
   };
 
@@ -179,12 +189,12 @@ export function SourcePanel({
     const fetchAgain = form.enabled && (!source || !untouched || source.enabled === false);
     const handlers = {
       onSuccess: () => {
-        const what = source ? `${payload.name} saved` : `${payload.name} added`;
-        toast.success(fetchAgain ? `${what}. Fetching its titles.` : what);
+        const what = source ? t("{name} saved", { name: payload.name }) : t("{name} added", { name: payload.name });
+        toast.success(fetchAgain ? `${what}. ${t("Fetching its titles.")}` : what);
         if (fetchAgain) onAccountChange();
         onClose();
       },
-      onError: (error: unknown) => toast.error(errorText(error, "The source could not be saved.")),
+      onError: (error: unknown) => toast.error(errorText(error, t("The source could not be saved."))),
     };
     if (source) updateSource.mutate({ sourceId: source.id, payload }, handlers);
     else addSource.mutate(payload, handlers);
@@ -194,7 +204,7 @@ export function SourcePanel({
   const saving = addSource.isPending || updateSource.isPending;
 
   let result = null;
-  if (test.isPending) result = <Loading label="Contacting the server" className="py-0" />;
+  if (test.isPending) result = <Loading label={t("Contacting the server")} className="py-0" />;
   else if (test.isSuccess) result = <ConnectionResult info={test.data.user_info ?? {}} />;
   else if (test.isError) result = <ConnectionFailure message={errorText(test.error)} />;
   else if (untouched && saved.data?.status === "ok") {
@@ -206,43 +216,43 @@ export function SourcePanel({
   return (
     <Panel
       onClose={onClose}
-      title={source ? `Edit ${source.name}` : "Add a source"}
-      sub="An Xtream account that feeds your catalogue."
+      title={source ? t("Edit {name}", { name: source.name }) : t("Add a source")}
+      sub={t("An Xtream account that feeds your catalogue.")}
       footer={
         <>
           {source && (
             <span className="mr-auto">
               <ConfirmInline
-                label="Delete"
-                question="Delete this source, its filters and its titles?"
-                confirmLabel="Delete source"
+                label={t("Delete")}
+                question={t("Delete this source, its filters and its titles?")}
+                confirmLabel={t("Delete source")}
                 busy={deleteSource.isPending}
                 onConfirm={() =>
                   deleteSource.mutate(source.id, {
                     onSuccess: () => {
-                      toast.success(`${source.name} deleted`);
+                      toast.success(t("{name} deleted", { name: source.name }));
                       onClose();
                     },
-                    onError: (error) => toast.error(errorText(error, "The source could not be deleted.")),
+                    onError: (error) => toast.error(errorText(error, t("The source could not be deleted."))),
                   })
                 }
               />
             </span>
           )}
           <Button variant="outline" onClick={runTest} disabled={test.isPending}>
-            Test connection
+            {t("Test connection")}
           </Button>
           <Button type="submit" form={FORM_ID} disabled={saving}>
-            {saving ? "Saving" : source ? "Save" : "Add source"}
+            {saving ? t("Saving") : source ? t("Save") : t("Add source")}
           </Button>
         </>
       }
     >
       <form id={FORM_ID} onSubmit={save} noValidate autoComplete="off" className="flex flex-col gap-4">
-        <Field label="Name" error={errorFor("name")}>
+        <Field label={t("Name")} error={errorFor("name")}>
           {(id) => <Input id={id} value={form.name} onChange={(event) => set({ name: event.target.value })} />}
         </Field>
-        <Field label="Server address" error={errorFor("host")}>
+        <Field label={t("Server address")} error={errorFor("host")}>
           {(id) => (
             <Input
               id={id}
@@ -254,18 +264,18 @@ export function SourcePanel({
           )}
         </Field>
         <div className="grid gap-4 sm:grid-cols-2 sm:gap-3.5">
-          <Field label="Username" error={errorFor("username")}>
+          <Field label={t("Username")} error={errorFor("username")}>
             {(id) => (
               <Input id={id} value={form.username} onChange={(event) => set({ username: event.target.value })} />
             )}
           </Field>
-          <Field label="Password" error={errorFor("password")}>
+          <Field label={t("Password")} error={errorFor("password")}>
             {(id) => (
               <Input
                 id={id}
                 type="password"
                 autoComplete="new-password"
-                placeholder={source?.has_password ? "Saved. Type to replace it." : undefined}
+                placeholder={source?.has_password ? t("Saved. Type to replace it.") : undefined}
                 value={form.password}
                 onChange={(event) => set({ password: event.target.value })}
               />
@@ -274,7 +284,7 @@ export function SourcePanel({
         </div>
         {result}
         <Field
-          label="Address on this server"
+          label={t("Address on this server")}
           error={errorFor("route")}
           help={<span className="font-mono">/{route || "…"}/player_api.php</span>}
         >
@@ -288,7 +298,7 @@ export function SourcePanel({
         </Field>
         <div>
           <div className="grid gap-4 sm:grid-cols-2 sm:gap-3.5">
-            <Field label="Connections allowed">
+            <Field label={t("Connections allowed")}>
               {(id) => (
                 <Input
                   id={id}
@@ -299,11 +309,11 @@ export function SourcePanel({
                 />
               )}
             </Field>
-            <Field label="Prefix added to group names">
+            <Field label={t("Prefix added to group names")}>
               {(id) => (
                 <Input
                   id={id}
-                  placeholder="None"
+                  placeholder={t("None")}
                   value={form.prefix}
                   onChange={(event) => set({ prefix: event.target.value })}
                 />
@@ -311,12 +321,12 @@ export function SourcePanel({
             </Field>
           </div>
           <p className="mt-2 text-sm text-muted-foreground">
-            You are warned before playing if downloads already use every connection.
+            {t("You are warned before playing if downloads already use every connection.")}
           </p>
         </div>
         <SwitchRow
-          title="Use this source"
-          sub="Turn it off to hide its titles without losing its settings"
+          title={t("Use this source")}
+          sub={t("Turn it off to hide its titles without losing its settings")}
           checked={form.enabled}
           onChange={(enabled) => set({ enabled })}
           className="mt-2 border-b"

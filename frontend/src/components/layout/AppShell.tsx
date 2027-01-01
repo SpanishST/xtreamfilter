@@ -4,8 +4,10 @@ import { NavLink, Outlet, useLocation } from "react-router-dom";
 
 import { useCartStatus, useFollowDownloads } from "@/api/hooks/system";
 import { useLiveUpdates } from "@/api/live";
+import { phrase, t, tn } from "@/i18n";
 import { cn } from "@/lib/utils";
 
+import { LanguageButton } from "./LanguageButton";
 import { Logo } from "./Logo";
 import { MAIN_NAV, SETUP_NAV, type NavItem } from "./navigation";
 import { SupportLink } from "./SupportLink";
@@ -33,10 +35,10 @@ function SidebarLink({ item, badge = 0 }: { item: NavItem; badge?: number }) {
       }
     >
       <item.icon className="size-5 shrink-0" strokeWidth={1.8} aria-hidden />
-      {item.label}
+      {t(item.label)}
       {badge > 0 && (
         <span
-          aria-label={`${badge} waiting`}
+          aria-label={tn(badge, "{n} waiting", "{n} waiting")}
           className="ml-auto h-6 min-w-6 rounded-xl bg-primary px-[7px] text-center text-[13px] leading-6 font-semibold text-primary-foreground tabular-nums"
         >
           {badge}
@@ -48,12 +50,12 @@ function SidebarLink({ item, badge = 0 }: { item: NavItem; badge?: number }) {
 
 function PhoneTabs({ cartCount }: { cartCount: number }) {
   const { pathname } = useLocation();
-  const tabs = [...MAIN_NAV.slice(0, 4), { to: "/more", label: "More", icon: Ellipsis }];
+  const tabs: NavItem[] = [...MAIN_NAV.slice(0, 4), { to: "/more", label: phrase("More"), icon: Ellipsis }];
   // Pages without their own tab live under "More".
   const inMore = !MAIN_NAV.slice(0, 4).some((item) => (item.end ? pathname === item.to : pathname.startsWith(item.to)));
   return (
     <nav
-      aria-label="Main"
+      aria-label={t("Main")}
       className="fixed inset-x-0 bottom-0 z-20 flex border-t bg-card px-1.5 pt-1.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] md:hidden"
     >
       {tabs.map((tab) => {
@@ -69,10 +71,10 @@ function PhoneTabs({ cartCount }: { cartCount: number }) {
             )}
           >
             <tab.icon className="size-[22px]" strokeWidth={1.8} aria-hidden />
-            {tab.label}
+            {t(tab.label)}
             {tab.to === "/cart" && cartCount > 0 && (
               <span
-                aria-label={`${cartCount} waiting`}
+                aria-label={tn(cartCount, "{n} waiting", "{n} waiting")}
                 className="absolute top-px left-[calc(50%+5px)] h-[18px] min-w-[18px] rounded-[9px] bg-primary px-1 text-center text-xs leading-[18px] font-semibold text-primary-foreground"
               >
                 {cartCount}
@@ -103,7 +105,7 @@ export function AppShell() {
         <NavLink to="/" className="px-3">
           <Logo />
         </NavLink>
-        <nav aria-label="Main" className="flex flex-col gap-[3px]">
+        <nav aria-label={t("Main")} className="flex flex-col gap-[3px]">
           {MAIN_NAV.map((item) => (
             <SidebarLink key={item.to} item={item} badge={item.to === "/cart" ? cartCount : 0} />
           ))}
@@ -112,6 +114,7 @@ export function AppShell() {
             <SidebarLink key={item.to} item={item} />
           ))}
           <ThemeButton className="min-h-11 gap-3 rounded-[9px] px-3 text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground" />
+          <LanguageButton className="min-h-11 gap-3 rounded-[9px] px-3 text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground" />
         </nav>
         <div className="mt-auto flex flex-col gap-2.5">
           <SupportLink className="min-h-11 gap-3 rounded-[9px] px-3 text-muted-foreground" />

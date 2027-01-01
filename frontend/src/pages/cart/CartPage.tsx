@@ -24,7 +24,9 @@ import { Poster } from "@/components/common/Poster";
 import { Section } from "@/components/common/Section";
 import { Empty, Loading, Problem } from "@/components/common/states";
 import { Button } from "@/components/ui/button";
-import { errorText, formatBytes, plural } from "@/lib/format";
+import { t, tn } from "@/i18n";
+import { serverText } from "@/i18n/server";
+import { errorText, formatBytes } from "@/lib/format";
 import { openingText } from "@/lib/schedule";
 import { cn } from "@/lib/utils";
 
@@ -43,24 +45,33 @@ function headline(
   finished: number,
 ): { title: string; sub: string } {
   const opening = openingText(status);
-  if (status.queue_paused && waiting > 0) return { title: "Queue paused", sub: "Nothing downloads until you resume." };
+  if (status.queue_paused && waiting > 0) return {
+      title: t("Queue paused"),
+      sub: t("Nothing downloads until you resume."),
+    };
   if (status.is_running) {
     return {
-      title: waiting > 0 ? `Downloading 1 of ${waiting}` : "Finishing",
+      title: waiting > 0 ? t("Downloading 1 of {n}", { n: waiting }) : t("Finishing"),
       sub: opening
-        ? `The schedule opens again ${opening}. You started this one by hand.`
-        : "Files download one after the other.",
+        ? t("The schedule opens again {when}. You started this one by hand.", { when: opening })
+        : t("Files download one after the other."),
     };
   }
   if (waiting > 0) {
-    let sub = "Downloads start in a moment. You can also start them now.";
-    if (opening) sub = `Downloads start ${opening}. You can also start them now.`;
-    else if (status.schedule_enabled && !status.in_download_window) sub = "The schedule has no open day. Start by hand.";
-    return { title: `${plural(waiting, "file")} waiting`, sub };
+    let sub = t("Downloads start in a moment. You can also start them now.");
+    if (opening) sub = t("Downloads start {when}. You can also start them now.", { when: opening });
+    else if (status.schedule_enabled && !status.in_download_window) sub = t("The schedule has no open day. Start by hand.");
+    return { title: tn(waiting, "{n} file waiting", "{n} files waiting"), sub };
   }
-  if (problems > 0) return { title: "Nothing is waiting", sub: `${plural(problems, "file")} could not be saved.` };
-  if (finished > 0) return { title: "Nothing is waiting", sub: "Everything is downloaded. Find more in Browse." };
-  return { title: "Your cart is empty", sub: "Nothing is waiting. Find something in Browse." };
+  if (problems > 0) return {
+      title: t("Nothing is waiting"),
+      sub: tn(problems, "{n} file could not be saved.", "{n} files could not be saved."),
+    };
+  if (finished > 0) return {
+      title: t("Nothing is waiting"),
+      sub: t("Everything is downloaded. Find more in Browse."),
+    };
+  return { title: t("Your cart is empty"), sub: t("Nothing is waiting. Find something in Browse.") };
 }
 
 function ProblemRow({ item }: { item: CartItem }) {
@@ -70,8 +81,8 @@ function ProblemRow({ item }: { item: CartItem }) {
   const title = itemTitle(item);
   const moving = item.status === "move_failed";
   let reason = failureText(item.error);
-  if (item.status === "cancelled") reason = "You cancelled this download.";
-  else if (moving) reason = `Downloaded, but not moved into place. ${item.error ?? ""}`;
+  if (item.status === "cancelled") reason = t("You cancelled this download.");
+  else if (moving) reason = `${t("Downloaded, but not moved into place.")} ${serverText(item.error ?? "")}`;
   const fail = (text: string) => (error: unknown) => toast.error(errorText(error, text));
   return (
     <li className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3">
@@ -92,17 +103,17 @@ function ProblemRow({ item }: { item: CartItem }) {
           disabled={retry.isPending || move.isPending}
           onClick={() =>
             moving
-              ? move.mutate(item.id, { onError: fail("The file could not be moved.") })
-              : retry.mutate(item.id, { onError: fail("The download could not be tried again.") })
+              ? move.mutate(item.id, { onError: fail(t("The file could not be moved.")) })
+              : retry.mutate(item.id, { onError: fail(t("The download could not be tried again.")) })
           }
         >
-          {moving ? "Move again" : item.status === "cancelled" ? "Download again" : "Retry"}
+          {moving ? t("Move again") : item.status === "cancelled" ? t("Download again") : t("Retry")}
         </Button>
         <Button
           variant="ghost"
           size="icon"
-          aria-label={`Remove ${title}`}
-          onClick={() => remove.mutate(item.id, { onError: fail("The file could not be removed.") })}
+          aria-label={t("Remove {name}", { name: title })}
+          onClick={() => remove.mutate(item.id, { onError: fail(t("The file could not be removed.")) })}
         >
           <X aria-hidden />
         </Button>
@@ -119,21 +130,21 @@ function QueueButton({ status, waiting }: { status: CartStatus; waiting: number 
   if (status.queue_paused) {
     return (
       <Button disabled={resume.isPending} onClick={() => resume.mutate(undefined, { onError })}>
-        Resume queue
+        {t("Resume queue")}
       </Button>
     );
   }
   if (status.is_running) {
     return (
       <Button disabled={pause.isPending} onClick={() => pause.mutate(undefined, { onError })}>
-        Pause queue
+        {t("Pause queue")}
       </Button>
     );
   }
   if (waiting === 0) return null;
   return (
     <Button disabled={start.isPending} onClick={() => start.mutate(undefined, { onError })}>
-      Start downloads
+      {t("Start downloads")}
     </Button>
   );
 }
@@ -155,7 +166,7 @@ export default function CartPage() {
   if (cart.isError || status.isError) {
     return (
       <>
-        <PageHeader title="Cart" />
+        <PageHeader title={t("Cart")} />
         <Problem
           error={cart.error ?? status.error}
           onRetry={() => {
@@ -169,7 +180,7 @@ export default function CartPage() {
   if (!cart.data || !status.data) {
     return (
       <>
-        <PageHeader title="Cart" />
+        <PageHeader title={t("Cart")} />
         <Loading />
       </>
     );
@@ -188,8 +199,8 @@ export default function CartPage() {
 
   const tryAll = () =>
     retryAll.mutate(undefined, {
-      onSuccess: ({ failed }) => failed > 0 && toast.error(`${plural(failed, "file")} could not be moved.`),
-      onError: (error) => toast.error(errorText(error, "The files could not be tried again.")),
+      onSuccess: ({ failed }) => failed > 0 && toast.error(tn(failed, "{n} file could not be moved.", "{n} files could not be moved.")),
+      onError: (error) => toast.error(errorText(error, t("The files could not be tried again."))),
     });
 
   return (
@@ -199,7 +210,7 @@ export default function CartPage() {
         <Button variant="outline" asChild>
           <Link to="/settings/downloads">
             <Settings2 aria-hidden />
-            Download settings
+            {t("Download settings")}
           </Link>
         </Button>
       </PageHeader>
@@ -223,12 +234,12 @@ export default function CartPage() {
 
             {problems.length > 0 && (
               <Section
-                title="Needs your attention"
+                title={t("Needs your attention")}
                 aside={
                   problems.length > 1 && (
                     <Button variant="outline" disabled={retryAll.isPending} onClick={tryAll}>
                       <RefreshCw aria-hidden />
-                      Retry all
+                      {t("Retry all")}
                     </Button>
                   )
                 }
@@ -246,14 +257,14 @@ export default function CartPage() {
         )}
         {finished.length > 0 && (
           <Section
-            title="Finished"
+            title={t("Finished")}
             aside={
               <Button
                 variant="outline"
                 disabled={clear.isPending}
                 onClick={() => clear.mutate("completed", { onError: (error) => toast.error(errorText(error)) })}
               >
-                Clear finished
+                {t("Clear finished")}
               </Button>
             }
           >
@@ -264,20 +275,21 @@ export default function CartPage() {
                   <span className="min-w-0 flex-1">
                     <span className="block font-semibold break-words">{itemTitle(item)}</span>
                     <span className="block text-sm text-muted-foreground">
-                      {itemSub(item)}
-                      {sourceNames[item.source_id] && `, from ${sourceNames[item.source_id]}`}
+                      {sourceNames[item.source_id]
+                        ? t("{what}, from {source}", { what: itemSub(item), source: sourceNames[item.source_id] })
+                        : itemSub(item)}
                     </span>
                   </span>
                   <span className="flex items-center gap-2.5 text-success tabular-nums">
                     <Check className="size-4" aria-hidden />
-                    {item.file_size ? formatBytes(item.file_size) : "Saved"}
+                    {item.file_size ? formatBytes(item.file_size) : t("Saved")}
                   </span>
                 </li>
               ))}
             </ul>
             {!allFinished && finished.length > FINISHED_ROWS && (
               <Button variant="link" size="inline" className="self-start" onClick={() => setAllFinished(true)}>
-                Show all {finished.length} files
+                {t("Show all {n} files", { n: finished.length })}
               </Button>
             )}
           </Section>
@@ -285,18 +297,20 @@ export default function CartPage() {
       </div>
 
       {items.length === 0 ? (
-        <Empty title="Nothing in the cart" sub="Pick movies and episodes in Browse, then come back here.">
+        <Empty title={t("Nothing in the cart")} sub={t("Pick movies and episodes in Browse, then come back here.")}>
           <Button asChild>
-            <Link to="/browse">Browse the catalogue</Link>
+            <Link to="/browse">{t("Browse the catalogue")}</Link>
           </Button>
         </Empty>
       ) : (
         queued.length + problems.length > 0 && (
           <div>
             <ConfirmInline
-              label="Empty the cart"
+              label={t("Empty the cart")}
               question={
-                current ? "Remove everything except the file being downloaded?" : "Remove everything from the cart?"
+                current
+                  ? t("Remove everything except the file being downloaded?")
+                  : t("Remove everything from the cart?")
               }
               busy={clear.isPending}
               onConfirm={() => clear.mutate("all", { onError: (error) => toast.error(errorText(error)) })}

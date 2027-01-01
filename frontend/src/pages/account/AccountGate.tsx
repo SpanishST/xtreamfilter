@@ -3,6 +3,8 @@ import type { ReactNode } from "react";
 import { useAuth } from "@/api/hooks/auth";
 import { Loading, Problem } from "@/components/common/states";
 
+import { LanguageButton } from "@/components/layout/LanguageButton";
+
 import { AccountForm } from "./AccountForm";
 
 /** Shows the pages to whoever is signed in, and a form to the others. */
@@ -19,6 +21,7 @@ export function AccountGate({ children }: { children: ReactNode }) {
       ) : (
         <Loading />
       )}
+      <LanguageButton className="min-h-11 gap-3 self-start text-muted-foreground transition-colors hover:text-foreground" />
     </main>
   );
 }

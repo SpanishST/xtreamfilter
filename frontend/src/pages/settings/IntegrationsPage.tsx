@@ -2,6 +2,7 @@ import { useSearchParams } from "react-router-dom";
 
 import { PageHeader } from "@/components/common/PageHeader";
 import { Segmented } from "@/components/common/Segmented";
+import { t } from "@/i18n";
 import { joinNames } from "@/lib/format";
 
 import { useDraftKeys } from "./drafts";
@@ -24,18 +25,18 @@ export default function IntegrationsPage() {
   return (
     <>
       <PageHeader
-        back={{ to: "/settings", label: "Settings" }}
-        title="Integrations"
-        sub="Connect Telegram, your media library and your own tools."
+        back={{ to: "/settings", label: t("Settings") }}
+        title={t("Integrations")}
+        sub={t("Connect Telegram, your media library and your own tools.")}
       >
         {waiting.length > 0 && (
           <span role="status" className="text-muted-foreground">
-            Unsaved changes in {joinNames(waiting.map((item) => item.label))}
+            {t("Unsaved changes in {names}", { names: joinNames(waiting.map((item) => item.label)) })}
           </span>
         )}
       </PageHeader>
       <Segmented
-        label="Integration"
+        label={t("Integration")}
         options={TABS}
         value={tab}
         onChange={(value) => setParams({ tab: value }, { replace: true })}

@@ -27,7 +27,8 @@ import { Player } from "@/components/player/Player";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { dayKey, errorText, formatAgo, formatDate, joinNames, parseDate, plural } from "@/lib/format";
+import { phrase, t, tn, type PlainText } from "@/i18n";
+import { dayKey, errorText, formatAgo, formatDate, joinNames, parseDate } from "@/lib/format";
 import { monitorName, monitorSources, monitorToTitle, movieName, shortName, type PlayTarget } from "@/lib/titles";
 import { useNow } from "@/lib/useNow";
 import { cn } from "@/lib/utils";
@@ -36,24 +37,24 @@ type Tab = "series" | "movies";
 type Sort = "recent" | "asc" | "desc";
 
 const SORT_KEY = "monitor-sort-order";
-const SORTS: [Sort, string][] = [
-  ["recent", "Latest activity"],
-  ["asc", "Name, A to Z"],
-  ["desc", "Name, Z to A"],
+const SORTS: [Sort, PlainText][] = [
+  ["recent", phrase("Latest activity")],
+  ["asc", phrase("Name, A to Z")],
+  ["desc", phrase("Name, Z to A")],
 ];
-const MOVIE_STATUS: Record<string, { label: string; color: string }> = {
-  watching: { label: "Watching", color: "text-muted-foreground" },
-  found: { label: "Found", color: "text-live" },
-  downloaded: { label: "Downloaded", color: "text-success" },
+const MOVIE_STATUS: Record<string, { label: PlainText; color: string }> = {
+  watching: { label: phrase("Watching"), color: "text-muted-foreground" },
+  found: { label: phrase("Found"), color: "text-live" },
+  downloaded: { label: phrase("Downloaded"), color: "text-success" },
 };
 /** A movie that was queued, but is not on disk yet or will not be. */
-const MOVIE_DOWNLOAD: Record<string, { label: string; color: string }> = {
-  queued: { label: "In your cart", color: "text-live" },
-  downloading: { label: "Downloading", color: "text-live" },
-  failed: { label: "Download failed", color: "text-destructive" },
-  move_failed: { label: "Not moved yet", color: "text-destructive" },
-  cancelled: { label: "Download cancelled", color: "text-muted-foreground" },
-  removed: { label: "Removed from the cart", color: "text-muted-foreground" },
+const MOVIE_DOWNLOAD: Record<string, { label: PlainText; color: string }> = {
+  queued: { label: phrase("In your cart"), color: "text-live" },
+  downloading: { label: phrase("Downloading"), color: "text-live" },
+  failed: { label: phrase("Download failed"), color: "text-destructive" },
+  move_failed: { label: phrase("Not moved yet"), color: "text-destructive" },
+  cancelled: { label: phrase("Download cancelled"), color: "text-muted-foreground" },
+  removed: { label: phrase("Removed from the cart"), color: "text-muted-foreground" },
 };
 
 function readSort(): Sort {
@@ -75,10 +76,11 @@ function sortBy<T>(items: T[], sort: Sort, name: (item: T) => string, activity: 
   });
 }
 
-function sourcesLine(names: string[]): string {
+/** The sources searched, or null for every one. */
+function sourcesLine(names: string[]): string | null {
   const unique = [...new Set(names)];
-  if (unique.length === 0) return "every source";
-  return unique.length > 2 ? plural(unique.length, "source") : joinNames(unique);
+  if (unique.length === 0) return null;
+  return unique.length > 2 ? tn(unique.length, "{n} source", "{n} sources") : joinNames(unique);
 }
 
 function MonitorRow({
@@ -128,7 +130,7 @@ function MonitorRow({
         <div className="min-w-0 flex-[1_1_200px]">{middle}</div>
         <div className="flex flex-wrap gap-2">{buttons}</div>
       </div>
-      <Switch checked={enabled} onCheckedChange={onToggle} aria-label={`Monitor ${name}`} />
+      <Switch checked={enabled} onCheckedChange={onToggle} aria-label={t("Monitor {name}", { name })} />
     </li>
   );
 }
@@ -147,23 +149,22 @@ function SeriesRow({
   const fresh = newToday(entry);
   const done = entry.downloaded_total ?? 0;
   const total = entry.episode_total ?? 0;
-  const scope =
-    entry.scope === "all" ? "Every episode" : entry.scope === "season" ? `Season ${entry.season_filter}` : "New episodes only";
-  let progress = `${done} of ${plural(total, "episode")} downloaded`;
-  if (total === 0) progress = entry.last_checked ? "No episode seen yet" : "Not checked yet";
-  else if (done >= total) progress = total === 1 ? "1 episode downloaded" : `All ${total} episodes downloaded`;
+  let scope = t("New episodes only");
+  if (entry.scope === "all") scope = t("Every episode");
+  else if (entry.scope === "season") scope = t("Season {season}", { season: String(entry.season_filter) });
+  let progress = tn(total, "{done} of {n} episode downloaded", "{done} of {n} episodes downloaded", { done });
+  if (total === 0) progress = entry.last_checked ? t("No episode seen yet") : t("Not checked yet");
+  else if (done >= total) progress = tn(total, "{n} episode downloaded", "All {n} episodes downloaded");
+  const sources = sourcesLine(monitorSources(entry).map((source) => source.source_name || source.source_id));
+  let origin = sources ? t("From {source}", { source: sources }) : t("From every source");
+  if (!entry.enabled) origin = t("Paused");
   return (
     <MonitorRow
       type="series"
       poster={entry.cover}
       name={name}
-      badge={fresh > 0 ? `${fresh} new` : undefined}
-      lines={[
-        `${scope}, ${actionText(entry.action)}`,
-        entry.enabled
-          ? `From ${sourcesLine(monitorSources(entry).map((source) => source.source_name || source.source_id))}`
-          : "Paused",
-      ]}
+      badge={fresh > 0 ? tn(fresh, "{n} new", "{n} new") : undefined}
+      lines={[`${scope}, ${actionText(entry.action)}`, origin]}
       middle={
         <>
           <div className="text-sm">{progress}</div>
@@ -177,11 +178,11 @@ function SeriesRow({
       }
       buttons={
         <>
-          <Button variant="outline" aria-label={`Episodes of ${name}`} onClick={onEpisodes}>
-            Episodes
+          <Button variant="outline" aria-label={t("Episodes of {name}", { name })} onClick={onEpisodes}>
+            {t("Episodes")}
           </Button>
-          <Button variant="outline" aria-label={`Edit ${name}`} onClick={onEdit}>
-            Edit
+          <Button variant="outline" aria-label={t("Edit {name}", { name })} onClick={onEdit}>
+            {t("Edit")}
           </Button>
         </>
       }
@@ -189,7 +190,7 @@ function SeriesRow({
       onToggle={(enabled) =>
         update.mutate(
           { id: entry.id, payload: { enabled } },
-          { onError: (error) => toast.error(errorText(error, "The monitoring could not be changed.")) },
+          { onError: (error) => toast.error(errorText(error, t("The monitoring could not be changed."))) },
         )
       }
     />
@@ -203,12 +204,12 @@ function MovieRow({ movie, onEdit }: { movie: MonitoredMovie; onEdit: () => void
     (movie.status === "downloaded" && MOVIE_DOWNLOAD[movie.download_status ?? ""]) ||
     (MOVIE_STATUS[movie.status] ?? MOVIE_STATUS.watching);
   const sources = sourcesLine((movie.monitor_sources ?? []).map((source) => source.source_name || source.source_id));
-  let detail = movie.last_checked ? "Not out yet" : "Not checked yet";
+  let detail = movie.last_checked ? t("Not out yet") : t("Not checked yet");
   if (movie.status !== "watching") detail = movie.last_checked ? formatDate(movie.last_checked) : "";
   const change = (payload: { enabled?: boolean; status?: "watching" }) =>
     update.mutate(
       { id: movie.id, payload },
-      { onError: (error) => toast.error(errorText(error, "The monitoring could not be changed.")) },
+      { onError: (error) => toast.error(errorText(error, t("The monitoring could not be changed."))) },
     );
   return (
     <MonitorRow
@@ -216,12 +217,12 @@ function MovieRow({ movie, onEdit }: { movie: MonitoredMovie; onEdit: () => void
       poster={movie.cover}
       name={name}
       lines={[
-        `${sources.charAt(0).toUpperCase()}${sources.slice(1)}, ${actionText(movie.action)}`,
-        ...(movie.enabled ? [] : ["Paused"]),
+        `${sources ?? t("Every source")}, ${actionText(movie.action)}`,
+        ...(movie.enabled ? [] : [t("Paused")]),
       ]}
       middle={
         <>
-          <div className={cn("font-semibold", status.color)}>{status.label}</div>
+          <div className={cn("font-semibold", status.color)}>{t(status.label)}</div>
           {detail && <div className="text-sm text-muted-foreground">{detail}</div>}
         </>
       }
@@ -230,15 +231,15 @@ function MovieRow({ movie, onEdit }: { movie: MonitoredMovie; onEdit: () => void
           {movie.status !== "watching" && (
             <Button
               variant="outline"
-              aria-label={`Watch for ${name} again`}
+              aria-label={t("Watch for {name} again", { name })}
               disabled={update.isPending}
               onClick={() => change({ status: "watching", enabled: true })}
             >
-              Watch again
+              {t("Watch again")}
             </Button>
           )}
-          <Button variant="outline" aria-label={`Edit ${name}`} onClick={onEdit}>
-            Edit
+          <Button variant="outline" aria-label={t("Edit {name}", { name })} onClick={onEdit}>
+            {t("Edit")}
           </Button>
         </>
       }
@@ -277,11 +278,11 @@ function MonitoredEpisodes({
   return (
     <Panel title={shortName(monitorName(entry))} onClose={onClose}>
       {lookup.isLoading ? (
-        <Loading label="Looking for this series on your sources" />
+        <Loading label={t("Looking for this series on your sources")} />
       ) : lookup.isError ? (
         <Problem error={lookup.error} onRetry={() => void lookup.refetch()} />
       ) : (
-        <Empty title="Not in your catalogue" sub="None of your sources has this series right now. Monitoring goes on." />
+        <Empty title={t("Not in your catalogue")} sub={t("None of your sources has this series right now. Monitoring goes on.")} />
       )}
     </Panel>
   );
@@ -331,28 +332,30 @@ export default function MonitorPage() {
       onError: (error) => {
         // Already running: follow that one.
         if (error instanceof ApiError && error.status === 409) follow();
-        else toast.error(errorText(error, "The check could not start."));
+        else toast.error(errorText(error, t("The check could not start.")));
       },
     });
   };
 
   const loaded = seriesQuery.data && moviesQuery.data;
-  let title = "Monitor";
+  let title = t("Monitor");
   if (loaded && active.length + series.length + movies.length > 0) {
-    const news = [fresh > 0 && plural(fresh, "new episode"), foundToday > 0 && `${plural(foundToday, "movie")} found`];
-    title = fresh + foundToday > 0 ? `${news.filter(Boolean).join(" and ")} today` : "Nothing new today";
+    const news: string[] = [];
+    if (fresh > 0) news.push(tn(fresh, "{n} new episode", "{n} new episodes"));
+    if (foundToday > 0) news.push(tn(foundToday, "{n} movie found", "{n} movies found"));
+    title = news.length > 0 ? t("{news} today", { news: joinNames(news) }) : t("Nothing new today");
   }
   const busy = check.isPending || waiting;
-  const sub = busy && cartStatus.data?.is_running
-    ? "Checking between two downloads. This can take a while."
-    : loaded
-    ? series.length + movies.length > 0
-      ? `Monitoring ${plural(series.filter((entry) => entry.enabled).length, "series", "series")} and ${plural(
-          awaited.length,
-          "movie",
-        )}. ${lastCheck > 0 ? `Checked ${formatAgo(lastCheck)}.` : "Not checked yet."}`
-      : "New episodes and awaited movies go to your cart by themselves."
-    : undefined;
+  let sub: string | undefined;
+  if (busy && cartStatus.data?.is_running) sub = t("Checking between two downloads. This can take a while.");
+  else if (loaded && series.length + movies.length > 0) {
+    const what = t("Monitoring {series} and {movies}.", {
+      series: tn(series.filter((entry) => entry.enabled).length, "{n} series", "{n} series"),
+      movies: tn(awaited.length, "{n} movie", "{n} movies"),
+    });
+    const when = lastCheck > 0 ? t("Checked {ago}.", { ago: formatAgo(lastCheck) }) : `${t("Not checked yet")}.`;
+    sub = `${what} ${when}`;
+  } else if (loaded) sub = t("New episodes and awaited movies go to your cart by themselves.");
 
   const shownSeries = sortBy(series, sort, monitorName, (entry) => newToday(entry) * 1e15 + time(entry.last_checked));
   const shownMovies = sortBy(
@@ -369,40 +372,40 @@ export default function MonitorPage() {
       <PageHeader title={title} sub={sub}>
         <Button disabled={busy || active.length === 0} onClick={startCheck}>
           <RefreshCw className={cn(busy && "animate-spin")} aria-hidden />
-          {busy ? "Checking" : "Check now"}
+          {busy ? t("Checking") : t("Check now")}
         </Button>
       </PageHeader>
 
       <section className="flex flex-col gap-4 md:gap-8">
         <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-3.5">
           <Segmented<Tab>
-            label="What to show"
+            label={t("What to show")}
             className="max-md:w-full"
             value={tab}
             onChange={setTab}
             options={[
-              { value: "series", label: "Series", dot: "bg-series" },
-              { value: "movies", label: "Movies", dot: "bg-vod" },
+              { value: "series", label: t("Series"), dot: "bg-series" },
+              { value: "movies", label: t("Movies"), dot: "bg-vod" },
             ]}
           />
           <div className="flex flex-wrap gap-2.5 max-md:w-full">
             {tab === "movies" && (
               <NativeSelect
-                aria-label="Status"
+                aria-label={t("Status")}
                 className="max-md:flex-1"
                 value={status}
                 onChange={(event) => setStatus(event.target.value)}
               >
-                <option value="all">Every status</option>
+                <option value="all">{t("Every status")}</option>
                 {Object.entries(MOVIE_STATUS).map(([value, { label }]) => (
                   <option key={value} value={value}>
-                    {label}
+                    {t(label)}
                   </option>
                 ))}
               </NativeSelect>
             )}
             <NativeSelect
-              aria-label="Order"
+              aria-label={t("Order")}
               className="max-md:flex-1"
               value={sort}
               onChange={(event) => {
@@ -412,7 +415,7 @@ export default function MonitorPage() {
             >
               {SORTS.map(([value, label]) => (
                 <option key={value} value={value}>
-                  {label}
+                  {t(label)}
                 </option>
               ))}
             </NativeSelect>
@@ -420,13 +423,13 @@ export default function MonitorPage() {
               <Button variant="outline" asChild>
                 <Link to="/browse?type=series">
                   <Plus aria-hidden />
-                  Find a series
+                  {t("Find a series")}
                 </Link>
               </Button>
             ) : (
               <Button variant="outline" onClick={() => setPanel({ kind: "movie" })}>
                 <Plus aria-hidden />
-                Wait for a movie
+                {t("Wait for a movie")}
               </Button>
             )}
           </div>
@@ -438,7 +441,7 @@ export default function MonitorPage() {
         {tab === "series" && seriesQuery.data && (
           <>
             {shownSeries.length === 0 ? (
-              <Empty title="No series yet" sub="Open a series in Browse and choose “Monitor series”." />
+              <Empty title={t("No series yet")} sub={t("Open a series in Browse and choose “Monitor series”.")} />
             ) : (
               <ul className="border-b min-[131.25rem]:grid min-[131.25rem]:grid-cols-2 min-[131.25rem]:gap-x-14">
                 {shownSeries.map((entry) => (
@@ -457,8 +460,12 @@ export default function MonitorPage() {
           <>
             {shownMovies.length === 0 ? (
               <Empty
-                title={movies.length > 0 ? "No movie with this status" : "Not waiting for any movie"}
-                sub={movies.length > 0 ? undefined : "Name a film that is not out yet. It is found as soon as a source adds it."}
+                title={movies.length > 0 ? t("No movie with this status") : t("Not waiting for any movie")}
+                sub={
+                  movies.length > 0
+                    ? undefined
+                    : t("Name a film that is not out yet. It is found as soon as a source adds it.")
+                }
               />
             ) : (
               <ul className="border-b min-[131.25rem]:grid min-[131.25rem]:grid-cols-2 min-[131.25rem]:gap-x-14">

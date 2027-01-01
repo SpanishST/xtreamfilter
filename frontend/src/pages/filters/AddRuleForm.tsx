@@ -5,8 +5,8 @@ import type { GroupFilterRule } from "@/api/types";
 import { CheckRow, Field } from "@/components/common/fields";
 import { Button } from "@/components/ui/button";
 import { Input, NativeSelect } from "@/components/ui/input";
+import { t, tn } from "@/i18n";
 import { matchesRule } from "@/lib/filterRules";
-import { plural } from "@/lib/format";
 
 import { MATCH_OPTIONS, type RuleTarget } from "./ruleText";
 
@@ -33,9 +33,10 @@ export function AddRuleForm({
 
   let hint = "";
   if (ready && target === "groups") {
-    hint = `Matches ${plural(groupNames.filter((name) => matchesRule(name, rule)).length, "group")}`;
+    const matches = groupNames.filter((name) => matchesRule(name, rule)).length;
+    hint = tn(matches, "Matches {n} group", "Matches {n} groups");
   } else if (ready) {
-    hint = "Titles are checked when the playlist is made";
+    hint = t("Titles are checked when the playlist is made");
   }
 
   const submit = (event: FormEvent) => {
@@ -47,54 +48,54 @@ export function AddRuleForm({
 
   return (
     <form onSubmit={submit} className="flex flex-col gap-3.5 rounded-2xl bg-card p-5">
-      <h3 className="text-base font-semibold">Add a rule</h3>
+      <h3 className="text-base font-semibold">{t("Add a rule")}</h3>
       <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="Action">
+        <Field label={t("Action")}>
           {(id) => (
             <NativeSelect id={id} value={type} onChange={(event) => setType(event.target.value)}>
-              <option value="exclude">Hide</option>
-              <option value="include">Keep only</option>
+              <option value="exclude">{t("Hide")}</option>
+              <option value="include">{t("Keep only")}</option>
             </NativeSelect>
           )}
         </Field>
-        <Field label="Look at">
+        <Field label={t("Look at")}>
           {(id) => (
             <NativeSelect id={id} value={target} onChange={(event) => setTarget(event.target.value as RuleTarget)}>
-              <option value="groups">Group names</option>
-              <option value="channels">Titles</option>
+              <option value="groups">{t("Group names")}</option>
+              <option value="channels">{t("Titles")}</option>
             </NativeSelect>
           )}
         </Field>
-        <Field label="Whose name">
+        <Field label={t("Whose name")}>
           {(id) => (
             <NativeSelect id={id} value={match} onChange={(event) => setMatch(event.target.value)}>
               {MATCH_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
-                  {option.label}
+                  {t(option.label)}
                 </option>
               ))}
             </NativeSelect>
           )}
         </Field>
       </div>
-      <Field label="Text">
+      <Field label={t("Text")}>
         {(id) => (
           <Input
             id={id}
             value={value}
-            placeholder={match === "regex" ? "For example ^(FR|BE)" : "For example ADULT"}
+            placeholder={t("For example {text}", { text: match === "regex" ? "^(FR|BE)" : "ADULT" })}
             onChange={(event) => setValue(event.target.value)}
           />
         )}
       </Field>
-      <CheckRow checked={caseSensitive} onChange={setCaseSensitive} title="Capitals must match" bordered={false} />
+      <CheckRow checked={caseSensitive} onChange={setCaseSensitive} title={t("Capitals must match")} bordered={false} />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <span aria-live="polite" className="text-sm text-muted-foreground">
           {hint}
         </span>
         <Button type="submit" disabled={!ready}>
           <Plus aria-hidden />
-          Add rule
+          {t("Add rule")}
         </Button>
       </div>
     </form>

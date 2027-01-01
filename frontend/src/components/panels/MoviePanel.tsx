@@ -11,7 +11,8 @@ import { Panel } from "@/components/common/Panel";
 import { Poster } from "@/components/common/Poster";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { errorText, formatBytes, formatDate } from "@/lib/format";
+import { t } from "@/i18n";
+import { errorText, formatBytes, formatDate, formatRating } from "@/lib/format";
 import { playTarget, shortName, tmdbUrl, variantText, type PlayTarget, type Title } from "@/lib/titles";
 
 import { TitleCategories } from "./TitleCategories";
@@ -40,7 +41,10 @@ export function MoviePanel({
   );
   const waiting = files.some((item) => ["queued", "downloading"].includes(item.status));
   const downloaded = (history.data?.items.length ?? 0) > 0 || files.some((item) => item.status === "completed");
-  const facts = [["Movie", title.year].filter(Boolean).join(", ") + ".", title.rating && `Rated ${title.rating.toFixed(1)}.`];
+  const facts = [
+    [t("Movie"), title.year].filter(Boolean).join(", ") + ".",
+    title.rating && t("Rated {rating}.", { rating: formatRating(title.rating) }),
+  ];
   const link = tmdbUrl(title);
   const fileName = name.trim();
   const folder = destinations.data?.movie;
@@ -57,8 +61,8 @@ export function MoviePanel({
         container_extension: variant.ext,
       },
       {
-        onSuccess: () => toast.success("1 movie added to the cart"),
-        onError: (error) => toast.error(errorText(error, "The movie could not be added.")),
+        onSuccess: () => toast.success(t("1 movie added to the cart")),
+        onError: (error) => toast.error(errorText(error, t("The movie could not be added."))),
       },
     );
 
@@ -77,14 +81,14 @@ export function MoviePanel({
               rel="noreferrer"
               className="mt-1.5 inline-flex min-h-8 items-center gap-2 text-foreground underline underline-offset-4"
             >
-              See it on TMDB
+              {t("See it on TMDB")}
               <ExternalLink className="size-3.5" aria-hidden />
             </a>
           )}
           <div className="mt-2">
             <Button variant="outline" onClick={() => onPlay(playTarget(title, variant))}>
               <Play aria-hidden />
-              Play here
+              {t("Play here")}
             </Button>
           </div>
         </>
@@ -93,19 +97,19 @@ export function MoviePanel({
         <>
           {waiting && (
             <Button variant="outline" asChild>
-              <Link to="/cart">Open the cart</Link>
+              <Link to="/cart">{t("Open the cart")}</Link>
             </Button>
           )}
           <Button disabled={waiting || add.isPending || !fileName} onClick={submit}>
             <ShoppingCart aria-hidden />
-            {waiting ? "In the cart" : downloaded ? "Download again" : "Add to cart"}
+            {waiting ? t("In the cart") : downloaded ? t("Download again") : t("Add to cart")}
           </Button>
         </>
       }
     >
       {title.variants.length > 1 ? (
         <RadioList
-          label="Source"
+          label={t("Source")}
           value={choice}
           onChange={setChoice}
           options={title.variants.map((copy, index) => ({
@@ -116,19 +120,18 @@ export function MoviePanel({
         />
       ) : (
         <div>
-          <div className="mb-1 font-semibold">Source</div>
+          <div className="mb-1 font-semibold">{t("Source")}</div>
           <p>{variant.sourceName}</p>
           <p className="text-sm text-muted-foreground">{variantText(variant, title)}</p>
         </div>
       )}
 
       <Field
-        label="File name"
-        error={fileName ? null : "Enter a file name."}
+        label={t("File name")}
+        error={fileName ? null : t("Enter a file name.")}
         help={
           <span className="break-words">
-            Saves to {folder ? `${folder}/` : ""}
-            {fileName}/{fileName}.{variant.ext}
+            {t("Saves to {folder}", { folder: `${folder ? `${folder}/` : ""}${fileName}/${fileName}.${variant.ext}` })}
           </span>
         }
       >
@@ -137,12 +140,12 @@ export function MoviePanel({
 
       {(history.data?.items.length ?? 0) > 0 && (
         <div>
-          <div className="mb-1 font-semibold">Already downloaded</div>
+          <div className="mb-1 font-semibold">{t("Already downloaded")}</div>
           {history.data?.items.map((item, index) => (
             <p key={index} className="text-sm text-muted-foreground">
               {[
                 formatDate(item.completed_at),
-                item.source_name && `from ${item.source_name}`,
+                item.source_name && t("from {source}", { source: item.source_name }),
                 item.file_size ? formatBytes(item.file_size) : "",
               ]
                 .filter(Boolean)

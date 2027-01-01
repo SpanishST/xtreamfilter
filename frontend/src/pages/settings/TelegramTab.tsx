@@ -7,6 +7,8 @@ import { SettingsColumns, SettingsSection, SwitchRow } from "@/components/common
 import { Loading, Problem } from "@/components/common/states";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { t } from "@/i18n";
+import { serverText } from "@/i18n/server";
 import { errorText } from "@/lib/format";
 
 import { discardDraft, useDraft } from "./drafts";
@@ -15,11 +17,12 @@ import { FormFooter, type Outcome } from "./FormFooter";
 const splitIds = (text: string) => text.split(/[\s,]+/).filter(Boolean);
 
 function botState(status: TelegramBotStatus | undefined, wanted: boolean): string {
-  if (!wanted) return "Off. Nobody can use the bot from a chat.";
-  if (!status?.interactive_enabled) return "Starts when you save";
-  if (status.running) return status.bot_username ? `Running as @${status.bot_username}` : "Running";
-  if (!status.error) return "Starting";
-  return `Not running: ${status.error.replace(/\.$/, "")}.${status.retrying ? " Trying again on its own." : ""}`;
+  if (!wanted) return t("Off. Nobody can use the bot from a chat.");
+  if (!status?.interactive_enabled) return t("Starts when you save");
+  if (status.running) return status.bot_username ? t("Running as @{name}", { name: status.bot_username }) : t("Running");
+  if (!status.error) return t("Starting");
+  const problem = t("Not running: {reason}.", { reason: serverText(status.error.replace(/\.$/, "")) });
+  return status.retrying ? `${problem} ${t("Trying again on its own.")}` : problem;
 }
 
 const DRAFT = "telegram";
@@ -57,19 +60,19 @@ function TelegramForm({ config }: { config: TelegramConfig }) {
       })
       .then(() => {
         settle(form);
-        setOutcome({ ok: true, text: "Saved" });
+        setOutcome({ ok: true, text: t("Saved") });
       })
-      .catch((error: unknown) => setOutcome({ ok: false, text: errorText(error, "The settings could not be saved.") }));
+      .catch((error: unknown) => setOutcome({ ok: false, text: errorText(error, t("The settings could not be saved.")) }));
   };
 
   const runTest = () => {
-    setOutcome({ ok: true, text: "Sending" });
+    setOutcome({ ok: true, text: t("Sending") });
     const token = form.token.trim();
     test.mutate(
       { chat_id: form.chatId.trim(), ...(token ? { bot_token: token } : {}) },
       {
-        onSuccess: () => setOutcome({ ok: true, text: `Test sent. Check your chat.${dirty ? " Not saved yet." : ""}` }),
-        onError: (error) => setOutcome({ ok: false, text: errorText(error, "The test could not be sent.") }),
+        onSuccess: () => setOutcome({ ok: true, text: `${t("Test sent. Check your chat.")}${dirty ? ` ${t("Not saved yet.")}` : ""}` }),
+        onError: (error) => setOutcome({ ok: false, text: errorText(error, t("The test could not be sent.")) }),
       },
     );
   };
@@ -78,10 +81,14 @@ function TelegramForm({ config }: { config: TelegramConfig }) {
   return (
     <form onSubmit={submit} className="flex flex-col gap-8" noValidate autoComplete="off">
       <SettingsColumns>
-        <SettingsSection title="Bot" sub="Create it with @BotFather. Alerts and the chat bot share it.">
+        <SettingsSection title={t("Bot")} sub={t("Create it with @BotFather. Alerts and the chat bot share it.")}>
           <Field
-            label="Token"
-            help={hint ? "Saved. Leave empty to keep the current one." : "@BotFather gives it to you when the bot is created."}
+            label={t("Token")}
+            help={
+              hint
+                ? t("Saved. Leave empty to keep the current one.")
+                : t("@BotFather gives it to you when the bot is created.")
+            }
             className="border-t py-3.5"
           >
             {(id) => (
@@ -96,38 +103,40 @@ function TelegramForm({ config }: { config: TelegramConfig }) {
             )}
           </Field>
         </SettingsSection>
-        <SettingsSection title="Alerts" sub="Messages XtreamFilter sends you.">
+        <SettingsSection title={t("Alerts")} sub={t("Messages XtreamFilter sends you.")}>
           <SwitchRow
-            title="Send alerts"
-            sub="New titles in your categories, monitored episodes and finished downloads"
+            title={t("Send alerts")}
+            sub={t("New titles in your categories, monitored episodes and finished downloads")}
             checked={form.alerts}
             onChange={(alerts) => set({ alerts })}
           />
           <Field
-            label="Chat ID"
-            help="@userinfobot tells you yours. A group or channel works too."
+            label={t("Chat ID")}
+            help={t("@userinfobot tells you yours. A group or channel works too.")}
             className="border-t py-3.5"
           >
             {(id) => <Input id={id} value={form.chatId} onChange={(event) => set({ chatId: event.target.value })} />}
           </Field>
         </SettingsSection>
-        <SettingsSection title="Chat bot" sub="Search, download and monitor without opening this page.">
+        <SettingsSection title={t("Chat bot")} sub={t("Search, download and monitor without opening this page.")}>
           <SwitchRow
-            title="Answer commands"
+            title={t("Answer commands")}
             sub={botState(status.data, form.bot)}
             checked={form.bot}
             onChange={(bot) => set({ bot })}
           />
           <Field
-            label={<span className="text-[15px] font-semibold text-foreground">Who can use it</span>}
-            help="Chat IDs separated by commas. Anyone else is shown their own ID."
+            label={<span className="text-[15px] font-semibold text-foreground">{t("Who can use it")}</span>}
+            help={t("Chat IDs separated by commas. Anyone else is shown their own ID.")}
             className="border-t py-3.5"
           >
             {(id) => <Textarea id={id} value={form.users} onChange={(event) => set({ users: event.target.value })} />}
           </Field>
           <Field
-            label={<span className="text-[15px] font-semibold text-foreground">Who can also refresh the catalogue</span>}
-            help="Chat IDs separated by commas. The alerts chat always can."
+            label={
+              <span className="text-[15px] font-semibold text-foreground">{t("Who can also refresh the catalogue")}</span>
+            }
+            help={t("Chat IDs separated by commas. The alerts chat always can.")}
             className="border-t py-3.5"
           >
             {(id) => <Textarea id={id} value={form.admins} onChange={(event) => set({ admins: event.target.value })} />}
@@ -136,7 +145,7 @@ function TelegramForm({ config }: { config: TelegramConfig }) {
       </SettingsColumns>
       <FormFooter
         outcome={outcome}
-        testLabel="Send a test"
+        testLabel={t("Send a test")}
         onTest={runTest}
         testDisabled={test.isPending || !(form.token.trim() || config.bot_token_masked) || !form.chatId.trim()}
         saving={save.isPending}

@@ -1,4 +1,5 @@
 import type { Source } from "@/api/types";
+import { t } from "@/i18n";
 
 /** First path segments the server keeps for itself. */
 const RESERVED_ROUTES = ["full", "live", "movie", "series", "api", "static", "assets", "merged"];
@@ -14,11 +15,11 @@ export function toRoute(text: string): string {
 
 /** Why a route cannot be used, or null when it can. */
 export function routeProblem(route: string, sources: Source[], sourceId?: string): string | null {
-  if (!route) return "Enter an address for this source.";
-  if (!/^[A-Za-z0-9._-]+$/.test(route)) return "Use letters, digits, dashes and underscores only.";
-  if (RESERVED_ROUTES.includes(route.toLowerCase())) return `“${route}” is reserved. Choose another address.`;
+  if (!route) return t("Enter an address for this source.");
+  if (!/^[A-Za-z0-9._-]+$/.test(route)) return t("Use letters, digits, dashes and underscores only.");
+  if (RESERVED_ROUTES.includes(route.toLowerCase())) return t("“{route}” is reserved. Choose another address.", { route });
   if (sources.some((source) => source.id !== sourceId && source.route === route)) {
-    return "Another source already uses this address.";
+    return t("Another source already uses this address.");
   }
   return null;
 }

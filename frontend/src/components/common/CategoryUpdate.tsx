@@ -4,7 +4,8 @@ import { toast } from "sonner";
 
 import { useCategoryProgress, useUpdateOutdatedCategories } from "@/api/hooks/browse";
 import { Button } from "@/components/ui/button";
-import { errorText, plural } from "@/lib/format";
+import { t, tn } from "@/i18n";
+import { errorText } from "@/lib/format";
 import { useNote } from "@/lib/useNote";
 import { cn } from "@/lib/utils";
 
@@ -23,7 +24,7 @@ export function CategoryUpdate({ className, saving = false }: { className?: stri
   const [ended, sayEnded] = useNote(5000);
 
   useEffect(() => {
-    if (wasRunning.current && !running && !outdated) sayEnded("Your categories follow your filters again.");
+    if (wasRunning.current && !running && !outdated) sayEnded(t("Your categories follow your filters again."));
     wasRunning.current = running;
   }, [running, outdated, sayEnded]);
 
@@ -33,10 +34,12 @@ export function CategoryUpdate({ className, saving = false }: { className?: stri
         <LoaderCircle className={cn(ICON, "animate-spin")} aria-hidden />
         <div className="min-w-0">
           <p className="font-semibold tabular-nums">
-            {total > 1 ? `Updating your categories: ${done} of ${total} done` : "Updating your category"}
+            {total > 1
+              ? t("Updating your categories: {done} of {total} done", { done, total })
+              : t("Updating your category")}
           </p>
           <p className="text-sm text-muted-foreground">
-            This can take a few minutes. You can leave this page: it goes on by itself.
+            {t("This can take a few minutes. You can leave this page: it goes on by itself.")}
           </p>
         </div>
       </div>
@@ -50,13 +53,14 @@ export function CategoryUpdate({ className, saving = false }: { className?: stri
           <Icon className={cn(ICON, failed && "text-destructive")} aria-hidden />
           <div className="min-w-0">
             <p className={cn("font-semibold", failed && "text-destructive")}>
-              {plural(outdated, "category", "categories")}{" "}
-              {failed ? "could not be updated" : `${outdated === 1 ? "needs" : "need"} an update`}
+              {failed
+                ? tn(outdated, "{n} category could not be updated", "{n} categories could not be updated")
+                : tn(outdated, "{n} category needs an update", "{n} categories need an update")}
             </p>
             <p className="text-sm text-muted-foreground">
               {failed
-                ? "Try again, or leave it to the next refresh."
-                : "Your filters have changed. Update once you are done, or leave it to the next refresh."}
+                ? t("Try again, or leave it to the next refresh.")
+                : t("Your filters have changed. Update once you are done, or leave it to the next refresh.")}
             </p>
           </div>
         </div>
@@ -64,7 +68,7 @@ export function CategoryUpdate({ className, saving = false }: { className?: stri
           disabled={saving || update.isPending}
           onClick={() => update.mutate(undefined, { onError: (error) => toast.error(errorText(error)) })}
         >
-          {failed ? "Try again" : outdated === 1 ? "Update the category" : "Update the categories"}
+          {failed ? t("Try again") : outdated === 1 ? t("Update the category") : t("Update the categories")}
         </Button>
       </div>
     );

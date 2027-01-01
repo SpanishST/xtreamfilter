@@ -21,8 +21,9 @@ import { Player } from "@/components/player/Player";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { t, tn, type PlainText } from "@/i18n";
 import { CONTENT_TYPES } from "@/lib/contentTypes";
-import { formatCount, plural } from "@/lib/format";
+import { formatCount } from "@/lib/format";
 import { playTarget, toTitle, type PlayTarget, type Title } from "@/lib/titles";
 import { useDebounced } from "@/lib/useDebounced";
 import { useIsPhone } from "@/lib/useIsPhone";
@@ -146,23 +147,23 @@ export default function BrowsePage() {
   );
   const emptyText = filters.follow && hasRules && total > 0
     ? dirty
-      ? "Your source filters may hide it. Turn them off here, use fewer words, or clear the search options."
-      : "Your source filters may hide everything of this kind."
+      ? t("Your source filters may hide it. Turn them off here, use fewer words, or clear the search options.")
+      : t("Your source filters may hide everything of this kind.")
     : dirty
-      ? "Try fewer words, or clear the filters."
-      : "Titles show up after the first catalogue refresh.";
-  const unit = oneType ? CONTENT_TYPES[oneType] : { one: "title", many: "titles" };
+      ? t("Try fewer words, or clear the filters.")
+      : t("Titles show up after the first catalogue refresh.");
   const isId = /^tmdb:/i.test(settledSearch.trim());
   const found = browse.data?.total ?? 0;
+  const foundText = oneType && !isId ? CONTENT_TYPES[oneType].count(found) : tn(found, "{n} title", "{n} titles");
   // The server sorts a view the first time it is asked for, and remembers it.
   const waiting = browse.isLoading || browse.isPlaceholderData;
   const slow = useDebounced(waiting, 1000) && waiting;
   const byWords = settledSearch.trim() !== "" && !isId;
-  const sorted = live ? "" : (SORTS.find((sort) => sort.value === filters.sort)?.text ?? "");
-  const sortText = byWords ? "best matches first" : sorted;
+  const sort = live ? undefined : SORTS.find((item) => item.value === filters.sort);
+  const sortText = byWords ? t("best matches first") : sort ? t(sort.text) : "";
   const filtersShown = !isPhone || filtersOpen;
 
-  const select = (key: "rating" | "added" | "status", label: string, options: [string, string][]) => (
+  const select = (key: "rating" | "added" | "status", label: string, options: [string, PlainText][]) => (
     <NativeSelect
       aria-label={label}
       className="flex-[1_1_130px] wide:w-[168px] wide:flex-none"
@@ -171,7 +172,7 @@ export default function BrowsePage() {
     >
       {options.map(([value, text]) => (
         <option key={value} value={value}>
-          {text}
+          {t(text)}
         </option>
       ))}
     </NativeSelect>
@@ -180,10 +181,10 @@ export default function BrowsePage() {
   if (sources.data && sources.data.sources.length === 0) {
     return (
       <>
-        <PageHeader title="Browse" />
-        <Empty title="No source yet" sub="Add your provider first. Its movies, series and channels then show up here.">
+        <PageHeader title={t("Browse")} />
+        <Empty title={t("No source yet")} sub={t("Add your provider first. Its movies, series and channels then show up here.")}>
           <Button asChild>
-            <Link to="/">Add a source</Link>
+            <Link to="/">{t("Add a source")}</Link>
           </Button>
         </Empty>
       </>
@@ -193,10 +194,14 @@ export default function BrowsePage() {
   return (
     <>
       <PageHeader
-        title="Browse"
+        title={t("Browse")}
         sub={
           total > 0 && !isPhone
-            ? `Movies, series and channels from ${plural(enabled.length, "source")}. Pick one to play it, download it or monitor it.`
+            ? tn(
+                enabled.length,
+                "Movies, series and channels from {n} source. Pick one to play it, download it or monitor it.",
+                "Movies, series and channels from {n} sources. Pick one to play it, download it or monitor it.",
+              )
             : undefined
         }
       >
@@ -205,7 +210,7 @@ export default function BrowsePage() {
             variant="outline"
             size="icon"
             aria-expanded={filtersOpen}
-            aria-label={active > 0 ? `Filters, ${active} active` : "Filters"}
+            aria-label={active > 0 ? tn(active, "Filters, {n} active", "Filters, {n} active") : t("Filters")}
             onClick={() => setFiltersOpen(!filtersOpen)}
             className="relative"
           >
@@ -231,15 +236,15 @@ export default function BrowsePage() {
             />
             <input
               type="search"
-              aria-label="Search the catalogue"
-              placeholder="Title, channel or tmdb:12345"
+              aria-label={t("Search the catalogue")}
+              placeholder={t("Title, channel or tmdb:12345")}
               value={search}
               onChange={(event) => changeSearch(event.target.value)}
               className="min-h-12 w-full rounded-[10px] border border-input bg-background pr-3 pl-12 text-base placeholder:text-muted-foreground md:min-h-[52px] md:text-[17px]"
             />
           </label>
           <Segmented<ContentType | "">
-            label="Content type"
+            label={t("Content type")}
             className="max-md:w-full"
             value={category ? (oneType ?? "") : filters.type}
             onChange={(type) => {
@@ -252,8 +257,8 @@ export default function BrowsePage() {
 
         {filtersShown && (
           <div className="flex flex-col gap-4 wide:flex-row wide:flex-wrap wide:items-start wide:justify-between wide:gap-x-10">
-            <div role="group" aria-label="Your categories" className="flex flex-wrap items-center gap-1.5">
-              {[{ id: "", name: "Everything", count: null }, ...categories.map((item) => ({ id: item.id, name: item.name, count: item.title_count ?? 0 }))].map(
+            <div role="group" aria-label={t("Your categories")} className="flex flex-wrap items-center gap-1.5">
+              {[{ id: "", name: t("Everything"), count: null }, ...categories.map((item) => ({ id: item.id, name: item.name, count: item.title_count ?? 0 }))].map(
                 (chip) => (
                   <button
                     key={chip.id}
@@ -271,18 +276,18 @@ export default function BrowsePage() {
                 ),
               )}
               <Button variant="link" size="inline" className="ml-1" onClick={() => setPanel({ kind: "categories" })}>
-                Edit categories
+                {t("Edit categories")}
               </Button>
             </div>
 
             <div className="flex flex-wrap gap-2.5 wide:shrink-0 wide:flex-nowrap">
               <NativeSelect
-                aria-label="Source"
+                aria-label={t("Source")}
                 className="flex-[1_1_130px] wide:w-[168px] wide:flex-none"
                 value={shownFilters.source}
                 onChange={(event) => change({ source: event.target.value, group: "" })}
               >
-                <option value="">Every source</option>
+                <option value="">{t("Every source")}</option>
                 {enabled.map((source) => (
                   <option key={source.id} value={source.id}>
                     {source.name}
@@ -291,12 +296,12 @@ export default function BrowsePage() {
               </NativeSelect>
               {oneType && (
                 <NativeSelect
-                  aria-label="Group"
+                  aria-label={t("Group")}
                   className="flex-[1_1_130px] wide:w-[168px] wide:flex-none"
                   value={shownFilters.group}
                   onChange={(event) => change({ group: event.target.value })}
                 >
-                  <option value="">Every group</option>
+                  <option value="">{t("Every group")}</option>
                   {shownFilters.group && !groups.data?.groups.some((group) => group.name === shownFilters.group) && (
                     <option value={shownFilters.group}>{shownFilters.group}</option>
                   )}
@@ -309,18 +314,18 @@ export default function BrowsePage() {
               )}
               {!live && (
                 <>
-                  {select("rating", "Rating", RATINGS)}
-                  {select("added", "Added", ADDED)}
-                  {select("status", "Download status", withSeries ? STATUSES : STATUSES.filter(([value]) => value !== "partial"))}
+                  {select("rating", t("Rating"), RATINGS)}
+                  {select("added", t("Added"), ADDED)}
+                  {select("status", t("Download status"), withSeries ? STATUSES : STATUSES.filter(([value]) => value !== "partial"))}
                   <NativeSelect
-                    aria-label="Order"
+                    aria-label={t("Order")}
                     className="flex-[1_1_130px] wide:w-[168px] wide:flex-none"
                     value={filters.sort}
                     onChange={(event) => change({ sort: event.target.value })}
                   >
                     {SORTS.map((sort) => (
                       <option key={sort.value} value={sort.value}>
-                        {sort.label}
+                        {t(sort.label)}
                       </option>
                     ))}
                   </NativeSelect>
@@ -333,25 +338,25 @@ export default function BrowsePage() {
 
       {firstRefresh && (
         <Empty
-          title="Your catalogue is on its way"
-          sub="A refresh is running. Your titles show up here as soon as they are ready."
+          title={t("Your catalogue is on its way")}
+          sub={t("A refresh is running. Your titles show up here as soon as they are ready.")}
         >
           <Button variant="outline" asChild>
-            <Link to="/">See its progress</Link>
+            <Link to="/">{t("See its progress")}</Link>
           </Button>
         </Empty>
       )}
       {refreshing && !firstRefresh && (
         <p role="status" className="flex items-center gap-2.5 text-muted-foreground">
           <LoaderCircle className="size-[18px] shrink-0 animate-spin" aria-hidden />
-          A refresh is running. You can keep browsing: the new titles show up here once they are ready.
+          {t("A refresh is running. You can keep browsing: the new titles show up here once they are ready.")}
         </p>
       )}
 
       <CategoryUpdate />
 
       <section
-        aria-label="Results"
+        aria-label={t("Results")}
         aria-busy={browse.isFetching}
         className={cn("flex flex-col gap-4", firstRefresh && "hidden")}
       >
@@ -360,14 +365,12 @@ export default function BrowsePage() {
             {browse.data && slow && (
               <span className="flex items-center gap-2.5 text-muted-foreground">
                 <LoaderCircle className="size-[18px] animate-spin" aria-hidden />
-                Sorting your titles. The first time takes a moment.
+                {t("Sorting your titles. The first time takes a moment.")}
               </span>
             )}
             {browse.data && !slow && (
               <>
-                <strong className="font-semibold">
-                  {isId ? plural(found, "title") : plural(found, unit.one, unit.many)}
-                </strong>{" "}
+                <strong className="font-semibold">{foundText}</strong>{" "}
                 <span className="text-muted-foreground">{sortText}</span>
               </>
             )}
@@ -375,24 +378,24 @@ export default function BrowsePage() {
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             {dirty && (
               <Button variant="link" size="inline" onClick={clearFilters}>
-                Clear filters
+                {t("Clear filters")}
               </Button>
             )}
             {filtersShown && (
               <span className="flex min-h-11 flex-wrap items-center gap-x-3">
                 {sources.data && !hasRules && (
                   <span className="text-muted-foreground">
-                    No rule yet.{" "}
+                    {t("No rule yet.")}{" "}
                     <Link to="/filters" className="text-foreground underline underline-offset-4">
-                      Add one
+                      {t("Add one")}
                     </Link>
                   </span>
                 )}
                 <label
                   className="flex min-h-11 cursor-pointer items-center gap-3"
-                  title="Shows only what your sources send to your players"
+                  title={t("Shows only what your sources send to your players")}
                 >
-                  Apply source filters
+                  {t("Apply source filters")}
                   <Switch
                     checked={filters.follow && (hasRules || sources.data === undefined)}
                     disabled={sources.data !== undefined && !hasRules}
@@ -407,7 +410,7 @@ export default function BrowsePage() {
                 size={isPhone ? "inline" : "default"}
                 onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
               >
-                {selecting ? "Stop selecting" : isPhone ? "Select" : "Select several"}
+                {selecting ? t("Stop selecting") : isPhone ? t("Select") : t("Select several")}
               </Button>
             )}
           </div>
@@ -416,10 +419,10 @@ export default function BrowsePage() {
         {browse.isError && <Problem error={browse.error} onRetry={() => void browse.refetch()} />}
         {browse.isLoading && (
           <div>
-            <Loading label={slow ? "Sorting your titles" : "Loading the catalogue"} className={cn(slow && "pb-1")} />
+            <Loading label={slow ? t("Sorting your titles") : t("Loading the catalogue")} className={cn(slow && "pb-1")} />
             {slow && (
               <p className="text-sm text-muted-foreground">
-                The first time takes a moment. After that, this list opens at once.
+                {t("The first time takes a moment. After that, this list opens at once.")}
               </p>
             )}
           </div>
@@ -427,22 +430,22 @@ export default function BrowsePage() {
 
         {browse.data && titles.length === 0 && !browse.isPlaceholderData && (
           <Empty
-            title={dirty ? "Nothing matches" : "Nothing here yet"}
+            title={dirty ? t("Nothing matches") : t("Nothing here yet")}
             sub={emptyText}
           >
             {filters.follow && hasRules && total > 0 && (
               <Button variant="outline" onClick={() => change({ follow: false })}>
-                Show hidden titles too
+                {t("Show hidden titles too")}
               </Button>
             )}
             {dirty && (
               <Button variant="outline" onClick={clearFilters}>
-                Clear filters
+                {t("Clear filters")}
               </Button>
             )}
             {search.trim().length >= 2 && withMovies && (
               <Button variant="outline" onClick={() => setPanel({ kind: "wait" })}>
-                Monitor it instead
+                {t("Monitor it instead")}
               </Button>
             )}
           </Empty>
@@ -481,7 +484,7 @@ export default function BrowsePage() {
         {found > PER_PAGE[0] && (
           <div className="flex flex-wrap items-center justify-between gap-4">
             <label className="flex items-center gap-2.5 text-muted-foreground">
-              Per page
+              {t("Per page")}
               <NativeSelect value={filters.perPage} onChange={(event) => change({ perPage: Number(event.target.value) })}>
                 {PER_PAGE.map((count) => (
                   <option key={count}>{count}</option>
@@ -496,7 +499,7 @@ export default function BrowsePage() {
       {selection.size > 0 && (
         <div className="sticky bottom-20 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-primary py-3 pr-3.5 pl-5 text-primary-foreground md:bottom-4">
           <span role="status" className="font-semibold">
-            {plural(selection.size, "title")} selected
+            {tn(selection.size, "{n} title selected", "{n} titles selected")}
           </span>
           <span className="flex gap-2.5">
             <Button
@@ -504,13 +507,13 @@ export default function BrowsePage() {
               className="border-control text-primary-foreground hover:bg-primary-foreground/10"
               onClick={() => setSelection(new Map())}
             >
-              Clear
+              {t("Clear")}
             </Button>
             <Button
               className="bg-primary-foreground text-primary hover:bg-secondary"
               onClick={() => setPanel({ kind: "bulk" })}
             >
-              Review and add
+              {t("Review and add")}
             </Button>
           </span>
         </div>

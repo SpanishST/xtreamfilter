@@ -4,10 +4,9 @@ import { BrowserRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { ApiError, whenSignedOut } from "@/api/client";
-import { Toaster } from "@/components/ui/sonner";
-import { AccountGate } from "@/pages/account/AccountGate";
+import { startLanguage } from "@/i18n";
 import "./index.css";
-import App from "./App.tsx";
+import { Root } from "./Root.tsx";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -22,19 +21,13 @@ const queryClient = new QueryClient({
 
 whenSignedOut(() => void queryClient.invalidateQueries({ queryKey: ["auth"] }));
 
+await startLanguage();
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <AccountGate>
-          <App />
-        </AccountGate>
-        <Toaster
-          position="bottom-center"
-          closeButton
-          // Above the buttons of a panel and the navigation bar.
-          mobileOffset={{ bottom: "calc(92px + env(safe-area-inset-bottom))" }}
-        />
+        <Root />
       </BrowserRouter>
     </QueryClientProvider>
   </StrictMode>,

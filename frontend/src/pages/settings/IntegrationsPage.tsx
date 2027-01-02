@@ -2,16 +2,19 @@ import { useSearchParams } from "react-router-dom";
 
 import { PageHeader } from "@/components/common/PageHeader";
 import { Segmented } from "@/components/common/Segmented";
+import { t } from "@/i18n";
 import { joinNames } from "@/lib/format";
 
 import { useDraftKeys } from "./drafts";
 import { JellyfinTab } from "./JellyfinTab";
 import { TelegramTab } from "./TelegramTab";
+import { TmdbTab } from "./TmdbTab";
 import { WebhooksTab } from "./WebhooksTab";
 
 const TABS = [
   { value: "telegram", label: "Telegram" },
   { value: "jellyfin", label: "Jellyfin" },
+  { value: "tmdb", label: "TMDB" },
   { value: "webhooks", label: "Webhooks" },
 ];
 
@@ -24,24 +27,25 @@ export default function IntegrationsPage() {
   return (
     <>
       <PageHeader
-        back={{ to: "/settings", label: "Settings" }}
-        title="Integrations"
-        sub="Connect Telegram, your media library and your own tools."
+        back={{ to: "/settings", label: t("Settings") }}
+        title={t("Integrations")}
+        sub={t("Connect Telegram, your media library and your own tools.")}
       >
         {waiting.length > 0 && (
           <span role="status" className="text-muted-foreground">
-            Unsaved changes in {joinNames(waiting.map((item) => item.label))}
+            {t("Unsaved changes in {names}", { names: joinNames(waiting.map((item) => item.label)) })}
           </span>
         )}
       </PageHeader>
       <Segmented
-        label="Integration"
+        label={t("Integration")}
         options={TABS}
         value={tab}
         onChange={(value) => setParams({ tab: value }, { replace: true })}
       />
       {tab === "telegram" && <TelegramTab />}
       {tab === "jellyfin" && <JellyfinTab />}
+      {tab === "tmdb" && <TmdbTab />}
       {tab === "webhooks" && <WebhooksTab />}
     </>
   );

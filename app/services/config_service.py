@@ -130,6 +130,10 @@ class ConfigService:
             "trigger_queue": False,
         }
 
+    @staticmethod
+    def _default_tmdb_config() -> dict:
+        return {"enabled": False, "api_key": ""}
+
     @classmethod
     def _merge_defaults(cls, target: dict, defaults: dict) -> dict:
         for key, default_value in defaults.items():
@@ -153,6 +157,7 @@ class ConfigService:
                 "proxy_streams": True,
                 "telegram": cls._default_telegram_config(),
                 "jellyfin": cls._default_jellyfin_config(),
+                "tmdb": cls._default_tmdb_config(),
                 "webhooks": [],
                 "download_movie_destination": "Films",
                 "download_series_destination": "Series",
@@ -405,6 +410,13 @@ class ConfigService:
         merged = self._default_jellyfin_config()
         if isinstance(jellyfin, dict):
             merged.update(jellyfin)
+        return merged
+
+    def get_tmdb_config(self) -> dict:
+        tmdb = self._config.get("options", {}).get("tmdb", {})
+        merged = self._default_tmdb_config()
+        if isinstance(tmdb, dict):
+            merged.update(tmdb)
         return merged
 
     def get_download_path(self) -> str:

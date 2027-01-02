@@ -1,4 +1,5 @@
 import type { ContentType, PlayerInfo } from "@/api/types";
+import { locales, t, tn } from "@/i18n";
 
 /** What both streaming libraries offer to stop playback. */
 export interface StreamHandle {
@@ -74,11 +75,11 @@ export function audioLabel(track: NonNullable<PlayerInfo["audio_tracks"]>[number
   let language = track.language && track.language !== "und" ? track.language : "";
   if (language) {
     try {
-      language = new Intl.DisplayNames(["en"], { type: "language" }).of(language) ?? language;
+      language = new Intl.DisplayNames([locales().dates], { type: "language" }).of(language) ?? language;
     } catch {
       // Not a language code: show it as it is.
     }
   }
-  const channels = track.channels ? (CHANNELS[track.channels] ?? `${track.channels} channels`) : "";
-  return [language || `Track ${track.index + 1}`, track.title, channels].filter(Boolean).join(", ");
+  const channels = track.channels ? (CHANNELS[track.channels] ?? tn(track.channels, "{n} audio channel", "{n} audio channels")) : "";
+  return [language || t("Track {n}", { n: track.index + 1 }), track.title, channels].filter(Boolean).join(", ");
 }

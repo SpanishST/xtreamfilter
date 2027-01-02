@@ -12,8 +12,10 @@ import { Loading, Placeholder, Problem } from "@/components/common/states";
 import { Logo } from "@/components/layout/Logo";
 import { SourcePanel } from "@/components/panels/SourcePanel";
 import { Button } from "@/components/ui/button";
+import { phrase, t, tn } from "@/i18n";
+import { serverText } from "@/i18n/server";
 import { copyText } from "@/lib/clipboard";
-import { errorText, formatAgo, formatCount, formatSpan, joinNames, parseDate, plural } from "@/lib/format";
+import { errorText, formatAgo, formatCount, formatSpan, joinNames, parseDate } from "@/lib/format";
 import { useNow } from "@/lib/useNow";
 import { cn } from "@/lib/utils";
 
@@ -24,9 +26,9 @@ import { failureReason, whenRefreshed } from "./refreshText";
 import { SourcesTable } from "./SourcesTable";
 
 const PARTS = [
-  { key: "live_streams", label: "Live channels", short: "Live", bar: "bg-live" },
-  { key: "vod_streams", label: "Movies", short: "Movies", bar: "bg-vod" },
-  { key: "series", label: "Series", short: "Series", bar: "bg-series" },
+  { key: "live_streams", label: phrase("Live channels"), short: phrase("Live"), bar: "bg-live" },
+  { key: "vod_streams", label: phrase("Movies"), short: phrase("Movies"), bar: "bg-vod" },
+  { key: "series", label: phrase("Series"), short: phrase("Series"), bar: "bg-series" },
 ] as const;
 
 /** Without *titles*, they are still being counted: the section already takes its place. */
@@ -34,17 +36,19 @@ function CatalogueSize({ titles, sourceCount }: { titles?: CacheStatusResponse["
   const total = PARTS.reduce((sum, part) => sum + (titles?.[part.key] ?? 0), 0);
   const present = PARTS.filter((part) => (titles?.[part.key] ?? 0) > 0);
   return (
-    <section aria-label="Catalogue size" aria-busy={!titles}>
+    <section aria-label={t("Catalogue size")} aria-busy={!titles}>
       <p className="flex flex-wrap items-baseline gap-x-3.5">
         <strong className="text-[46px] leading-none font-semibold tracking-[-0.04em] tabular-nums md:text-[60px]">
           {titles ? formatCount(total) : <Placeholder width={3.6} />}
         </strong>
         {titles ? (
-          <span className="text-muted-foreground md:text-[17px]">titles from {plural(sourceCount, "source")}</span>
+          <span className="text-muted-foreground md:text-[17px]">
+            {tn(sourceCount, "titles from {n} source", "titles from {n} sources")}
+          </span>
         ) : (
           <span role="status" className="flex items-center gap-2.5 text-muted-foreground md:text-[17px]">
             <LoaderCircle className="size-[18px] animate-spin" aria-hidden />
-            <span className="self-baseline">Counting your titles</span>
+            <span className="self-baseline">{t("Counting your titles")}</span>
           </span>
         )}
       </p>
@@ -63,8 +67,8 @@ function CatalogueSize({ titles, sourceCount }: { titles?: CacheStatusResponse["
           <div key={part.key} className="flex flex-col-reverse md:flex-row-reverse md:items-center md:gap-3">
             <dt className="flex items-center gap-2 text-muted-foreground">
               <span aria-hidden className={cn("size-2.5 rounded-[3px] md:hidden", part.bar)} />
-              <span className="md:hidden">{part.short}</span>
-              <span className="hidden md:inline">{part.label}</span>
+              <span className="md:hidden">{t(part.short)}</span>
+              <span className="hidden md:inline">{t(part.label)}</span>
             </dt>
             <dd className="flex items-center gap-[11px] text-[17px] font-semibold tabular-nums md:text-xl">
               <span aria-hidden className={cn("hidden size-3 rounded-[3px] md:block", part.bar)} />
@@ -77,6 +81,8 @@ function CatalogueSize({ titles, sourceCount }: { titles?: CacheStatusResponse["
   );
 }
 
+const sentences = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(" ");
+
 function headline(
   status: CacheStatusResponse,
   failing: { source: Source; result: RefreshSourceResult }[],
@@ -87,38 +93,49 @@ function headline(
   if (failing.length > 0) {
     const names = joinNames(failing.map(({ source }) => source.name));
     const kept = failing.map(({ source }) => status.sources[source.id]?.last_refresh).find(Boolean);
-    const others = activeCount > failing.length ? " The other sources are up to date." : "";
+    const others = activeCount > failing.length && t("The other sources are up to date.");
     const partial = failing.every(({ result }) => result.status === "partial");
+    let state = tn(failing.length, "Nothing has been fetched from it yet.", "Nothing has been fetched from them yet.");
+    if (kept && partial) state = t("What could not be fetched keeps its previous copy.");
+    else if (kept) state = t("You still have the titles from {when}.", { when: whenRefreshed(kept) });
     return {
       title: partial
-        ? `${names} answered only in part`
-        : `${names} ${failing.length === 1 ? "is" : "are"} not answering`,
-      sub: kept
-        ? partial
-          ? `What could not be fetched keeps its previous copy.${others}`
-          : `You still have the titles from ${whenRefreshed(kept)}.${others}`
-        : `Nothing has been fetched from ${failing.length === 1 ? "it" : "them"} yet.${others}`,
+        ? t("{names} answered only in part", { names })
+        : tn(failing.length, "{names} is not answering", "{names} are not answering", { names }),
+      sub: sentences(state, others),
     };
   }
   if (status.last_refresh_outcome === "failed") {
     const reason = (status.refresh_progress?.last_error ?? "").trim().replace(/\.$/, "");
-    const why =
-      activeCount === 0 ? "Every source is turned off." : reason ? `${reason}.` : "The log has the details.";
+    let why = reason ? `${serverText(reason)}.` : t("The log has the details.");
+    if (activeCount === 0) why = t("Every source is turned off.");
     return {
-      title: "The last refresh failed",
-      sub: `${why}${last ? ` You still have the titles from ${whenRefreshed(last)}.` : ""}`,
+      title: t("The last refresh failed"),
+      sub: sentences(why, last && t("You still have the titles from {when}.", { when: whenRefreshed(last) })),
     };
   }
   if (!last) {
-    return { title: "Your catalogue is empty", sub: "Refresh to fetch the channels, movies and series of your sources." };
+    return {
+      title: t("Your catalogue is empty"),
+      sub: t("Refresh to fetch the channels, movies and series of your sources."),
+    };
   }
   if (status.last_refresh_outcome === "cancelled") {
-    return { title: "The last refresh was stopped", sub: `Your titles were fetched ${formatAgo(last)}.` };
+    return {
+      title: t("The last refresh was stopped"),
+      sub: t("Your titles were fetched {ago}.", { ago: formatAgo(last) }),
+    };
   }
   const next = parseDate(status.next_refresh);
   const wait = next ? (next.getTime() - now) / 1000 : null;
-  const upcoming = wait === null ? "" : wait > 60 ? ` Next refresh in ${formatSpan(wait)}.` : " Next refresh in a moment.";
-  return { title: "Your catalogue is up to date", sub: `Refreshed ${formatAgo(last)}.${upcoming}` };
+  let upcoming = "";
+  if (wait !== null) {
+    upcoming = wait > 60 ? t("Next refresh in {span}.", { span: formatSpan(wait) }) : t("Next refresh in a moment.");
+  }
+  return {
+    title: t("Your catalogue is up to date"),
+    sub: sentences(t("Refreshed {when}", { when: formatAgo(last) }) + ".", upcoming),
+  };
 }
 
 export default function OverviewPage() {
@@ -135,7 +152,7 @@ export default function OverviewPage() {
     return (
       <Problem
         error={sourcesQuery.error}
-        fallback="Your sources could not be loaded."
+        fallback={t("Your sources could not be loaded.")}
         onRetry={() => void sourcesQuery.refetch()}
       />
     );
@@ -154,11 +171,11 @@ export default function OverviewPage() {
   const onlyGuide = Boolean(status?.refresh_progress?.in_progress) && status?.refresh_progress?.phase === "guide";
   const text = refreshing
     ? onlyGuide
-      ? { title: "Updating your TV guide", sub: "Your catalogue is already up to date." }
-      : { title: "Refreshing your catalogue", sub: "Your current titles stay available meanwhile." }
+      ? { title: t("Updating your TV guide"), sub: t("Your catalogue is already up to date.") }
+      : { title: t("Refreshing your catalogue"), sub: t("Your current titles stay available meanwhile.") }
     : status
       ? headline(status, failing, active.length, now)
-      : { title: "Your catalogue", sub: cache.query.isPending ? "Checking when it was last refreshed." : "" };
+      : { title: t("Your catalogue"), sub: cache.query.isPending ? t("Checking when it was last refreshed.") : "" };
   const hasTitles = PARTS.some((part) => (status?.titles[part.key] ?? 0) > 0);
   const failed = failing[0];
   const problem = Boolean(failed) || (!refreshing && status?.last_refresh_outcome === "failed");
@@ -170,7 +187,7 @@ export default function OverviewPage() {
         <Button
           variant="outline"
           size="icon"
-          aria-label={problem ? "Try again" : "Refresh now"}
+          aria-label={problem ? t("Try again") : t("Refresh now")}
           disabled={refreshing}
           onClick={cache.requestRefresh}
         >
@@ -181,12 +198,12 @@ export default function OverviewPage() {
       <PageHeader title={text.title} sub={text.sub}>
         {problem && (
           <Button variant="outline" asChild>
-            <Link to="/logs">See the log</Link>
+            <Link to="/logs">{t("See the log")}</Link>
           </Button>
         )}
         <Button className="max-md:hidden" onClick={cache.requestRefresh} disabled={refreshing}>
           <RefreshCw className={cn(refreshing && "animate-spin")} aria-hidden />
-          {refreshing ? "Refreshing" : problem ? "Try again" : "Refresh now"}
+          {refreshing ? t("Refreshing") : problem ? t("Try again") : t("Refresh now")}
         </Button>
       </PageHeader>
 
@@ -211,11 +228,11 @@ export default function OverviewPage() {
       <div className="grid items-start gap-6 md:gap-8 wide:grid-cols-[1.45fr_1fr] wide:gap-x-16">
         <Section
           className="min-w-0"
-          title="Sources"
+          title={t("Sources")}
           aside={
             <Button variant="outline" onClick={() => setEditing("new")}>
               <Plus aria-hidden />
-              Add source
+              {t("Add source")}
             </Button>
           }
         >
@@ -232,27 +249,27 @@ export default function OverviewPage() {
 
         {failed && (
           <section>
-            <h2 className="mb-3.5 text-xl font-semibold">If it keeps failing</h2>
+            <h2 className="mb-3.5 text-xl font-semibold">{t("If it keeps failing")}</h2>
             <div className="border-b">
               <Row
-                title="Check the account"
-                sub={`${failureReason(failed.result)}. The subscription may have ended, or the password may have changed.`}
+                title={t("Check the account")}
+                sub={`${failureReason(failed.result)}. ${t("The subscription may have ended, or the password may have changed.")}`}
               >
                 <Button variant="outline" onClick={() => setEditing(failed.source)}>
-                  Edit {failed.source.name}
+                  {t("Edit {name}", { name: failed.source.name })}
                 </Button>
               </Row>
               {failed.result?.errors?.some((error) => error.type === "empty_response") && (
                 <Row
-                  title="Accept the empty list"
-                  sub="If the provider really has nothing left there, clear the cache in Settings."
+                  title={t("Accept the empty list")}
+                  sub={t("If the provider really has nothing left there, clear the cache in Settings.")}
                 >
                   <Button variant="outline" asChild>
-                    <Link to="/settings">Open settings</Link>
+                    <Link to="/settings">{t("Open settings")}</Link>
                   </Button>
                 </Row>
               )}
-              <Row title="Hide it for now" sub="Turns the source off without deleting its filters">
+              <Row title={t("Hide it for now")} sub={t("Turns the source off without deleting its filters")}>
                 <Button
                   variant="outline"
                   disabled={updateSource.isPending}
@@ -260,13 +277,13 @@ export default function OverviewPage() {
                     updateSource.mutate(
                       { sourceId: failed.source.id, payload: { enabled: false } },
                       {
-                        onSuccess: () => toast.success(`${failed.source.name} is off`),
+                        onSuccess: () => toast.success(t("{name} is off", { name: failed.source.name })),
                         onError: (error) => toast.error(errorText(error)),
                       },
                     )
                   }
                 >
-                  Turn off
+                  {t("Turn off")}
                 </Button>
               </Row>
             </div>
@@ -278,12 +295,12 @@ export default function OverviewPage() {
             <Button
               className="min-h-[50px] w-full md:hidden"
               onClick={async () => {
-                if (await copyText(PLAYER_ADDRESS)) toast.success("Player address copied");
-                else toast.error("Your browser blocked the copy. The address is written below.");
+                if (await copyText(PLAYER_ADDRESS)) toast.success(t("Player address copied"));
+                else toast.error(t("Your browser blocked the copy. The address is written below."));
               }}
             >
               <Copy aria-hidden />
-              Copy player address
+              {t("Copy player address")}
             </Button>
             <ConnectPlayer sources={sources} />
           </div>

@@ -16,7 +16,9 @@ import { SettingsColumns, SettingsSection, SwitchRow } from "@/components/common
 import { Segmented } from "@/components/common/Segmented";
 import { Loading, Problem } from "@/components/common/states";
 import { Input } from "@/components/ui/input";
-import { errorText, formatAgo, plural } from "@/lib/format";
+import { phrase, t, tn, type PlainText } from "@/i18n";
+import { serverText } from "@/i18n/server";
+import { errorText, formatAgo } from "@/lib/format";
 
 import { discardDraft, useDraft, useDraftKeys } from "./drafts";
 import { FormFooter, type Outcome } from "./FormFooter";
@@ -25,18 +27,18 @@ const NEW = "new";
 const DRAFTS = "webhooks|";
 
 /** Keep in sync with WEBHOOK_EVENTS in `app/services/webhook_service.py`. */
-const EVENTS: Record<string, string> = {
-  "cache.refresh.started": "Refresh started",
-  "cache.refresh.completed": "Refresh finished",
-  "cache.refresh.failed": "Refresh failed",
-  "cache.refresh.cancelled": "Refresh cancelled",
-  "cart.item.added": "Added to cart",
-  "download.queue.started": "Queue started",
-  "download.queue.completed": "Queue finished",
-  "download.item.started": "Download started",
-  "download.item.completed": "Download finished",
-  "download.item.failed": "Download failed",
-  "download.item.cancelled": "Download cancelled",
+const EVENTS: Record<string, PlainText> = {
+  "cache.refresh.started": phrase("Refresh started"),
+  "cache.refresh.completed": phrase("Refresh finished"),
+  "cache.refresh.failed": phrase("Refresh failed"),
+  "cache.refresh.cancelled": phrase("Refresh cancelled"),
+  "cart.item.added": phrase("Added to cart"),
+  "download.queue.started": phrase("Queue started"),
+  "download.queue.completed": phrase("Queue finished"),
+  "download.item.started": phrase("Download started"),
+  "download.item.completed": phrase("Download finished"),
+  "download.item.failed": phrase("Download failed"),
+  "download.item.cancelled": phrase("Download cancelled"),
 };
 const EVENT_KEYS = Object.keys(EVENTS);
 
@@ -44,10 +46,11 @@ function DeliveryRow({ delivery }: { delivery: WebhookDelivery }) {
   const delivered = Boolean(delivery.delivered_at) || delivery.status === "delivered";
   const failed = delivery.status === "failed" || delivery.status === "cancelled";
   const Icon = delivered ? Check : failed ? TriangleAlert : Clock;
-  let sub = delivered ? "Delivered" : failed ? "Not delivered" : "Waiting for another attempt";
-  if (delivery.last_status_code) sub += `, answer ${delivery.last_status_code}`;
-  if ((delivery.attempts ?? 0) > 1) sub += `, ${plural(delivery.attempts ?? 0, "attempt")}`;
-  if (!delivered && delivery.last_error) sub += `. ${delivery.last_error}`;
+  let sub = delivered ? t("Delivered") : failed ? t("Not delivered") : t("Waiting for another attempt");
+  if (delivery.last_status_code) sub += `, ${t("answer {code}", { code: delivery.last_status_code })}`;
+  if ((delivery.attempts ?? 0) > 1) sub += `, ${tn(delivery.attempts ?? 0, "{n} attempt", "{n} attempts")}`;
+  if (!delivered && delivery.last_error) sub += `. ${serverText(delivery.last_error)}`;
+  const event = EVENTS[delivery.event_name ?? ""];
   return (
     <li className="flex min-h-14 items-center gap-3.5 border-t py-2">
       <Icon
@@ -61,7 +64,7 @@ function DeliveryRow({ delivery }: { delivery: WebhookDelivery }) {
         }
       />
       <span className="min-w-0 flex-1">
-        <span className="block">{EVENTS[delivery.event_name ?? ""] ?? delivery.event_name}</span>
+        <span className="block">{event ? t(event) : delivery.event_name}</span>
         <span className="block text-sm break-words text-muted-foreground">{sub}</span>
       </span>
       <span className="shrink-0 text-sm text-muted-foreground">{formatAgo(delivery.created_at)}</span>
@@ -110,26 +113,26 @@ function EndpointForm({
         // Saving a new address remounts the form under its id.
         if (endpoint) {
           settle(form);
-          setOutcome({ ok: true, text: "Saved" });
+          setOutcome({ ok: true, text: t("Saved") });
         } else {
           discardDraft(draft);
-          toast.success("Address saved");
+          toast.success(t("Address saved"));
         }
         if (data.endpoint?.id) onSaved(data.endpoint.id);
       })
-      .catch((error: unknown) => setOutcome({ ok: false, text: errorText(error, "The address could not be saved.") }));
+      .catch((error: unknown) => setOutcome({ ok: false, text: errorText(error, t("The address could not be saved.")) }));
   };
 
   const runTest = () => {
-    setOutcome({ ok: true, text: "Sending" });
+    setOutcome({ ok: true, text: t("Sending") });
     test.mutate(
       { endpointId: endpoint?.id, url: form.url.trim(), ...(form.secret ? { secret: form.secret } : {}) },
       {
         onSuccess: (data) => {
-          const text = data.status_code ? `Test received, answer ${data.status_code}` : "Test sent";
-          setOutcome({ ok: true, text: `${text}${dirty ? ". Not saved yet." : ""}` });
+          const text = data.status_code ? t("Test received, answer {code}", { code: data.status_code }) : t("Test sent");
+          setOutcome({ ok: true, text: dirty ? `${text}. ${t("Not saved yet.")}` : text });
         },
-        onError: (error) => setOutcome({ ok: false, text: errorText(error, "The test was not received.") }),
+        onError: (error) => setOutcome({ ok: false, text: errorText(error, t("The test was not received.")) }),
       },
     );
   };
@@ -138,20 +141,20 @@ function EndpointForm({
   return (
     <form onSubmit={submit} className="flex flex-col gap-8" noValidate autoComplete="off">
       <SettingsColumns>
-        <SettingsSection title="Endpoints" sub="Each address receives only the events you tick for it.">
+        <SettingsSection title={t("Endpoints")} sub={t("Each address receives only the events you tick for it.")}>
           <div className="border-t py-3.5">{picker}</div>
           <div className="grid gap-3.5 border-t py-3.5 sm:grid-cols-[1fr_1.6fr]">
-            <Field label="Name">
+            <Field label={t("Name")}>
               {(id) => (
                 <Input
                   id={id}
-                  placeholder="For example Home server"
+                  placeholder={t("For example Home server")}
                   value={form.name}
                   onChange={(event) => set({ name: event.target.value })}
                 />
               )}
             </Field>
-            <Field label="Address">
+            <Field label={t("Address")}>
               {(id) => (
                 <Input
                   id={id}
@@ -164,11 +167,11 @@ function EndpointForm({
             </Field>
           </div>
           <Field
-            label="Signing secret"
+            label={t("Signing secret")}
             help={
               endpoint?.secret_configured
-                ? "Saved. Leave empty to keep the current one."
-                : "Optional. Requests are signed with HMAC-SHA256."
+                ? t("Saved. Leave empty to keep the current one.")
+                : t("Optional. Requests are signed with HMAC-SHA256.")
             }
             className="border-t py-3.5"
           >
@@ -177,21 +180,23 @@ function EndpointForm({
                 id={id}
                 type="password"
                 autoComplete="new-password"
-                placeholder={endpoint?.secret_configured ? "••••••••••" : "None"}
+                placeholder={endpoint?.secret_configured ? "••••••••••" : t("None")}
                 value={form.secret}
                 onChange={(event) => set({ secret: event.target.value })}
               />
             )}
           </Field>
-          <SwitchRow title="Send to this address" checked={form.enabled} onChange={(enabled) => set({ enabled })} />
+          <SwitchRow title={t("Send to this address")} checked={form.enabled} onChange={(enabled) => set({ enabled })} />
         </SettingsSection>
-        <SettingsSection title="Events" sub={`${form.events.length} of ${EVENT_KEYS.length} are sent.`}>
+        <SettingsSection title={t("Events")}
+          sub={t("{done} of {total} are sent.", { done: form.events.length, total: EVENT_KEYS.length })}
+        >
           <div className="grid border-t py-2 sm:grid-cols-2 sm:gap-x-6">
             {EVENT_KEYS.map((key) => (
               <CheckRow
                 key={key}
                 bordered={false}
-                title={EVENTS[key]}
+                title={t(EVENTS[key])}
                 checked={form.events.includes(key)}
                 onChange={(on) =>
                   // Keep the server's order whatever the order of the clicks.
@@ -202,7 +207,7 @@ function EndpointForm({
           </div>
         </SettingsSection>
         {history.length > 0 && (
-          <SettingsSection title="Last deliveries" sub="For every address, newest first.">
+          <SettingsSection title={t("Last deliveries")} sub={t("For every address, newest first.")}>
             <ul>
               {history.slice(0, 8).map((delivery, index) => (
                 <DeliveryRow key={delivery.id ?? index} delivery={delivery} />
@@ -213,7 +218,7 @@ function EndpointForm({
       </SettingsColumns>
       <FormFooter
         outcome={outcome}
-        testLabel="Send a test"
+        testLabel={t("Send a test")}
         onTest={runTest}
         testDisabled={!form.url.trim() || test.isPending}
         saving={save.isPending}
@@ -227,8 +232,8 @@ function EndpointForm({
         {endpoint && (
           <span className="mr-auto">
             <ConfirmInline
-              label="Delete endpoint"
-              question={`Stop sending to ${endpoint.name}?`}
+              label={t("Delete endpoint")}
+              question={t("Stop sending to {name}?", { name: endpoint.name })}
               busy={remove.isPending}
               onConfirm={() =>
                 remove.mutate(endpoint.id, {
@@ -236,7 +241,7 @@ function EndpointForm({
                     discardDraft(draft);
                     onDeleted();
                   },
-                  onError: (error) => setOutcome({ ok: false, text: errorText(error, "It could not be deleted.") }),
+                  onError: (error) => setOutcome({ ok: false, text: errorText(error, t("It could not be deleted.")) }),
                 })
               }
             />
@@ -261,20 +266,22 @@ export function WebhooksTab() {
   const picker =
     endpoints.length > 0 ? (
       <Segmented
-        label="Endpoint"
+        label={t("Endpoint")}
         className="max-md:[&>button]:flex-none"
         value={endpoint?.id ?? NEW}
         onChange={setChosen}
         options={[
           ...endpoints.map((item) => ({
             value: item.id,
-            label: `${item.name || item.url}${drafts.includes(DRAFTS + item.id) ? " (unsaved)" : ""}`,
+            label: drafts.includes(DRAFTS + item.id)
+              ? t("{name} (unsaved)", { name: item.name || item.url })
+              : item.name || item.url,
           })),
-          { value: NEW, label: "Add another" },
+          { value: NEW, label: t("Add another") },
         ]}
       />
     ) : (
-      <span className="text-muted-foreground">No address yet. Fill in the first one.</span>
+      <span className="text-muted-foreground">{t("No address yet. Fill in the first one.")}</span>
     );
   return (
     <EndpointForm

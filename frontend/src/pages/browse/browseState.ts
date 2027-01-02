@@ -1,33 +1,34 @@
 import type { BrowseParams } from "@/api/hooks/browse";
 import type { ContentType } from "@/api/types";
+import { phrase, type PlainText } from "@/i18n";
 
 const STORAGE_KEY = "browseFilters";
 
 export const PER_PAGE = [50, 100, 200];
 
-export const RATINGS: [string, string][] = [
-  ["0", "Any rating"],
-  ["6", "6 and up"],
-  ["7", "7 and up"],
-  ["8", "8 and up"],
+export const RATINGS: [string, PlainText][] = [
+  ["0", phrase("Any rating")],
+  ["6", phrase("6 and up")],
+  ["7", phrase("7 and up")],
+  ["8", phrase("8 and up")],
 ];
-export const ADDED: [string, string][] = [
-  ["0", "Added any time"],
-  ["1", "Last 24 hours"],
-  ["7", "Last 7 days"],
-  ["30", "Last 30 days"],
-  ["365", "Last year"],
+export const ADDED: [string, PlainText][] = [
+  ["0", phrase("Added any time")],
+  ["1", phrase("Last 24 hours")],
+  ["7", phrase("Last 7 days")],
+  ["30", phrase("Last 30 days")],
+  ["365", phrase("Last year")],
 ];
-export const STATUSES: [string, string][] = [
-  ["all", "Any status"],
-  ["not_downloaded", "Not downloaded"],
-  ["partial", "Partly downloaded"],
-  ["downloaded", "Downloaded"],
+export const STATUSES: [string, PlainText][] = [
+  ["all", phrase("Any status")],
+  ["not_downloaded", phrase("Not downloaded")],
+  ["partial", phrase("Partly downloaded")],
+  ["downloaded", phrase("Downloaded")],
 ];
 export const SORTS = [
-  { value: "added", label: "Newest first", text: "newest first", order: "desc" },
-  { value: "name", label: "Name, A to Z", text: "from A to Z", order: "asc" },
-  { value: "rating", label: "Best rated", text: "best rated first", order: "desc" },
+  { value: "added", label: phrase("Newest first"), text: phrase("newest first"), order: "desc" },
+  { value: "name", label: phrase("Name, A to Z"), text: phrase("from A to Z"), order: "asc" },
+  { value: "rating", label: phrase("Best rated"), text: phrase("best rated first"), order: "desc" },
 ] as const;
 
 export interface Filters {
@@ -58,7 +59,7 @@ export const DEFAULTS: Filters = {
 
 const oneOf = (value: unknown, allowed: readonly string[], fallback: string) =>
   allowed.includes(String(value)) ? String(value) : fallback;
-const values = (options: [string, string][]) => options.map(([value]) => value);
+const values = (options: [string, PlainText][]) => options.map(([value]) => value);
 const isType = (value: unknown): value is ContentType => ["live", "vod", "series"].includes(String(value));
 
 /** Saved filters; a link such as /browse?type=series&search=… starts from scratch. */

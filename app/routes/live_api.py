@@ -9,10 +9,16 @@ from collections.abc import AsyncIterator, Callable
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
-from app.dependencies import get_cache_service, get_cart_service, get_database_maintenance_service
+from app.dependencies import (
+    get_cache_service,
+    get_cart_service,
+    get_category_service,
+    get_database_maintenance_service,
+)
 from app.live import listening
 from app.services.cache_service import CacheService
 from app.services.cart_service import CartService
+from app.services.category_service import CategoryService
 from app.services.database_maintenance_service import DatabaseMaintenanceService
 
 router = APIRouter(tags=["live"])
@@ -70,9 +76,14 @@ async def live_events(
     cart: CartService = Depends(get_cart_service),
     cache: CacheService = Depends(get_cache_service),
     maintenance: DatabaseMaintenanceService = Depends(get_database_maintenance_service),
+    categories: CategoryService = Depends(get_category_service),
 ):
     """Server-Sent Events, for as long as the page is open."""
-    snapshots = {"refresh": cache.load_refresh_progress, "maintenance": maintenance.get_status}
+    snapshots = {
+        "refresh": cache.load_refresh_progress,
+        "maintenance": maintenance.get_status,
+        "categories": lambda: categories.rules_progress,
+    }
     return StreamingResponse(
         live_messages(cart.get_status, snapshots),
         media_type="text/event-stream",

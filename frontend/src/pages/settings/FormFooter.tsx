@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
+import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 export interface Outcome {
@@ -38,18 +39,18 @@ export function FormFooter({
         role="status"
         className={cn("mr-1.5 min-w-0 break-words", outcome?.ok === false ? "text-destructive" : "text-muted-foreground")}
       >
-        {outcome?.text ?? (dirty && "Unsaved changes")}
+        {outcome?.text ?? (dirty && t("Unsaved changes"))}
       </span>
       {dirty && (
         <Button variant="outline" onClick={onDiscard} disabled={saving}>
-          Discard
+          {t("Discard")}
         </Button>
       )}
       <Button variant="outline" onClick={onTest} disabled={testDisabled}>
         {testLabel}
       </Button>
       <Button type="submit" disabled={saving || saveDisabled}>
-        {saving ? "Saving" : "Save"}
+        {saving ? t("Saving") : t("Save")}
       </Button>
     </footer>
   );

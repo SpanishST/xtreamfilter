@@ -21,12 +21,15 @@ import os
 import threading
 import time
 from collections.abc import Callable
+from contextlib import closing
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from app.background import in_background
 from app.browse_views import PREPARE_DELAY
 from app.clock import now_iso
-from app.database import DB_NAME, db_connect
+from app.database import DB_NAME, db_connect, db_write
+from app.live import announce
 from app.models.xtream import CUSTOM_CAT_ID_BASE, ICON_EMOJI_MAP
 from app.services.filter_service import has_rules, register_filter_functions, rule_to_sql, source_rules_predicate
 
@@ -78,6 +81,10 @@ class CategoryService:
         self._refresh_lock = threading.Lock()
         # The same rule between the background process and a thread: the last to start ends last.
         self._refresh_in_turn = asyncio.Lock()
+        # The update of the categories after a change of rules: see rules_progress.
+        self._rules_update = {"in_progress": False, "done": 0, "total": 0, "failed": False}
+        self._rules_version = 0
+        self._updating: asyncio.Task | None = None
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -710,6 +717,8 @@ class CategoryService:
         notifications: list[tuple[str, list]] = []
         if notify:
             truly_new = sorted(added_keys)
+            if cat_row["outdated"]:
+                truly_new = self._added_since(conn, truly_new, cat_row["last_refresh"])
             if truly_new:
                 new_items_for_notif = []
                 for stream_id, source_id, content_type in truly_new[:50]:
@@ -745,13 +754,38 @@ class CategoryService:
 
         return notifications, matched_count
 
-    def _refresh_pattern_categories_internal(self, following_rules_only: bool = False) -> list[tuple[str, list]]:
-        """Refresh all automatic categories using indexed SQL queries."""
+    @staticmethod
+    def _added_since(conn, keys: list[tuple], last_refresh: str | None) -> list[tuple]:
+        """The titles that the provider added after *last_refresh*: a change of rules only brought the others back."""
+        since = datetime.fromisoformat(last_refresh).timestamp() if last_refresh else 0
+        return [
+            key for key in keys
+            if conn.execute(
+                "SELECT 1 FROM streams WHERE stream_id=? AND source_id=? AND content_type=? AND added > ?", (*key, since)
+            ).fetchone()
+        ]
+
+    def _refresh_pattern_categories_internal(
+        self,
+        outdated_only: bool = False,
+        go_on: Callable[[int, int], bool] | None = None,
+        outdated: dict[str, int] | None = None,
+    ) -> list[tuple[str, list]]:
+        """Refresh all automatic categories using indexed SQL queries.
+
+        ``go_on(categories done, total)`` is called before each one and at the
+        end. The rest is left as it is when it says no. *outdated* is what
+        :meth:`_outdated` told before the rules were read, when they come from elsewhere.
+        """
         # One at a time: the last one to start has seen the latest rules, so it must end last.
         with self._refresh_lock:
-            return self._refresh_pattern_categories_locked(following_rules_only)
+            return self._refresh_pattern_categories_locked(
+                outdated_only, go_on or (lambda *_: True), self._outdated() if outdated is None else outdated
+            )
 
-    def _refresh_pattern_categories_locked(self, following_rules_only: bool) -> list[tuple[str, list]]:
+    def _refresh_pattern_categories_locked(
+        self, outdated_only: bool, go_on: Callable[[int, int], bool], outdated: dict[str, int]
+    ) -> list[tuple[str, list]]:
         conn = db_connect(self.db_path)
         notifications_to_send: list[tuple[str, list]] = []
         config = self.config_service.config
@@ -761,20 +795,26 @@ class CategoryService:
         try:
             auto_cats = conn.execute(
                 "SELECT id, name, content_types, pattern_logic, use_source_filters, "
-                "notify_telegram, recently_added_days "
-                "FROM custom_categories WHERE mode='automatic' AND use_source_filters >= ?",
-                (int(following_rules_only),),
+                "notify_telegram, recently_added_days, last_refresh, outdated "
+                "FROM custom_categories WHERE mode='automatic'"
             ).fetchall()
+            if outdated_only:
+                auto_cats = [cat_row for cat_row in auto_cats if cat_row["id"] in outdated]
 
-            for cat_row in auto_cats:
+            for done, cat_row in enumerate(auto_cats):
+                if not go_on(done, len(auto_cats)):
+                    break
                 try:
                     notifs, _ = self._refresh_single_pattern_category(conn, cat_row, sources_config, current_time)
+                    self._follows_rules(conn, cat_row["id"], outdated)
                 except Exception as e:
                     # One category deleted meanwhile must not stop the others.
                     conn.rollback()
                     logger.error(f"Error refreshing category {cat_row['id']}: {e}")
                     continue
                 notifications_to_send.extend(notifs)
+            else:
+                go_on(len(auto_cats), len(auto_cats))
         except Exception as e:
             logger.error(f"Error in pattern category refresh: {e}", exc_info=True)
         finally:
@@ -788,6 +828,7 @@ class CategoryService:
         """Refresh a single automatic category by ID."""
         conn = db_connect(self.db_path)
         notifications: list[tuple[str, list]] = []
+        outdated = self._outdated()  # before the rules are read
         config = self.config_service.config
         sources_config = {s.get("id"): s for s in config.get("sources", [])}
         current_time = int(time.time())
@@ -795,7 +836,7 @@ class CategoryService:
         try:
             cat_row = conn.execute(
                 "SELECT id, name, content_types, pattern_logic, use_source_filters, "
-                "notify_telegram, recently_added_days "
+                "notify_telegram, recently_added_days, last_refresh, outdated "
                 "FROM custom_categories WHERE id=? AND mode='automatic'",
                 (category_id,),
             ).fetchone()
@@ -803,6 +844,7 @@ class CategoryService:
             if cat_row:
                 notifications, _ = self._refresh_single_pattern_category(conn, cat_row, sources_config, current_time)
                 conn.commit()
+                self._follows_rules(conn, category_id, outdated)
         except Exception as e:
             logger.error(f"Error refreshing category {category_id}: {e}", exc_info=True)
         finally:
@@ -820,24 +862,122 @@ class CategoryService:
     async def refresh_pattern_categories_async(self, notify: bool = True) -> None:
         """Fill the automatic categories in the background: the rules look at every title."""
         async with self._refresh_in_turn:
+            outdated = await asyncio.to_thread(self._outdated)  # before the rules are read
             notifications = await in_background(
-                self.config_service.data_dir, "refresh_categories", config=self.config_service.config
+                self.config_service.data_dir, "refresh_categories",
+                config=self.config_service.config, outdated=outdated,
             )
         if self.cache_service is not None:
             self.cache_service.invalidate_group_counts_cache(titles_changed=False)
+        if outdated:
+            announce("categories")  # the other process has no page to tell
         if not notify:
             return
         for category_name, new_items in notifications:
             await self.notification_service.send_category_notification(category_name, new_items)
 
-    async def apply_source_filters(self) -> None:
-        """Bring the categories that follow the sources' rules in line with them.
+    # ------------------------------------------------------------------
+    # Rules of the sources: the categories that apply them are updated when asked for
+    # ------------------------------------------------------------------
 
-        Nobody is told: what a rule brings back is not new in the catalogue.
+    @property
+    def rules_progress(self) -> dict:
+        """Whether the categories follow the rules of the sources, and how far their update is.
+
+        ``outdated`` counts those that still have to. ``failed`` tells that the last update left them behind.
         """
-        async with self._refresh_in_turn:
-            await asyncio.to_thread(self._refresh_pattern_categories_internal, True)
+        outdated = len(self._outdated())
+        return {**self._rules_update, "failed": self._rules_update["failed"] and outdated > 0, "outdated": outdated}
+
+    def _show_rules_update(self, **changes) -> None:
+        """Only on the event loop, so that two changes never undo each other."""
+        self._rules_update.update(changes)
+        announce("categories")
+
+    def _outdated(self) -> dict[str, int]:
+        """The categories that do not follow the last rules, with how many times these changed since."""
+        with closing(db_connect(self.db_path)) as conn:
+            return {
+                row["id"]: row["outdated"]
+                for row in conn.execute(
+                    "SELECT id, outdated FROM custom_categories "
+                    "WHERE mode='automatic' AND use_source_filters = 1 AND outdated > 0"
+                )
+            }
+
+    def _follows_rules(self, conn, category_id: str, outdated: dict[str, int]) -> None:
+        """The category was filled with the rules of when *outdated* was read: it stays so if they changed since."""
+        if category_id not in outdated:
+            return
+        conn.execute(
+            "UPDATE custom_categories SET outdated = 0 WHERE id = ? AND outdated = ?",
+            (category_id, outdated[category_id]),
+        )
+        conn.commit()
+        announce("categories")
+
+    async def rules_changed(self) -> None:
+        """To call once new rules are saved. The categories that apply them wait for :meth:`update_outdated`.
+
+        Filling them can take minutes, and changes often come one after the other.
+        An update that is running stops: it follows the old rules.
+        """
+        marked = await db_write(
+            self.db_path,
+            "UPDATE custom_categories SET outdated = outdated + 1 WHERE mode='automatic' AND use_source_filters = 1",
+        )
+        if self.cache_service is not None:
+            # What is being counted right now follows the old rules.
+            self.cache_service.invalidate_group_counts_cache(titles_changed=False)
+        self.prepare_views()
+        if marked:
+            self._rules_version += 1
+            self._show_rules_update(in_progress=False, failed=False)
+
+    def update_outdated(self) -> None:
+        """Bring the categories in line with the rules, without waiting for it: see ``rules_progress``."""
+        if self._rules_update["in_progress"]:
+            return
+        total = len(self._outdated())
+        if not total:
+            return
+        self._show_rules_update(in_progress=True, done=0, total=total, failed=False)
+        # One that was stopped may still be on its last category: it starts over by itself.
+        if self._updating is None or self._updating.done():
+            self._updating = asyncio.create_task(self._update_outdated())
+
+    async def _update_outdated(self) -> None:
+        loop = asyncio.get_running_loop()
+        while self._rules_update["in_progress"]:
+            version = self._rules_version
+
+            def show(done: int, total: int, version: int = version) -> None:
+                if version == self._rules_version:
+                    self._show_rules_update(done=done, total=total)
+
+            def go_on(done: int, total: int, version: int = version, show: Callable = show) -> bool:
+                if version != self._rules_version:
+                    return False
+                loop.call_soon_threadsafe(show, done, total)
+                return True
+
+            async with self._refresh_in_turn:
+                try:
+                    # Nobody is notified: what a rule brings back is not new in the catalogue.
+                    await asyncio.to_thread(self._refresh_pattern_categories_internal, True, go_on)
+                except Exception as e:
+                    logger.error(f"Error updating the categories: {e}", exc_info=True)
+            if version == self._rules_version:
+                # Those that are still outdated, if any, could not be updated.
+                self._show_rules_update(in_progress=False, failed=True)
         self.prepare_views()  # with the new rules
+
+    async def stop_updating(self, seconds: float) -> None:
+        """Stop after the current category, in *seconds* at most. The others stay outdated."""
+        self._rules_version += 1
+        self._rules_update["in_progress"] = False
+        if self._updating is not None and not self._updating.done():
+            await asyncio.wait([self._updating], timeout=seconds)
 
     async def refresh_single_pattern_category_async(self, category_id: str) -> None:
         notifications = await asyncio.to_thread(self._refresh_single_pattern_category_by_id, category_id)

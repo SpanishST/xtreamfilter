@@ -82,6 +82,14 @@ class JellyfinConfig(BaseModel):
     trigger_queue: bool = False
 
 
+class TmdbConfig(BaseModel):
+    """Details of movies and series from TMDB, with the API key of the user."""
+    model_config = ConfigDict(extra="allow")
+
+    enabled: bool = False
+    api_key: str = ""
+
+
 class DaySchedule(BaseModel):
     """Download schedule for a single day of the week."""
     model_config = ConfigDict(extra="allow")
@@ -116,6 +124,7 @@ class Options(BaseModel):
     proxy_streams: bool = True
     telegram: TelegramConfig = Field(default_factory=TelegramConfig)
     jellyfin: JellyfinConfig = Field(default_factory=JellyfinConfig)
+    tmdb: TmdbConfig = Field(default_factory=TmdbConfig)
     webhooks: list[dict] = Field(default_factory=list)
     download_path: str = "/downloads"
     download_temp_path: str = "/downloads/.tmp"

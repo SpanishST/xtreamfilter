@@ -6,22 +6,23 @@ import { seriesEpisodesQuery, useSeriesFolder, useSeriesMeta } from "@/api/hooks
 import { useCreateSeriesMonitor, useDeleteSeries, useSeriesLookup, useUpdateSeries } from "@/api/hooks/monitor";
 import type { MonitorAction, MonitoredSeries, MonitorScope, MonitorSourceRef } from "@/api/types";
 import { ConfirmInline } from "@/components/common/ConfirmInline";
-import { CheckRow, ChoiceGroup, Field, RadioList } from "@/components/common/fields";
+import { CheckRow, ChoiceGroup, Field, RadioList, type RadioOption } from "@/components/common/fields";
 import { Panel } from "@/components/common/Panel";
 import { SwitchRow } from "@/components/common/Section";
 import { Button } from "@/components/ui/button";
 import { Input, NativeSelect } from "@/components/ui/input";
-import { errorText, plural } from "@/lib/format";
+import { t, tn } from "@/i18n";
+import { errorText } from "@/lib/format";
 import { monitorName, monitorSources, shortName, type Title } from "@/lib/titles";
 
 import { CategoryLimit } from "./CategoryLimit";
-import { ACTION_OPTIONS } from "./monitorOptions";
+import { actionOptions } from "./monitorOptions";
 import { useTelegramNote } from "./useTelegramNote";
 
-const SCOPES: { value: MonitorScope; title: string; sub: string }[] = [
-  { value: "new_only", title: "New episodes only", sub: "Ignore everything that is already out" },
-  { value: "all", title: "Every episode", sub: "Existing and future episodes" },
-  { value: "season", title: "One season", sub: "Only episodes of the season you pick" },
+const scopes = (): RadioOption<MonitorScope>[] => [
+  { value: "new_only", title: t("New episodes only"), sub: t("Ignore everything that is already out") },
+  { value: "all", title: t("Every episode"), sub: t("Existing and future episodes") },
+  { value: "season", title: t("One season"), sub: t("Only episodes of the season you pick") },
 ];
 
 const refKey = (ref: MonitorSourceRef) => `${ref.source_id}|${ref.series_ref ?? ""}`;
@@ -97,7 +98,7 @@ export function MonitorPanel({ title, entry, onClose }: { title: Title; entry?: 
 
   const downloads = action !== "notify";
   const telegramNote = useTelegramNote();
-  const problem = scope === "season" && !season ? "Pick a season." : !name.trim() ? "Enter a name." : null;
+  const problem = scope === "season" && !season ? t("Pick a season.") : !name.trim() ? t("Enter a name.") : null;
 
   const save = () => {
     const picksNow =
@@ -118,11 +119,12 @@ export function MonitorPanel({ title, entry, onClose }: { title: Title; entry?: 
     const handlers = {
       onSuccess: (result: { backfill_queued?: number }) => {
         const queued = result.backfill_queued ?? 0;
-        const what = entry ? "Changes saved" : `Monitoring ${shortName(name.trim())}`;
-        toast.success(queued > 0 ? `${what}. ${plural(queued, "episode")} added to the cart.` : what);
+        const what = entry ? t("Changes saved") : t("Monitoring {name}", { name: shortName(name.trim()) });
+        const added = tn(queued, "{n} episode added to the cart", "{n} episodes added to the cart");
+        toast.success(queued > 0 ? `${what}. ${added}.` : what);
         onClose();
       },
-      onError: (error: unknown) => toast.error(errorText(error, "The monitoring could not be saved.")),
+      onError: (error: unknown) => toast.error(errorText(error, t("The monitoring could not be saved."))),
     };
     if (entry) {
       update.mutate({ id: entry.id, payload: { ...common, source_id: null } }, handlers);
@@ -145,51 +147,55 @@ export function MonitorPanel({ title, entry, onClose }: { title: Title; entry?: 
     }
   };
 
-  let note = "Nothing ticked: every source is searched.";
-  if (chosen.length === 1) note = "Only this source is searched.";
-  else if (chosen.length > 1) note = `${chosen.length} sources are searched. The first match is used.`;
+  let note = t("Nothing ticked: every source is searched.");
+  if (chosen.length === 1) note = t("Only this source is searched.");
+  else if (chosen.length > 1) note = t("{n} sources are searched. The first match is used.", { n: chosen.length });
 
   return (
     <Panel
       onClose={onClose}
-      title={`${entry ? "Edit" : "Monitor"} ${shortName(entry ? monitorName(entry) : title.name)}`}
-      sub="XtreamFilter looks for new episodes after every catalogue refresh."
+      title={
+        entry
+          ? t("Edit {name}", { name: shortName(monitorName(entry)) })
+          : t("Monitor {name}", { name: shortName(title.name) })
+      }
+      sub={t("XtreamFilter looks for new episodes after every catalogue refresh.")}
       footer={
         <>
           {entry && (
             <ConfirmInline
               className="mr-auto"
-              label="Stop monitoring"
-              question="Files stay on disk."
+              label={t("Stop monitoring")}
+              question={t("Files stay on disk.")}
               busy={busy}
               onConfirm={() =>
                 remove.mutate(entry.id, {
                   onSuccess: onClose,
-                  onError: (error) => toast.error(errorText(error, "The monitoring could not be stopped.")),
+                  onError: (error) => toast.error(errorText(error, t("The monitoring could not be stopped."))),
                 })
               }
             />
           )}
           <Button variant="outline" onClick={onClose}>
-            Cancel
+            {t("Cancel")}
           </Button>
           <Button disabled={busy || problem !== null} onClick={save}>
-            {entry ? "Save changes" : "Start monitoring"}
+            {entry ? t("Save changes") : t("Start monitoring")}
           </Button>
         </>
       }
     >
-      <RadioList<MonitorScope> label="Which episodes" options={SCOPES} value={scope} onChange={setScope} />
+      <RadioList<MonitorScope> label={t("Which episodes")} options={scopes()} value={scope} onChange={setScope} />
       {scope === "season" && (
-        <Field label="Season" help={seasonLists.some((list) => list.isLoading) ? "Loading the seasons" : undefined}>
+        <Field label={t("Season")} help={seasonLists.some((list) => list.isLoading) ? t("Loading the seasons") : undefined}>
           {(id) =>
             seasons.length > 0 ? (
               <NativeSelect id={id} value={season} onChange={(event) => setSeason(event.target.value)}>
-                <option value="">Pick a season</option>
+                <option value="">{t("Pick a season")}</option>
                 {seasons.map(([number, count]) => (
                   <option key={number} value={number}>
-                    Season {number}
-                    {count > 0 && `, ${plural(count, "episode")}`}
+                    {t("Season {season}", { season: number })}
+                    {count > 0 && `, ${tn(count, "{n} episode", "{n} episodes")}`}
                   </option>
                 ))}
               </NativeSelect>
@@ -205,7 +211,7 @@ export function MonitorPanel({ title, entry, onClose }: { title: Title; entry?: 
         </Field>
       )}
 
-      <ChoiceGroup label="Where to look" note={lookup.isLoading ? "Looking for this series on your sources" : note}>
+      <ChoiceGroup label={t("Where to look")} note={lookup.isLoading ? t("Looking for this series on your sources") : note}>
         {options.map((ref) => (
           <CheckRow
             key={refKey(ref)}
@@ -225,8 +231,8 @@ export function MonitorPanel({ title, entry, onClose }: { title: Title; entry?: 
       </ChoiceGroup>
 
       <RadioList<MonitorAction>
-        label="When one appears"
-        options={ACTION_OPTIONS}
+        label={t("When one appears")}
+        options={actionOptions()}
         value={action}
         onChange={setAction}
         note={action !== "download" && telegramNote}
@@ -234,14 +240,14 @@ export function MonitorPanel({ title, entry, onClose }: { title: Title; entry?: 
       {downloads && scope === "season" && (
         <SwitchRow
           className="border-b"
-          title="Also download what is already out"
-          sub="Adds the episodes of this season to the cart now"
+          title={t("Also download what is already out")}
+          sub={t("Adds the episodes of this season to the cart now")}
           checked={backfill}
           onChange={setBackfill}
         />
       )}
 
-      <Field label="Series name, also used for the folder" error={name.trim() ? null : "Enter a name."}>
+      <Field label={t("Series name, also used for the folder")} error={name.trim() ? null : t("Enter a name.")}>
         {(id) => <Input id={id} value={name} onChange={(event) => setTypedName(event.target.value)} />}
       </Field>
 

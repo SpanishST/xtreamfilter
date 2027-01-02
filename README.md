@@ -20,6 +20,7 @@ XtreamFilter sits between your IPTV providers and your players. It combines seve
 - **Monitoring.** New episodes, and movies you wait for, are downloaded or announced on their own.
 - **Integrations.** Telegram alerts and chat bot, Jellyfin library scans, and signed webhooks.
 - **Any screen.** Dark and light modes, on a computer or a phone, with a built-in video player.
+- **Your language.** English, French, Spanish, Galician, German, Italian and Portuguese.
 
 ## Screenshots
 

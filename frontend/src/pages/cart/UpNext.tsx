@@ -14,7 +14,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { errorText, plural } from "@/lib/format";
+import { t, tn } from "@/i18n";
+import { errorText } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 import { folderName, itemFolder, itemSub, itemTitle, moveTo } from "./cartItems";
@@ -46,7 +47,7 @@ export function UpNext({ items, sourceNames, defaults }: UpNextProps) {
     }
     setPending(next);
     reorder.mutate(next, {
-      onError: (error) => toast.error(errorText(error, "The order could not be changed.")),
+      onError: (error) => toast.error(errorText(error, t("The order could not be changed."))),
       onSettled: () => setPending(null),
     });
   };
@@ -64,11 +65,11 @@ export function UpNext({ items, sourceNames, defaults }: UpNextProps) {
 
   const removeItem = (item: CartItem) =>
     remove.mutate(item.id, {
-      onError: (error) => toast.error(errorText(error, "The file could not be removed.")),
+      onError: (error) => toast.error(errorText(error, t("The file could not be removed."))),
     });
 
   return (
-    <Section title="Up next" aside={<span className="text-muted-foreground">{plural(items.length, "file")}</span>}>
+    <Section title={t("Up next")} aside={<span className="text-muted-foreground">{tn(items.length, "{n} file", "{n} files")}</span>}>
       <ol className="border-b">
         {order.map((id, index) => {
           const item = byId.get(id);
@@ -110,13 +111,13 @@ export function UpNext({ items, sourceNames, defaults }: UpNextProps) {
                 <span className="block text-sm break-words text-muted-foreground">{itemSub(item)}</span>
               </span>
               <span className="hidden w-[120px] truncate text-muted-foreground lg:block">
-                {sourceNames[item.source_id] ?? "Unknown source"}
+                {sourceNames[item.source_id] ?? t("Unknown source")}
               </span>
               <Button
                 variant="ghost"
                 size="compact"
                 className="hidden w-[150px] min-w-0 justify-start font-normal text-foreground md:inline-flex"
-                aria-label={`Change folder of ${name}, now ${folder}`}
+                aria-label={t("Change folder of {name}, now {folder}", { name, folder })}
                 title={folder}
                 onClick={() => setChoosing(item)}
               >
@@ -128,7 +129,7 @@ export function UpNext({ items, sourceNames, defaults }: UpNextProps) {
                   variant="ghost"
                   size="icon"
                   disabled={first}
-                  aria-label={`Move ${name} up`}
+                  aria-label={t("Move {name} up", { name })}
                   onClick={() => apply(moveTo(order, id, index - 1))}
                 >
                   <ArrowUp aria-hidden />
@@ -137,34 +138,34 @@ export function UpNext({ items, sourceNames, defaults }: UpNextProps) {
                   variant="ghost"
                   size="icon"
                   disabled={last}
-                  aria-label={`Move ${name} down`}
+                  aria-label={t("Move {name} down", { name })}
                   onClick={() => apply(moveTo(order, id, index + 1))}
                 >
                   <ArrowDown aria-hidden />
                 </Button>
-                <Button variant="ghost" size="icon" aria-label={`Remove ${name}`} onClick={() => removeItem(item)}>
+                <Button variant="ghost" size="icon" aria-label={t("Remove {name}", { name })} onClick={() => removeItem(item)}>
                   <X aria-hidden />
                 </Button>
               </span>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon" className="md:hidden" aria-label={`Actions for ${name}`}>
+                  <Button variant="ghost" size="icon" className="md:hidden" aria-label={t("Actions for {name}", { name })}>
                     <Ellipsis aria-hidden />
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-56 [&_[role=menuitem]]:min-h-11 [&_[role=menuitem]]:text-[15px]">
                   <DropdownMenuItem disabled={first} onSelect={() => apply(moveTo(order, id, 0))}>
-                    Download first
+                    {t("Download first")}
                   </DropdownMenuItem>
                   <DropdownMenuItem disabled={first} onSelect={() => apply(moveTo(order, id, index - 1))}>
-                    Move up
+                    {t("Move up")}
                   </DropdownMenuItem>
                   <DropdownMenuItem disabled={last} onSelect={() => apply(moveTo(order, id, index + 1))}>
-                    Move down
+                    {t("Move down")}
                   </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => setChoosing(item)}>Change folder</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => setChoosing(item)}>{t("Change folder")}</DropdownMenuItem>
                   <DropdownMenuItem variant="destructive" onSelect={() => removeItem(item)}>
-                    Remove
+                    {t("Remove")}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -182,7 +183,7 @@ export function UpNext({ items, sourceNames, defaults }: UpNextProps) {
               { id: choosing.id, destination },
               {
                 onSuccess: () => setChoosing(null),
-                onError: (error) => toast.error(errorText(error, "The folder could not be changed.")),
+                onError: (error) => toast.error(errorText(error, t("The folder could not be changed."))),
               },
             )
           }

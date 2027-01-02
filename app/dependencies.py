@@ -16,6 +16,8 @@ from app.services.log_service import LogService
 from app.services.m3u_service import M3uService
 from app.services.monitor_service import MonitorService
 from app.services.notification_service import NotificationService
+from app.services.title_details_service import TitleDetailsService
+from app.services.tmdb_service import TmdbService
 from app.services.webhook_service import WebhookService
 from app.services.xtream_service import XtreamService
 
@@ -54,6 +56,14 @@ def get_webhook_service(request: Request) -> WebhookService:
 
 def get_jellyfin_service(request: Request) -> JellyfinService:
     return request.app.state.jellyfin_service
+
+
+def get_tmdb_service(request: Request) -> TmdbService:
+    return request.app.state.tmdb_service
+
+
+def get_title_details_service(request: Request) -> TitleDetailsService:
+    return request.app.state.title_details_service
 
 
 def get_category_service(request: Request) -> CategoryService:

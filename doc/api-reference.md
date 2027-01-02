@@ -34,7 +34,7 @@ Any username and password are accepted: the [account](#account) of the web UI is
 | `/filters` | Filter rules of each source |
 | `/settings` | Settings |
 | `/settings/downloads` | Folders, download hours, and speed |
-| `/settings/integrations` | Telegram, Jellyfin, and webhooks |
+| `/settings/integrations` | Telegram, Jellyfin, TMDB, and webhooks |
 | `/logs` | Activity log |
 | `/more` | Menu of the other pages, on a phone |
 
@@ -78,7 +78,7 @@ curl -b cookies.txt http://localhost:8080/api/cart/status
 | `/api/sources/{source_id}/info` | `GET` | Subscription of the source, asked to the provider: status, end date, connections. Answers `skipped` while a file downloads |
 | `/api/sources/test` | `POST` | Try a `host`, `username` and `password` without saving them. With `source_id`, an empty password stands for the saved one |
 | `/api/sources/{source_id}/filters` | `GET` | Get source filters |
-| `/api/sources/{source_id}/filters` | `POST` | Replace source filters |
+| `/api/sources/{source_id}/filters` | `POST` | Replace source filters. Like every change of filters, it leaves the automatic categories that apply them as they are, until `/api/categories/update` or the next refresh of the catalogue |
 | `/api/sources/{source_id}/filters/add` | `POST` | Add one filter rule |
 | `/api/sources/{source_id}/filters/delete` | `POST` | Delete one filter rule |
 
@@ -104,6 +104,8 @@ curl -b cookies.txt http://localhost:8080/api/cart/status
 | `/channels` | `GET` | Lightweight channel/item list |
 | `/api/browse` | `GET` | Main browse/search endpoint. Movies and series are grouped by title: `total` and `page` count titles, `items[].items` lists the versions. `download_status` takes `all`, `not_downloaded`, `partial` (series with episodes left, or whose number of episodes is not known yet) or `downloaded` |
 | `/api/browse/groups` | `GET` | Group list with title counts for current source/type |
+| `/api/title-details` | `GET` | Plot, cast, trailer… of a movie or series. `type` is `vod` or `series`, `keys` lists its versions as JSON (`[{"source_id": "…", "stream_id": "…"}]`), `tmdb_id` and `language` (`en`, `fr`…) are for TMDB |
+| `/api/title-details/season` | `GET` | Plot, date and length of the episodes of a season (`tmdb_id`, `season`, `language`); empty without TMDB |
 
 ## Categories API
 
@@ -112,6 +114,8 @@ curl -b cookies.txt http://localhost:8080/api/cart/status
 | `/api/categories` | `GET` | List categories with full data |
 | `/api/categories` | `POST` | Create a category |
 | `/api/categories/summary` | `GET` | Lightweight category list for nav and quick state |
+| `/api/categories/progress` | `GET` | Whether the automatic categories follow the source filters: `outdated` counts those that wait for an update. During one, `in_progress` is true, with `done` and `total`. `failed` is true when the last one left some behind |
+| `/api/categories/update` | `POST` | Update the `outdated` categories in the background. Answers at once, the same as `/api/categories/progress`. A change of filters meanwhile stops it |
 | `/api/categories/{category_id}` | `GET` | Get one category |
 | `/api/categories/{category_id}` | `PUT` | Update one category |
 | `/api/categories/{category_id}` | `DELETE` | Delete one category |
@@ -150,6 +154,7 @@ Areas are `cache`, `cart`, `monitor`, `settings`, `integrations`, `players`, and
 | `cart-status` | Same as `/api/cart/status`. Sent first, then whenever it changes, every second during a download |
 | `refresh` | The `refresh_progress` of `/api/cache/status` |
 | `maintenance` | Same as `/api/database/cleanup/status` |
+| `categories` | Same as `/api/categories/progress`. Read the categories again once `in_progress` is false |
 | `changed` | List of what to read again: `cart`, `monitor`, `logs`, `cache`, `telegram` |
 | `ping` | Nothing. Sent after 20 seconds of silence |
 
@@ -174,6 +179,14 @@ The endpoints that give a status can still be read at any time, by scripts for e
 | `/api/config/jellyfin` | `GET` | Get Jellyfin settings with masked API key |
 | `/api/config/jellyfin` | `POST` | Update Jellyfin base URL, API key, and trigger settings |
 | `/api/config/jellyfin/test` | `POST` | Validate the configured Jellyfin connection |
+
+### TMDB
+
+| Endpoint | Method | Description |
+| --- | --- | --- |
+| `/api/config/tmdb` | `GET` | Get TMDB settings with masked API key |
+| `/api/config/tmdb` | `POST` | Update TMDB settings (`enabled`, `api_key`); an empty key keeps the saved one |
+| `/api/config/tmdb/test` | `POST` | Try the `api_key` given, or the saved one |
 
 ## Webhook API
 

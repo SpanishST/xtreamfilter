@@ -1793,11 +1793,7 @@ class TestFetchSeriesEpisodesNormalization:
             def save_episode_total(self, *_args):
                 pass
 
-        xt = XtreamService.__new__(XtreamService)
-        xt.config_service = _Cfg()
-        xt.cache_service = _Cache()
-        xt.http_client = _Http()
-        return xt
+        return XtreamService(_Cfg(), _Cache(), _Http())
 
     def test_overrides_episode_num_when_above_threshold_and_title_matches(self):
         """The Motorheads scenario: episode_num=52 + title S01E02 → (season=1, ep=2)."""
@@ -1919,10 +1915,7 @@ class TestCheckDoesNotNotifyForAlreadyKnownEpisodeWithMismatchedUpstreamNumberin
             def save_cart(self):
                 pass
 
-        xt = XtreamService.__new__(XtreamService)
-        xt.config_service = _Cfg()
-        xt.http_client = _Http()
-        xt.cache_service = SimpleNamespace(save_episode_total=lambda *_args: None)
+        xt = XtreamService(_Cfg(), SimpleNamespace(save_episode_total=lambda *_args: None), _Http())
 
         ms = MonitorService.__new__(MonitorService)
         ms._cfg = _Cfg()

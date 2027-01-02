@@ -4,49 +4,69 @@ import { Check, Clock, LoaderCircle, TriangleAlert } from "lucide-react";
 import type { RefreshProgress, RefreshSourceResult, RefreshStepResult } from "@/api/types";
 import { Problem } from "@/components/common/states";
 import { Button } from "@/components/ui/button";
-import { formatBytes } from "@/lib/format";
+import { phrase, t, type PlainText } from "@/i18n";
+import { formatBytes, formatPercent } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-const STEP_NAMES: Record<string, string> = {
-  live_categories: "channel groups",
-  vod_categories: "movie groups",
-  series_categories: "series groups",
-  live_streams: "channels",
-  vod_streams: "movies",
-  series: "series",
+const STEP_NAMES: Record<string, PlainText> = {
+  live_categories: phrase("channel groups"),
+  vod_categories: phrase("movie groups"),
+  series_categories: phrase("series groups"),
+  live_streams: phrase("channels"),
+  vod_streams: phrase("movies"),
+  series: phrase("series"),
 };
 
 const sizeOf = (steps: RefreshStepResult[]) => steps.reduce((sum, step) => sum + (step.received ?? 0), 0);
 
+/** What the server sorts for Browse, by the name it gives. */
+const SORTING: Record<string, PlainText> = {
+  channels: phrase("Sorting your channels, so that they show at once."),
+  movies: phrase("Sorting your movies, so that they show at once."),
+  series: phrase("Sorting your series, so that they show at once."),
+  categories: phrase("Sorting your categories, so that they show at once."),
+};
+
 /** What is going on, in one line and a detail. */
 function describe(progress?: RefreshProgress): { label: string; sub: string } {
-  const wait = "This takes a few minutes. You can keep using your current titles.";
-  if (progress?.status === "waiting") return { label: "Waiting for the current download to finish", sub: wait };
-  if (progress?.phase === "categories") return { label: "Updating your categories", sub: "Looking for the titles that belong in each one." };
+  const wait = t("This takes a few minutes. You can keep using your current titles.");
+  if (progress?.status === "waiting") return { label: t("Waiting for the current download to finish"), sub: wait };
+  if (progress?.phase === "categories") {
+    return { label: t("Updating your categories"), sub: t("Looking for the titles that belong in each one.") };
+  }
   if (progress?.phase === "browse") {
-    const name = progress.current_source_name;
-    return { label: "Getting Browse ready", sub: `Sorting your ${name || "titles"}, so that they show at once.` };
+    const sorting = SORTING[progress.current_source_name ?? ""] ?? phrase("Sorting your titles, so that they show at once.");
+    return { label: t("Getting Browse ready"), sub: t(sorting) };
   }
   if (progress?.phase === "saving") {
     const name = progress.current_source_name;
-    return { label: "Saving your catalogue", sub: name ? `Sorting the titles of ${name}.` : "Everything is fetched." };
+    return {
+      label: t("Saving your catalogue"),
+      sub: name ? t("Sorting the titles of {name}.", { name }) : t("Everything is fetched."),
+    };
   }
   const results = progress?.source_results ?? [];
   if (progress?.phase === "guide") {
     const fetching = results.some((result) => ["pending", "running"].includes(result.guide?.status ?? ""));
     const size = results.reduce((sum, result) => sum + (result.guide?.received ?? 0), 0);
     return {
-      label: fetching ? "Fetching the TV guide" : "Putting the TV guide together",
-      sub: size > 0 ? `${formatBytes(size)} received.` : "Asking your sources.",
+      label: fetching ? t("Fetching the TV guide") : t("Putting the TV guide together"),
+      sub: size > 0 ? t("{size} received.", { size: formatBytes(size) }) : t("Asking your sources."),
     };
   }
   const done = progress?.summary?.processed_steps ?? 0;
   const total = progress?.summary?.total_steps ?? 0;
-  if (results.length === 0 || total === 0) return { label: "Getting ready", sub: wait };
+  if (results.length === 0 || total === 0) return { label: t("Getting ready"), sub: wait };
   const size = sizeOf(results.flatMap((result) => result.steps ?? []));
   return {
-    label: results.length === 1 ? `Fetching ${results[0].source_name}` : "Fetching your sources",
-    sub: `${done} of ${total} lists fetched${size > 0 ? `, ${formatBytes(size)} received` : ""}.`,
+    label:
+      results.length === 1
+        ? t("Fetching {name}", { name: results[0].source_name ?? "" })
+        : t("Fetching your sources"),
+    sub:
+      size > 0
+        ? t("{done} of {total} lists fetched, {size} received.", { done, total, size: formatBytes(size) })
+        : t("{done} of {total} lists fetched.", { done, total }),
   };
 }
 
@@ -72,10 +92,15 @@ function GuideLine({ result }: { result: RefreshSourceResult }) {
   const { status, received = 0 } = result.guide ?? {};
   const failed = status === "failed";
   const [icon, text] = failed
-    ? [PROBLEM, "No guide"]
+    ? [PROBLEM, t("No guide")]
     : status === "success"
-      ? [FETCHED, `Fetched, ${formatBytes(received)}`]
-      : [WORKING, received > 0 ? `Receiving the guide, ${formatBytes(received)}` : "Asking for the guide"];
+      ? [FETCHED, t("Fetched, {size}", { size: formatBytes(received) })]
+      : [
+          WORKING,
+          received > 0
+            ? t("Receiving the guide, {size}", { size: formatBytes(received) })
+            : t("Asking for the guide"),
+        ];
   return <Line icon={icon} name={result.source_name ?? ""} text={text} failed={failed} />;
 }
 
@@ -89,19 +114,22 @@ function SourceLine({ result }: { result: RefreshSourceResult }) {
   const failed = steps.filter((item) => item.status === "failed").length;
 
   let icon = WORKING;
-  let text = "Next list";
+  let text = t("Next list");
   if (step) {
-    const name = STEP_NAMES[step.key ?? ""] ?? step.label;
-    text = step.received ? `Receiving ${name}, ${formatBytes(step.received)}` : `Asking for ${name}`;
+    const known = STEP_NAMES[step.key ?? ""];
+    const name = known ? t(known) : (step.label ?? "");
+    text = step.received
+      ? t("Receiving {name}, {size}", { name, size: formatBytes(step.received) })
+      : t("Asking for {name}", { name });
   } else if (over && failed > 0) {
     icon = PROBLEM;
-    text = failed === steps.length ? "Not answering" : "Answered only in part";
+    text = failed === steps.length ? t("Not answering") : t("Answered only in part");
   } else if (over) {
     icon = FETCHED;
-    text = `Fetched, ${formatBytes(sizeOf(steps))}`;
+    text = t("Fetched, {size}", { size: formatBytes(sizeOf(steps)) });
   } else if (steps.every((item) => item.status === "pending")) {
     icon = WAITING;
-    text = "Waiting";
+    text = t("Waiting");
   }
   return <Line icon={icon} name={result.source_name ?? ""} text={text} failed={over && failed > 0} />;
 }
@@ -123,7 +151,7 @@ export function RefreshProgressSection({
   const SourceRow = phase === "sources" ? SourceLine : phase === "guide" ? GuideLine : undefined;
   const results = progress?.source_results ?? [];
   return (
-    <section aria-label="Refresh progress" className="flex flex-col gap-3">
+    <section aria-label={t("Refresh progress")} className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-start gap-3">
           <LoaderCircle className="mt-0.5 size-5 shrink-0 animate-spin text-primary" aria-hidden />
@@ -133,15 +161,15 @@ export function RefreshProgressSection({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-4">
-          <span className="text-xl font-semibold tabular-nums">{progress ? `${Math.round(percent)}%` : ""}</span>
+          <span className="text-xl font-semibold tabular-nums">{progress ? formatPercent(Math.round(percent)) : ""}</span>
           <Button variant="outline" onClick={onStop}>
-            Stop
+            {t("Stop")}
           </Button>
         </div>
       </div>
       <div
         role="progressbar"
-        aria-label="Refresh"
+        aria-label={t("Refresh")}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(percent)}

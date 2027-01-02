@@ -9,7 +9,8 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { plural } from "@/lib/format";
+import { t, tn } from "@/i18n";
+import { formatRating } from "@/lib/format";
 import { shortName, sourcesText, type Title } from "@/lib/titles";
 import { cn } from "@/lib/utils";
 
@@ -25,14 +26,14 @@ export function TitleCard({
   selected: boolean;
   onOpen: () => void;
 }) {
-  const facts = [title.year, title.rating && `rated ${title.rating.toFixed(1)}`].filter(Boolean).join(", ");
+  const facts = [title.year, title.rating && t("rated {rating}", { rating: formatRating(title.rating) })].filter(Boolean).join(", ");
   let note = sourcesText(title.variants);
-  if (title.downloaded) note = "Downloaded";
+  if (title.downloaded) note = t("Downloaded");
   else if (title.downloadedEpisodes > 0) {
     note =
       title.episodeTotal > 0
-        ? `${title.downloadedEpisodes} of ${title.episodeTotal} downloaded`
-        : `${plural(title.downloadedEpisodes, "episode")} downloaded`;
+        ? t("{done} of {total} downloaded", { done: title.downloadedEpisodes, total: title.episodeTotal })
+        : tn(title.downloadedEpisodes, "{n} episode downloaded", "{n} episodes downloaded");
   }
   return (
     <button
@@ -55,7 +56,7 @@ export function TitleCard({
         />
         {title.isNew && (
           <span className="absolute bottom-1.5 left-1.5 rounded-[5px] bg-primary px-1.5 py-px text-[13px] font-semibold text-primary-foreground md:bottom-2.5 md:left-2.5 md:px-2 md:py-0.5">
-            New
+            {t("New")}
           </span>
         )}
         {selecting && (
@@ -72,7 +73,7 @@ export function TitleCard({
       </span>
       <span className="mt-1.5 block truncate text-sm font-semibold md:mt-2 md:text-base">{shortName(title.name)}</span>
       <span className="block truncate text-[13px] text-muted-foreground md:text-sm">
-        {facts || (title.type === "vod" ? "Movie" : "Series")}
+        {facts || (title.type === "vod" ? t("Movie") : t("Series"))}
       </span>
       <span className={cn("block truncate text-[13px] md:text-sm", title.downloaded ? "text-success" : "text-muted-foreground")}>
         {note}
@@ -96,7 +97,7 @@ export function ChannelRow({ title, onPlay }: { title: Title; onPlay: () => void
       {categories.length > 0 && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" aria-label={`Categories of ${title.name}`}>
+            <Button variant="ghost" size="icon" aria-label={t("Categories of {name}", { name: title.name })}>
               <FolderPlus aria-hidden />
             </Button>
           </DropdownMenuTrigger>
@@ -115,9 +116,9 @@ export function ChannelRow({ title, onPlay }: { title: Title; onPlay: () => void
           </DropdownMenuContent>
         </DropdownMenu>
       )}
-      <Button variant="outline" aria-label={`Play ${title.name}`} onClick={onPlay} className="max-md:size-11 max-md:px-0">
+      <Button variant="outline" aria-label={t("Play {name}", { name: title.name })} onClick={onPlay} className="max-md:size-11 max-md:px-0">
         <Play aria-hidden />
-        <span className="max-md:sr-only">Play</span>
+        <span className="max-md:sr-only">{t("Play")}</span>
       </Button>
     </li>
   );

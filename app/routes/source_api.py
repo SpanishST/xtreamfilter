@@ -304,7 +304,7 @@ async def update_source(
             config["sources"][i] = source
             cfg.save()
             if "filters" in data:
-                await cat_svc.apply_source_filters()
+                await cat_svc.rules_changed()
             return {"status": "ok", "source": public_source(source), "sources": _public_sources(cfg)}
     return JSONResponse({"error": "Source not found"}, status_code=404)
 
@@ -352,7 +352,7 @@ async def save_source_filters(
             source["filters"] = data
             config["sources"][i] = source
             cfg.save()
-            await cat_svc.apply_source_filters()
+            await cat_svc.rules_changed()
             return {"status": "ok", "filters": source["filters"]}
     return JSONResponse({"error": "Source not found"}, status_code=404)
 
@@ -382,7 +382,7 @@ async def add_source_filter(
             source["filters"][category][target].append(rule)
             config["sources"][i] = source
             cfg.save()
-            await cat_svc.apply_source_filters()
+            await cat_svc.rules_changed()
             return {"status": "ok", "filters": source["filters"]}
     return JSONResponse({"error": "Source not found"}, status_code=404)
 
@@ -407,6 +407,6 @@ async def delete_source_filter(
                     filter_list.pop(index)
                     config["sources"][i] = source
                     cfg.save()
-            await cat_svc.apply_source_filters()
+            await cat_svc.rules_changed()
             return {"status": "ok", "filters": source.get("filters", {})}
     return JSONResponse({"error": "Source not found"}, status_code=404)

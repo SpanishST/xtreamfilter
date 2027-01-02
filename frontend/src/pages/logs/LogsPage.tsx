@@ -10,24 +10,26 @@ import { Segmented } from "@/components/common/Segmented";
 import { Empty, Loading, Problem } from "@/components/common/states";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/input";
+import { phrase, t, tn, type PlainText } from "@/i18n";
 import { dayKey, dayLabel, errorText, formatClock, formatCount } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 type Area = LogCategory | "";
 
-const AREAS: { value: LogCategory; label: string }[] = [
-  { value: "cache", label: "Refresh" },
-  { value: "cart", label: "Cart" },
-  { value: "monitor", label: "Monitor" },
-  { value: "settings", label: "Settings" },
-  { value: "integrations", label: "Integrations" },
-  { value: "players", label: "Players" },
-  { value: "system", label: "System" },
+const AREAS: { value: LogCategory; label: PlainText }[] = [
+  { value: "cache", label: phrase("Refresh") },
+  { value: "cart", label: phrase("Cart") },
+  { value: "monitor", label: phrase("Monitor") },
+  { value: "settings", label: phrase("Settings") },
+  { value: "integrations", label: phrase("Integrations") },
+  { value: "players", label: phrase("Players") },
+  { value: "system", label: phrase("System") },
 ];
 const RETENTION_DAYS = [7, 30, 90, 365];
 
 function areaLabel(area: string): string {
-  return AREAS.find((item) => item.value === area)?.label ?? area;
+  const known = AREAS.find((item) => item.value === area);
+  return known ? t(known.label) : area;
 }
 
 function factLabel(key: string): string {
@@ -36,10 +38,10 @@ function factLabel(key: string): string {
 }
 
 function factValue(value: unknown): string {
-  if (value === null || value === undefined || value === "") return "None";
-  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (value === null || value === undefined || value === "") return t("None");
+  if (typeof value === "boolean") return value ? t("Yes") : t("No");
   if (typeof value === "number") return formatCount(value);
-  if (Array.isArray(value)) return value.length > 0 ? value.map(factValue).join(", ") : "None";
+  if (Array.isArray(value)) return value.length > 0 ? value.map(factValue).join(", ") : t("None");
   if (typeof value === "object") {
     return Object.entries(value)
       .map(([key, item]) => `${factLabel(key)}: ${factValue(item)}`)
@@ -74,7 +76,7 @@ function LogRow({ entry, showArea }: { entry: LogEntry; showArea: boolean }) {
       <span className="min-w-0 flex-1 break-words">
         {serious && (
           <strong className={cn("font-semibold", entry.level === "error" ? "text-destructive" : "text-live")}>
-            {entry.level === "error" ? "Error. " : "Warning. "}
+            {entry.level === "error" ? t("Error.") : t("Warning.")}{" "}
           </strong>
         )}
         {entry.message}
@@ -113,30 +115,32 @@ function ClearLogs({ area }: { area: Area }) {
   const run = (category?: LogCategory) =>
     clear.mutate(category, {
       onSuccess: () => setAsking(false),
-      onError: (error) => toast.error(errorText(error, "The logs could not be deleted.")),
+      onError: (error) => toast.error(errorText(error, t("The logs could not be deleted."))),
     });
   if (!asking) {
     return (
       <Button variant="destructive" className="ml-auto" onClick={() => setAsking(true)}>
-        Clear logs
+        {t("Clear logs")}
       </Button>
     );
   }
   return (
     <span className="ml-auto flex flex-wrap items-center justify-end gap-2.5">
       <span role="alert">
-        {area ? `Delete the ${areaLabel(area).toLowerCase()} logs, or everything?` : "Delete the logs of every area?"}
+        {area
+          ? t("Delete the logs of “{area}”, or everything?", { area: areaLabel(area) })
+          : t("Delete the logs of every area?")}
       </span>
       <Button variant="outline" autoFocus onClick={() => setAsking(false)}>
-        Keep them
+        {t("Keep them")}
       </Button>
       {area && (
         <Button variant="destructive" disabled={clear.isPending} onClick={() => run(area)}>
-          This area
+          {t("This area")}
         </Button>
       )}
       <Button variant="danger" disabled={clear.isPending} onClick={() => run()}>
-        All areas
+        {t("All areas")}
       </Button>
     </span>
   );
@@ -166,33 +170,33 @@ export default function LogsPage() {
 
   return (
     <>
-      <PageHeader title="Logs" sub="What XtreamFilter did, newest first. Updates every 10 seconds." />
+      <PageHeader title={t("Logs")} sub={t("What XtreamFilter did, newest first. Updates every 10 seconds.")} />
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         <Segmented<Area>
-          label="Area"
+          label={t("Area")}
           value={area}
           onChange={setArea}
           options={[
-            { value: "", label: "All" },
+            { value: "", label: t("All") },
             ...AREAS.map((item) => ({
               value: item.value,
-              label: counts.data ? `${item.label} ${formatCount(counts.data[item.value])}` : item.label,
+              label: counts.data ? `${t(item.label)} ${formatCount(counts.data[item.value])}` : t(item.label),
             })),
           ]}
         />
         <div className="flex flex-wrap items-center gap-2.5">
           <NativeSelect
-            aria-label="Level"
+            aria-label={t("Level")}
             value={level}
             onChange={(event) => setLevel(event.target.value as LogLevel | "")}
           >
-            <option value="">Every level</option>
-            <option value="info">Information</option>
-            <option value="warning">Warnings</option>
-            <option value="error">Errors</option>
+            <option value="">{t("Every level")}</option>
+            <option value="info">{t("Information")}</option>
+            <option value="warning">{t("Warnings")}</option>
+            <option value="error">{t("Errors")}</option>
           </NativeSelect>
           <label className="flex items-center gap-2.5 text-muted-foreground">
-            Keep for
+            {t("Keep for")}
             <NativeSelect
               value={retention}
               disabled={!options.data || updateOptions.isPending}
@@ -205,7 +209,7 @@ export default function LogsPage() {
             >
               {retentionChoices.map((days) => (
                 <option key={days} value={days}>
-                  {days} days
+                  {tn(days, "{n} day", "{n} days")}
                 </option>
               ))}
             </NativeSelect>
@@ -219,9 +223,9 @@ export default function LogsPage() {
         <Loading />
       ) : days.length === 0 ? (
         level ? (
-          <Empty title="Nothing at this level" sub="That's usually good news." />
+          <Empty title={t("Nothing at this level")} sub={t("That's usually good news.")} />
         ) : (
-          <Empty title="Nothing logged yet" sub="Everything XtreamFilter does shows up here." />
+          <Empty title={t("Nothing logged yet")} sub={t("Everything XtreamFilter does shows up here.")} />
         )
       ) : (
         days.map((entries) => (
@@ -239,7 +243,7 @@ export default function LogsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         {logs.hasNextPage && (
           <Button variant="outline" onClick={() => void logs.fetchNextPage()} disabled={logs.isFetchingNextPage}>
-            {logs.isFetchingNextPage ? "Loading" : "Load older entries"}
+            {logs.isFetchingNextPage ? t("Loading") : t("Load older entries")}
           </Button>
         )}
         {days.length > 0 && <ClearLogs area={area} />}

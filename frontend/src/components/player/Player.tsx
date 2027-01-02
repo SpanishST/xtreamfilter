@@ -9,8 +9,9 @@ import { useSources } from "@/api/hooks/sources";
 import type { ActiveSourceDownloads, PlayerInfo } from "@/api/types";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/input";
+import { t, tn } from "@/i18n";
 import { copyText } from "@/lib/clipboard";
-import { errorText, plural } from "@/lib/format";
+import { errorText, formatPercent } from "@/lib/format";
 import type { PlayTarget } from "@/lib/titles";
 import { cn } from "@/lib/utils";
 
@@ -112,7 +113,7 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
       setPhase("loading");
       const onFail = () => {
         if (mine === run.current) {
-          fail("The source answered with a format the browser doesn’t read, and conversion failed. A desktop player usually works.");
+          fail(t("The source answered with a format the browser doesn’t read, and conversion failed. A desktop player usually works."));
         }
       };
       if (next === "native") {
@@ -151,7 +152,7 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
       setPosition(0);
       await attach(pickStrategy(target.type, details.format), details);
     } catch (error) {
-      if (mine === run.current) fail(errorText(error, "The server did not answer."));
+      if (mine === run.current) fail(errorText(error, t("The server did not answer.")));
     }
   }, [attach, ext, fail, path, target.type]);
 
@@ -163,7 +164,7 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
     let closed = false;
     const open = async () => {
       if (number < 0) {
-        fail("This source is switched off. Turn it on in Overview to play its titles.");
+        fail(t("This source is switched off. Turn it on in Overview to play its titles."));
         return;
       }
       const active = await apiGet<ActiveSourceDownloads>("/api/cart/active-source-downloads").catch(
@@ -257,8 +258,8 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
     else void frameRef.current?.requestFullscreen().catch(() => {});
   };
   const copyLink = async () => {
-    if (await copyText(link)) toast.success("Link copied");
-    else toast.error("Your browser blocked the copy.");
+    if (await copyText(link)) toast.success(t("Link copied"));
+    else toast.error(t("Your browser blocked the copy."));
   };
 
   const now = scrub ?? position;
@@ -335,24 +336,24 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
               if (!event.currentTarget.getAttribute("src") || handle.current) return;
               // The file may hold sound or video the browser can't read: convert it once.
               if (strategy.current === "native") void attach("transcode", info, position);
-              else fail("The source answered with a format the browser doesn’t read, and conversion failed. A desktop player usually works.");
+              else fail(t("The source answered with a format the browser doesn’t read, and conversion failed. A desktop player usually works."));
             }}
           />
 
           <div className={cn(bar, "top-0 flex min-h-20 items-center gap-3 px-3 py-3 md:px-6")}>
             <Dialog.Close asChild>
-              <Button variant="ghost" size="icon" aria-label="Close the player" className="text-foreground">
+              <Button variant="ghost" size="icon" aria-label={t("Close the player")} className="text-foreground">
                 <ChevronLeft aria-hidden />
               </Button>
             </Dialog.Close>
             <div className="min-w-0 flex-1">
               <Dialog.Title className="truncate text-lg leading-tight font-semibold">{target.name}</Dialog.Title>
-              <p className="truncate text-sm text-soft">From {sourceName}</p>
+              <p className="truncate text-sm text-soft">{t("From {source}", { source: sourceName })}</p>
             </div>
             {number >= 0 && (
               <Button variant="outline" onClick={() => void copyLink()}>
                 <LinkIcon aria-hidden />
-                Copy link
+                {t("Copy link")}
               </Button>
             )}
           </div>
@@ -361,7 +362,7 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
             <p role="status" className="pointer-events-none absolute inset-0 grid place-items-center">
               <span className="flex items-center gap-3 rounded-lg bg-[rgba(6,6,9,0.82)] px-4 py-3">
                 <LoaderCircle className="size-5 animate-spin" aria-hidden />
-                {phase === "checking" ? "Opening" : "Loading the video"}
+                {phase === "checking" ? t("Opening") : t("Loading the video")}
               </span>
             </p>
           )}
@@ -369,11 +370,11 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
           {phase === "busy" && (
             <div role="alert" className="absolute inset-0 grid place-items-center p-5">
               <div className="w-full max-w-[500px] rounded-2xl bg-card p-6 md:p-7.5">
-                <h2 className="text-2xl leading-tight font-semibold">{sourceName} has no free connection</h2>
+                <h2 className="text-2xl leading-tight font-semibold">{t("{source} has no free connection", { source: sourceName })}</h2>
                 <p className="mt-2.5 text-soft">
-                  Your account allows {plural(limit, "connection")} and{" "}
-                  {busyWith === 1 ? "a download is" : `${busyWith} downloads are`} using{" "}
-                  {limit === 1 ? "it" : "them"}. If you play now, the download may fail.
+                  {tn(limit, "Your account allows {n} connection.", "Your account allows {n} connections.")}{" "}
+                  {tn(busyWith, "{n} download is in progress.", "{n} downloads are in progress.")}{" "}
+                  {t("If you play now, the download may fail.")}
                 </p>
                 <div className="mt-6 flex flex-wrap gap-2.5">
                   <Button
@@ -381,17 +382,17 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
                     onClick={() =>
                       pauseQueue.mutate(undefined, {
                         onSuccess: () => void start(),
-                        onError: (error) => toast.error(errorText(error, "The downloads could not be paused.")),
+                        onError: (error) => toast.error(errorText(error, t("The downloads could not be paused."))),
                       })
                     }
                   >
-                    Pause downloads and play
+                    {t("Pause downloads and play")}
                   </Button>
                   <Button variant="outline" onClick={() => void start()}>
-                    Play anyway
+                    {t("Play anyway")}
                   </Button>
                   <Button variant="outline" onClick={onClose}>
-                    Cancel
+                    {t("Cancel")}
                   </Button>
                 </div>
               </div>
@@ -401,18 +402,18 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
           {phase === "failed" && (
             <div role="alert" className="absolute inset-0 grid place-items-center p-5">
               <div className="w-full max-w-[500px]">
-                <h2 className="text-2xl leading-tight font-semibold">This video can’t play in your browser</h2>
+                <h2 className="text-2xl leading-tight font-semibold">{t("This video can’t play in your browser")}</h2>
                 <p className="mt-2.5 text-soft">{problem}</p>
                 {number >= 0 && (
                   <div className="mt-6 flex flex-wrap gap-2.5">
                     <Button asChild>
-                      <a href={`vlc://${link}`}>Open in VLC</a>
+                      <a href={`vlc://${link}`}>{t("Open in VLC")}</a>
                     </Button>
                     <Button variant="outline" onClick={() => void copyLink()}>
-                      Copy link
+                      {t("Copy link")}
                     </Button>
                     <Button variant="outline" onClick={() => void start()}>
-                      Try again
+                      {t("Try again")}
                     </Button>
                   </div>
                 )}
@@ -425,8 +426,8 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
               {!live && length > 0 && (
                 <input
                   type="range"
-                  aria-label="Position"
-                  aria-valuetext={`${clock(now)} of ${clock(length)}`}
+                  aria-label={t("Position")}
+                  aria-valuetext={t("{done} of {total}", { done: clock(now), total: clock(length) })}
                   min={0}
                   max={Math.floor(length)}
                   step={1}
@@ -436,16 +437,20 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
                 />
               )}
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                <Button size="icon" aria-label={paused ? "Play" : "Pause"} onClick={togglePlay}>
+                <Button size="icon" aria-label={paused ? t("Play") : t("Pause")} onClick={togglePlay}>
                   {paused ? <Play aria-hidden /> : <Pause aria-hidden />}
                 </Button>
                 <span className="tabular-nums">
-                  {live ? "Live" : length > 0 ? `${clock(now)} of ${clock(length)}` : clock(now)}
+                  {live
+                    ? t("Live")
+                    : length > 0
+                      ? t("{done} of {total}", { done: clock(now), total: clock(length) })
+                      : clock(now)}
                 </span>
                 <span className="ml-auto flex min-w-0 items-center gap-1">
                   {tracks.length > 1 && (
                     <label className="mr-1.5 flex min-w-0 items-center gap-2.5 text-soft">
-                      <span className="max-md:sr-only">Audio</span>
+                      <span className="max-md:sr-only">{t("Audio")}</span>
                       <NativeSelect
                         value={Math.max(0, track)}
                         onChange={(event) => {
@@ -465,14 +470,14 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
                   {autoMuted ? (
                     <Button variant="outline" onClick={toggleMute}>
                       <VolumeX aria-hidden />
-                      Turn sound on
+                      {t("Turn sound on")}
                     </Button>
                   ) : (
                     <Button
                       variant="ghost"
                       size="icon"
                       className="text-foreground"
-                      aria-label={heard === 0 ? "Turn sound on" : "Mute"}
+                      aria-label={heard === 0 ? t("Turn sound on") : t("Mute")}
                       onClick={toggleMute}
                     >
                       <VolumeIcon aria-hidden />
@@ -481,8 +486,8 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
                   {/* Phones and tablets have their own volume keys, and iOS ignores this setting. */}
                   <input
                     type="range"
-                    aria-label="Volume"
-                    aria-valuetext={`${Math.round(heard * 100)}%`}
+                    aria-label={t("Volume")}
+                    aria-valuetext={formatPercent(Math.round(heard * 100))}
                     min={0}
                     max={100}
                     step={1}
@@ -496,7 +501,7 @@ export function Player({ target, onClose }: { target: PlayTarget; onClose: () =>
                     variant="ghost"
                     size="icon"
                     className="text-foreground"
-                    aria-label={fullScreen ? "Leave full screen" : "Full screen"}
+                    aria-label={fullScreen ? t("Leave full screen") : t("Full screen")}
                     onClick={toggleFullScreen}
                   >
                     {fullScreen ? <Minimize aria-hidden /> : <Maximize aria-hidden />}

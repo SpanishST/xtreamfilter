@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import JSONResponse
 
 from app.database import db_connect
 from app.dependencies import (
@@ -11,6 +13,7 @@ from app.dependencies import (
     get_cart_service,
     get_category_service,
     get_config_service,
+    get_title_details_service,
 )
 from app.services.cache_service import CacheService
 from app.services.cart_service import CartService
@@ -21,6 +24,7 @@ from app.services.filter_service import (
     safe_get_category_name,
     source_rules_predicate,
 )
+from app.services.title_details_service import TitleDetailsService
 
 router = APIRouter(tags=["browse"])
 
@@ -353,3 +357,32 @@ async def api_browse(
         "total_pages": (1 if total > 0 else 0) if per_page == 0 else (total + per_page - 1) // per_page if total > 0 else 0,
         "content_type": type,
     }
+
+
+@router.get("/api/title-details")
+async def title_details(
+    type: str = Query(pattern="^(vod|series)$"),
+    keys: str = Query(description='The copies of the title: [{"source_id": …, "stream_id": …}]'),
+    tmdb_id: str = Query(""),
+    language: str = Query("en", max_length=5),
+    details: TitleDetailsService = Depends(get_title_details_service),
+):
+    """Plot, cast, trailer… of a movie or series, from its sources and from TMDB when it is set up."""
+    try:
+        copies = [(str(copy["source_id"]), str(copy["stream_id"])) for copy in json.loads(keys)]
+    except (TypeError, ValueError, KeyError):
+        copies = []
+    if not copies:
+        return JSONResponse(status_code=400, content={"error": "Invalid title keys"})
+    return await details.details(type, list(dict.fromkeys(copies)), tmdb_id or None, language)
+
+
+@router.get("/api/title-details/season")
+async def season_details(
+    tmdb_id: str = Query(),
+    season: int = Query(ge=0),
+    language: str = Query("en", max_length=5),
+    details: TitleDetailsService = Depends(get_title_details_service),
+):
+    """Plot, date and length of the episodes of a season, by number. Empty without TMDB."""
+    return {"episodes": await details.season(tmdb_id, season, language)}

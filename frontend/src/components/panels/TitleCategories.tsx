@@ -1,5 +1,5 @@
 import { CheckRow, ChoiceGroup } from "@/components/common/fields";
-import { plural } from "@/lib/format";
+import { t, tn } from "@/i18n";
 import type { Title, TitleVariant } from "@/lib/titles";
 
 import { useTitleCategories } from "./useTitleCategories";
@@ -8,12 +8,12 @@ export function TitleCategories({ title, variant }: { title: Title; variant: Tit
   const { categories, isIn, toggle } = useTitleCategories(title);
   if (categories.length === 0) return null;
   return (
-    <ChoiceGroup label="Your categories">
+    <ChoiceGroup label={t("Your categories")}>
       {categories.map((category) => (
         <CheckRow
           key={category.id}
           title={category.name}
-          sub={plural(category.title_count ?? 0, "title")}
+          sub={tn(category.title_count ?? 0, "{n} title", "{n} titles")}
           checked={isIn(category)}
           onChange={() => void toggle(category, variant)}
         />

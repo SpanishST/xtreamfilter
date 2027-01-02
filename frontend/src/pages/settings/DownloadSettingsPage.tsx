@@ -26,6 +26,8 @@ import { Loading, Problem } from "@/components/common/states";
 import { FolderPanel } from "@/components/panels/FolderPanel";
 import { Button } from "@/components/ui/button";
 import { Input, NativeSelect } from "@/components/ui/input";
+import { phrase, rich, t } from "@/i18n";
+import { serverText } from "@/i18n/server";
 import { errorText } from "@/lib/format";
 import { useNote } from "@/lib/useNote";
 import { cn } from "@/lib/utils";
@@ -36,11 +38,13 @@ import { ScheduleSection } from "./ScheduleSection";
 function PathRow({
   title,
   sub,
+  saveLabel,
   value,
   onSave,
 }: {
   title: string;
   sub: string;
+  saveLabel: string;
   value: string;
   onSave: (path: string) => Promise<void>;
 }) {
@@ -61,10 +65,10 @@ function PathRow({
     await onSave(path);
     setSaving(false);
   };
-  let result = changed ? "Not saved yet" : sub;
-  if (test.isPending) result = "Trying to write a file";
-  else if (test.isError) result = errorText(test.error, "This folder cannot be used.");
-  else if (test.data) result = `${test.data.message ?? "Writable"}${changed ? ". Not saved yet" : ""}`;
+  let result = changed ? t("Not saved yet") : sub;
+  if (test.isPending) result = t("Trying to write a file");
+  else if (test.isError) result = errorText(test.error, t("This folder cannot be used."));
+  else if (test.data) result = `${serverText(test.data.message ?? "Writable")}${changed ? `. ${t("Not saved yet")}` : ""}`;
   return (
     <Row
       title={title}
@@ -91,11 +95,11 @@ function PathRow({
           }}
         />
         <Button variant="outline" disabled={test.isPending || !path} onClick={() => test.mutate(path)}>
-          Test
+          {t("Test")}
         </Button>
         {changed && path && (
-          <Button aria-label={`Save ${title.toLowerCase()}`} disabled={saving} onClick={() => void save()}>
-            Save
+          <Button aria-label={saveLabel} disabled={saving} onClick={() => void save()}>
+            {t("Save")}
           </Button>
         )}
       </span>
@@ -129,13 +133,13 @@ function NumberRow({
           type="number"
           min={0}
           className="w-24"
-          aria-label={`${title}, in ${unit}`}
+          aria-label={t("{setting}, in {unit}", { setting: title, unit })}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onBlur={commit}
           onKeyDown={(event) => event.key === "Enter" && commit()}
         />
-        <span className="w-[62px]">{unit}</span>
+        <span className="min-w-[72px]">{unit}</span>
       </label>
     </Row>
   );
@@ -161,17 +165,17 @@ export default function DownloadSettingsPage() {
   /** Report each save on its own: two can be under way at once. */
   const report = (saving: Promise<unknown>) =>
     saving.then(
-      () => say("Saved"),
-      (error: unknown) => void toast.error(errorText(error, "The setting could not be saved.")),
+      () => say(t("Saved")),
+      (error: unknown) => void toast.error(errorText(error, t("The setting could not be saved."))),
     );
 
   const queries = [path, temp, destinations, schedule, throttle, notifications];
   const broken = queries.find((query) => query.isError);
   const header = (
     <PageHeader
-      back={{ to: "/settings", label: "Settings" }}
-      title="Download settings"
-      sub="Where files go, when they download, and how fast."
+      back={{ to: "/settings", label: t("Settings") }}
+      title={t("Download settings")}
+      sub={t("Where files go, when they download, and how fast.")}
     >
       <span role="status" className="text-success">
         {note}
@@ -207,32 +211,34 @@ export default function DownloadSettingsPage() {
     <>
       {header}
       <SettingsColumns>
-        <SettingsSection title="Folders" sub="Files download to the temporary folder first, then move into place.">
+        <SettingsSection title={t("Folders")} sub={t("Files download to the temporary folder first, then move into place.")}>
           <PathRow
-            title="Download folder"
-            sub="Everything is saved under this folder"
+            title={t("Download folder")}
+            sub={t("Everything is saved under this folder")}
+            saveLabel={t("Save download folder")}
             value={path.data.download_path}
             onSave={(value) => report(savePath.mutateAsync(value))}
           />
           <PathRow
-            title="Temporary folder"
-            sub="Unfinished files stay here"
+            title={t("Temporary folder")}
+            sub={t("Unfinished files stay here")}
+            saveLabel={t("Save temporary folder")}
             value={temp.data.download_temp_path}
             onSave={(value) => report(saveTemp.mutateAsync(value))}
           />
           {(["movie", "series"] as const).map((kind) => (
             <Row
               key={kind}
-              title={kind === "movie" ? "Movies go to" : "Series go to"}
-              sub={folders[kind] || "Straight into the download folder"}
+              title={kind === "movie" ? t("Movies go to") : t("Series go to")}
+              sub={folders[kind] || t("Straight into the download folder")}
             >
               <Button
                 variant="outline"
-                aria-label={`Change where ${kind === "movie" ? "movies" : "series"} go`}
+                aria-label={kind === "movie" ? t("Change where movies go") : t("Change where series go")}
                 onClick={() => setPicking(kind)}
               >
                 <FolderOpen aria-hidden />
-                Change
+                {t("Change")}
               </Button>
             </Row>
           ))}
@@ -241,21 +247,21 @@ export default function DownloadSettingsPage() {
         <ScheduleSection schedule={schedule.data} onSave={(patch) => void report(saveSchedule.mutateAsync(patch))} />
 
         <SettingsSection
-          title="Staying unnoticed"
-          sub="Makes downloads look like someone watching, so a source is less likely to block you."
+          title={t("Staying unnoticed")}
+          sub={t("Makes downloads look like someone watching, so a source is less likely to block you.")}
         >
           <Row
-            title="Present yourself as"
+            title={t("Present yourself as")}
             sub={
               <span className="break-words">
                 {profiles.data?.[limits.player_profile]
-                  ? `Sent as ${profiles.data[limits.player_profile].user_agent}`
-                  : "The player your source sees"}
+                  ? t("Sent as {name}", { name: profiles.data[limits.player_profile].user_agent })
+                  : t("The player your source sees")}
               </span>
             }
           >
             <NativeSelect
-              aria-label="Present yourself as"
+              aria-label={t("Present yourself as")}
               className="min-w-[230px]"
               value={limits.player_profile}
               onChange={(event) => setLimit({ player_profile: event.target.value })}
@@ -270,60 +276,63 @@ export default function DownloadSettingsPage() {
             </NativeSelect>
           </Row>
           <NumberRow
-            title="Speed limit"
-            sub="0 means no limit"
-            unit="KB/s"
+            title={t("Speed limit")}
+            sub={t("0 means no limit")}
+            unit={`${t("KB")}/s`}
             value={limits.bandwidth_limit}
             onSave={(value) => setLimit({ bandwidth_limit: value })}
           />
           <NumberRow
-            title="Pause every"
-            sub="Like a player filling its buffer. 0 turns it off."
-            unit="seconds"
+            title={t("Pause every")}
+            sub={t("Like a player filling its buffer. 0 turns it off.")}
+            unit={t("seconds")}
             value={limits.pause_interval}
             onSave={(value) => setLimit({ pause_interval: value })}
           />
           <NumberRow
-            title="Pause for"
-            unit="seconds"
+            title={t("Pause for")}
+            unit={t("seconds")}
             value={limits.pause_duration}
             onSave={(value) => setLimit({ pause_duration: value })}
           />
           <NumberRow
-            title="Reconnect every"
-            sub="Avoids slowdowns on long transfers. 0 turns it off."
-            unit="seconds"
+            title={t("Reconnect every")}
+            sub={t("Avoids slowdowns on long transfers. 0 turns it off.")}
+            unit={t("seconds")}
             value={limits.burst_reconnect}
             onSave={(value) => setLimit({ burst_reconnect: value })}
           />
         </SettingsSection>
 
         <SettingsSection
-          title="Telegram messages"
-          sub={
-            <>
-              {messages.telegram_configured ? "Sent by the bot you set up in " : "Nothing is sent until alerts are on in "}
-              <Link to="/settings/integrations?tab=telegram" className="text-foreground underline underline-offset-2">
-                Integrations
-              </Link>
-              .
-            </>
-          }
+          title={t("Telegram messages")}
+          sub={rich(
+            messages.telegram_configured
+              ? phrase("Sent by the bot you set up in {page}.")
+              : phrase("Nothing is sent until alerts are on in {page}."),
+            {
+              page: (
+                <Link to="/settings/integrations?tab=telegram" className="text-foreground underline underline-offset-2">
+                  {t("Integrations")}
+                </Link>
+              ),
+            },
+          )}
         >
           <SwitchRow
-            title="After each file"
+            title={t("After each file")}
             checked={messages.notify_file}
             onChange={(notify_file) => setMessage({ notify_file })}
           />
           <SwitchRow
-            title="When the queue is finished"
-            sub="With a summary of what was downloaded"
+            title={t("When the queue is finished")}
+            sub={t("With a summary of what was downloaded")}
             checked={messages.notify_queue}
             onChange={(notify_queue) => setMessage({ notify_queue })}
           />
           <SwitchRow
-            title="Then clear finished files from the cart"
-            sub="Works without Telegram too"
+            title={t("Then clear finished files from the cart")}
+            sub={t("Works without Telegram too")}
             checked={messages.clear_on_queue_complete}
             onChange={(clear_on_queue_complete) => setMessage({ clear_on_queue_complete })}
           />
@@ -332,7 +341,7 @@ export default function DownloadSettingsPage() {
 
       {picking && (
         <FolderPanel
-          title={picking === "movie" ? "Where movies go" : "Where series go"}
+          title={picking === "movie" ? t("Where movies go") : t("Where series go")}
           initialPath={folders[picking]}
           busy={saveDestinations.isPending}
           onClose={() => setPicking(null)}
@@ -341,10 +350,10 @@ export default function DownloadSettingsPage() {
               picking === "movie" ? { movie_destination: value } : { series_destination: value },
               {
                 onSuccess: () => {
-                  say("Saved");
+                  say(t("Saved"));
                   setPicking(null);
                 },
-                onError: (error) => toast.error(errorText(error, "The setting could not be saved.")),
+                onError: (error) => toast.error(errorText(error, t("The setting could not be saved."))),
               },
             )
           }

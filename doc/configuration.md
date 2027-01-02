@@ -67,6 +67,16 @@ curl -b cookies.txt -X POST http://localhost:8080/api/options/proxy \
   -d '{"enabled": true}'
 ```
 
+## Language
+
+The web interface speaks English, French, Spanish, Galician, German, Italian and European Portuguese. It starts in the language of your browser, or in English when that one is not offered.
+
+To change it, use the button with the name of the language: in the menu on a computer, under **More** on a phone, or below the sign-in form. The choice is kept in that browser only, so each person can have their own.
+
+The entries of the **Logs** page and the messages sent on Telegram stay in English.
+
+The texts are in `frontend/src/i18n`, one JSON file per language, with the English text as the key.
+
 ## Logs
 
 The **Logs** page (`/logs`) tells what XtreamFilter did, newest first. Choose an area, or **All**:
@@ -77,7 +87,7 @@ The **Logs** page (`/logs`) tells what XtreamFilter did, newest first. Choose an
 | Cart | Queue changes, downloads, retries, moves, download hours, and the alerts about them |
 | Monitor | Series and movies added, changed or removed, every check and what it found |
 | Settings | Sources, filter rules, categories and options: what changed, with the old and the new value |
-| Integrations | Telegram bot, Jellyfin scans, webhooks that could not be delivered, and the tests of each |
+| Integrations | Telegram bot, Jellyfin scans, calls to TMDB that failed, webhooks that could not be delivered, and the tests of each |
 | Players | Players that connect, what they play, and streams that fail, with the address of the player |
 | System | Start and stop, database cleanup, and unexpected errors |
 
@@ -96,7 +106,8 @@ The **Filters** page (`/filters`) chooses what each source sends to your players
 - Turn a group on or off in the list on the right, or write rules on the names of groups or titles.
 - “Keep” rules choose what stays. Without any, everything stays. “Hide” rules then remove from it.
 - **Hide everything, then pick groups** starts from an empty list: only what you keep comes back.
-- Each rule is saved as soon as it changes. Players see the result on their next update, and automatic categories that apply the source filters follow at once.
+- Each rule is saved as soon as it changes. Players see the result on their next update.
+- Automatic categories that apply the source filters wait until you are done: click **Update the categories** at the bottom of the page, or in Browse. On a large catalogue this takes a while, and the page shows how many are done. Without a click, they follow at the next refresh of the catalogue.
 
 In the API and in `config.json`, a “Keep” rule has the type `include` and a “Hide” rule the type `exclude`. Rules on groups are under `groups`, and rules on titles under `channels`, for each of `live`, `vod` and `series`:
 
@@ -139,6 +150,7 @@ You can set everything in the web UI. The main parts of `config.json` are:
 - `options.refresh_interval`: seconds between two refreshes
 - `options.telegram`: Telegram credentials, alerts, and chat bot
 - `options.jellyfin`: Jellyfin base URL, API key, and refresh triggers
+- `options.tmdb`: TMDB API key, for the details of movies and series
 - `options.webhooks`: webhook addresses, their events, and their secrets
 - `options.download_path` and `options.download_temp_path`: file-system destinations
 - `options.download_movie_destination` and `options.download_series_destination`: relative folders below `download_path`
@@ -186,6 +198,10 @@ Example configuration shape:
       "api_key": "",
       "trigger_file": true,
       "trigger_queue": true
+    },
+    "tmdb": {
+      "enabled": false,
+      "api_key": ""
     },
     "download_path": "/downloads",
     "download_temp_path": "/downloads/.tmp",

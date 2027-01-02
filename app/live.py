@@ -11,7 +11,7 @@ import contextlib
 from collections.abc import Iterator
 
 #: What a page can be told about.
-TOPICS = ("cart", "monitor", "logs", "cache", "refresh", "maintenance", "telegram")
+TOPICS = ("cart", "monitor", "logs", "cache", "refresh", "maintenance", "telegram", "categories")
 
 
 class Listener:

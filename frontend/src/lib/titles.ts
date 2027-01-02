@@ -1,5 +1,5 @@
 import type { BrowseItem, CartItem, ContentType, MonitoredMovie, MonitoredSeries, MonitorSourceRef, SeriesEpisode } from "@/api/types";
-import { plural } from "@/lib/format";
+import { t, tn } from "@/i18n";
 
 /** One copy of a title on one source. */
 export interface TitleVariant {
@@ -45,7 +45,7 @@ const YEAR = /\s*\((\d{4})\)\s*$/;
 function toVariant(item: BrowseItem, type: ContentType): TitleVariant {
   return {
     sourceId: String(item.source_id ?? ""),
-    sourceName: item.source_name ?? "Unknown source",
+    sourceName: item.source_name ?? t("Unknown source"),
     itemId: String(item.id ?? ""),
     name: item.name ?? "",
     icon: item.icon || item.cover || "",
@@ -88,8 +88,8 @@ export function shortName(name: string): string {
 /** "Strong", "Strong, 2 versions" or "3 sources". */
 export function sourcesText(variants: TitleVariant[]): string {
   const names = [...new Set(variants.map((variant) => variant.sourceName))];
-  if (names.length > 1) return plural(names.length, "source");
-  return variants.length > 1 ? `${names[0]}, ${variants.length} versions` : names[0];
+  if (names.length > 1) return tn(names.length, "{n} source", "{n} sources");
+  return variants.length > 1 ? `${names[0]}, ${tn(variants.length, "{n} version", "{n} versions")}` : names[0];
 }
 
 /** "FR| DRAMA, MKV", with the copy's own name when copies differ. */

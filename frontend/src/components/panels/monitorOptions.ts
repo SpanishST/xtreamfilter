@@ -1,12 +1,15 @@
 import type { MonitorAction } from "@/api/types";
 import type { RadioOption } from "@/components/common/fields";
+import { t } from "@/i18n";
 
-export const ACTION_OPTIONS: RadioOption<MonitorAction>[] = [
-  { value: "both", title: "Download and notify", sub: "Adds it to the cart and sends a Telegram message" },
-  { value: "download", title: "Download only", sub: "Adds it to the cart quietly" },
-  { value: "notify", title: "Notify only", sub: "Sends a Telegram message, downloads nothing" },
+export const actionOptions = (): RadioOption<MonitorAction>[] => [
+  { value: "both", title: t("Download and notify"), sub: t("Adds it to the cart and sends a Telegram message") },
+  { value: "download", title: t("Download only"), sub: t("Adds it to the cart quietly") },
+  { value: "notify", title: t("Notify only"), sub: t("Sends a Telegram message, downloads nothing") },
 ];
 
+/** The same inside a sentence. */
 export function actionText(action?: string): string {
-  return (ACTION_OPTIONS.find((option) => option.value === action) ?? ACTION_OPTIONS[0]).title.toLowerCase();
+  if (action === "download") return t("download only");
+  return action === "notify" ? t("notify only") : t("download and notify");
 }

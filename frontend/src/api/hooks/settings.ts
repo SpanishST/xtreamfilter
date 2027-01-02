@@ -2,6 +2,8 @@ import { useState } from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { t } from "@/i18n";
+import { errorText } from "@/lib/format";
 import { apiGet, apiSend } from "../client";
 import type {
   CacheStatusResponse,
@@ -16,6 +18,7 @@ import type {
   SourceUserInfo,
   TelegramBotStatus,
   TelegramConfig,
+  TmdbConfig,
   WebhookDelivery,
   WebhookEndpoint,
 } from "../types";
@@ -75,14 +78,14 @@ export function useCacheStatusPanel(): CacheStatusPanel {
       .then((result) => {
         if (result.status === "already_running") {
           setPreviousEnd(null);
-          setRefreshError("A refresh is already in progress");
+          setRefreshError(t("A refresh is already in progress"));
           return;
         }
         void queryClient.invalidateQueries({ queryKey: ["cache-status"] });
       })
       .catch((error: unknown) => {
         setPreviousEnd(null);
-        setRefreshError(error instanceof Error ? error.message : "Failed to start cache refresh");
+        setRefreshError(errorText(error));
       });
   };
 
@@ -97,7 +100,7 @@ export function useCacheStatusPanel(): CacheStatusPanel {
         void queryClient.invalidateQueries({ queryKey: ["cache-status"] });
       })
       .catch((error: unknown) => {
-        setCancelError(error instanceof Error ? error.message : "Failed to cancel refresh");
+        setCancelError(errorText(error));
       });
   };
 
@@ -256,6 +259,8 @@ export function useSaveSourceFilters() {
       void queryClient.invalidateQueries({ queryKey: ["sources"] });
       void queryClient.invalidateQueries({ queryKey: ["browse"] });
       void queryClient.invalidateQueries({ queryKey: ["categories"] });
+      // The categories that apply the rules now wait for an update.
+      void queryClient.invalidateQueries({ queryKey: ["category-progress"] });
       void queryClient.invalidateQueries({ queryKey: ["monitor", "vod-categories"] });
     },
   });
@@ -359,6 +364,34 @@ export function useTestJellyfin() {
   return useMutation({
     mutationFn: (payload: Record<string, unknown>) =>
       apiSend<{ status: string; message?: string }>("POST", "/api/config/jellyfin/test", payload),
+  });
+}
+
+// ---- TMDB ---------------------------------------------------------------------------
+
+export function useTmdbConfig() {
+  return useQuery({
+    queryKey: ["tmdb-config"],
+    queryFn: () => apiGet<TmdbConfig>("/api/config/tmdb"),
+  });
+}
+
+export function useSaveTmdb() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { enabled: boolean; api_key?: string }) =>
+      apiSend<{ status: string }>("POST", "/api/config/tmdb", payload),
+    onSuccess: () => {
+      queryClient.removeQueries({ queryKey: ["title-details"] });
+      return queryClient.invalidateQueries({ queryKey: ["tmdb-config"] });
+    },
+  });
+}
+
+export function useTestTmdb() {
+  return useMutation({
+    mutationFn: (payload: { api_key?: string }) =>
+      apiSend<{ status: string; message: string }>("POST", "/api/config/tmdb/test", payload),
   });
 }
 

@@ -157,6 +157,7 @@ def _option_changes(before: dict, after: dict) -> list[Change]:
     parts = {
         "Telegram settings": (old.pop("telegram", None) or {}, new.pop("telegram", None) or {}),
         "Jellyfin settings": (old.pop("jellyfin", None) or {}, new.pop("jellyfin", None) or {}),
+        "TMDB settings": (old.pop("tmdb", None) or {}, new.pop("tmdb", None) or {}),
         "Download settings": (_take_downloads(old), _take_downloads(new)),
         "Settings": (old, new),
     }

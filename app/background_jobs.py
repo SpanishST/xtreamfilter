@@ -74,10 +74,10 @@ def save_catalogue(data_dir: str, send: Send, sources: dict[str, dict], last_ref
     cache._save_cache_to_disk_sync(catalogue, lambda source_id, share: send("progress", [source_id, share]))
 
 
-def refresh_categories(data_dir: str, _send: Send, config: dict) -> list:
+def refresh_categories(data_dir: str, _send: Send, config: dict, outdated: dict[str, int]) -> list:
     """Fill the automatic categories. Returns what is new in those that tell it."""
     service = _config(data_dir, config)
-    return CategoryService(service, CacheService(service), None)._refresh_pattern_categories_internal()
+    return CategoryService(service, CacheService(service), None)._refresh_pattern_categories_internal(outdated=outdated)
 
 
 def merge_guide(

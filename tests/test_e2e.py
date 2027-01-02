@@ -21,6 +21,7 @@ import pytest
 import uvicorn
 from playwright.sync_api import Browser, Locator, Page, expect, sync_playwright
 
+from tests import fake_tmdb
 from tests.account import ACCOUNT, sign_up
 from tests.fake_xtream import PASSWORD, FakeXtream
 
@@ -115,7 +116,9 @@ def _server(tmp_path_factory, provider):
 
     # Force reimport with our DATA_DIR
     from app.main import app  # noqa: E402
+    from app.services.tmdb_service import TmdbService  # noqa: E402
 
+    TmdbService.URL = f"{provider.url}/3"
     host, port = "127.0.0.1", int(os.environ.get("E2E_PORT", "5199"))
     cfg = uvicorn.Config(app, host=host, port=port, log_level="warning")
     server = uvicorn.Server(cfg)
@@ -165,7 +168,8 @@ def signed_in(_server) -> dict:
 
 @pytest.fixture(scope="session")
 def browser_context_args(browser_context_args, signed_in):
-    return {**browser_context_args, "viewport": DESKTOP, "storage_state": signed_in}
+    # The interface speaks the language of the browser.
+    return {**browser_context_args, "viewport": DESKTOP, "storage_state": signed_in, "locale": "en-US"}
 
 
 @pytest.fixture(autouse=True)
@@ -280,7 +284,7 @@ def test_first_visit_creates_the_account(page: Page, size: dict):
 
 @requires_spa
 def test_an_account_created_meanwhile_asks_to_sign_in(browser: Browser, base_url: str):
-    context = browser.new_context(base_url=base_url)
+    context = browser.new_context(base_url=base_url, locale="en-US")
     page = context.new_page()
     page.route("**/api/auth", lambda route: route.fulfill(json={"account": False, "email": None}), times=1)
     page.goto("/")
@@ -294,7 +298,7 @@ def test_an_account_created_meanwhile_asks_to_sign_in(browser: Browser, base_url
 
 @requires_spa
 def test_sign_in_out_and_lose_the_session(browser: Browser, base_url: str):
-    context = browser.new_context(base_url=base_url, viewport=DESKTOP)
+    context = browser.new_context(base_url=base_url, viewport=DESKTOP, locale="en-US")
     page = context.new_page()
     asked = []
     page.on("request", lambda request: asked.append(request.url.removeprefix(base_url)))
@@ -445,6 +449,83 @@ def test_light_mode_is_kept(page: Page):
     assert background() < 50
     other.wait_for_function("() => document.documentElement.className === 'dark'")
     assert problems == []
+
+
+def _texts(language: str) -> dict:
+    path = Path(__file__).resolve().parent.parent / "frontend" / "src" / "i18n" / f"{language}.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@requires_spa
+@pytest.mark.parametrize("language", ["fr", "es", "gl", "de", "it", "pt"])
+def test_a_language_fits_every_page(page: Page, language: str):
+    """Longer words must not push a page sideways, nor out of the bar at the bottom of a phone."""
+    texts = _texts(language)
+    problems: list[str] = []
+    page.on("pageerror", lambda error: problems.append(str(error)))
+    page.add_init_script(f"localStorage.setItem('language', '{language}')")
+    page.set_viewport_size(PHONE)
+    for path, heading in PAGES.items():
+        page.goto(path)
+        if isinstance(heading, str):
+            expect(page.get_by_role("heading", level=1, name=texts[heading])).to_be_visible()
+        for size in (PHONE, DESKTOP):
+            page.set_viewport_size(size)
+            extra = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
+            assert extra <= 0, f"{path} is {extra}px too wide"
+        page.set_viewport_size(PHONE)
+        cut = page.evaluate(
+            "() => [...document.querySelectorAll('nav a, nav a *')]"
+            ".filter((node) => node.scrollWidth > node.clientWidth + 1 && node.clientWidth > 0).map((node) => node.textContent)"
+        )
+        assert cut == [], path
+    assert page.evaluate("() => document.documentElement.lang") == language
+    assert problems == []
+
+
+@requires_spa
+@pytest.mark.parametrize(
+    ("locale", "text"),
+    [("fr-CA", "E-mail ou mot de passe incorrect"), ("pt-BR", "E-mail ou palavra-passe errados"), ("pl-PL", "Wrong email or password")],
+)
+def test_the_first_visit_speaks_the_language_of_the_browser(browser: Browser, base_url: str, locale: str, text: str):
+    """What the server answers is translated too. A language that is not offered gives English."""
+    context = browser.new_context(base_url=base_url, locale=locale)
+    page = context.new_page()
+    page.goto("/")
+    page.locator("input[type=email]").fill(ACCOUNT["email"])
+    page.locator("input[type=password]").fill("wrong horse")
+    page.locator("button[type=submit]").click()
+    expect(page.get_by_role("alert")).to_have_text(text)
+    context.close()
+
+
+@requires_spa
+def test_another_language_is_chosen_and_kept(page: Page):
+    page.goto("/")
+    other = page.context.new_page()
+    other.goto("/settings")
+    page.get_by_role("button", name="Language: English").click()
+    page.get_by_role("menuitemradio", name="Galego").click()
+    expect(page.get_by_role("heading", level=1, name=_texts("gl")["Your catalogue is up to date"])).to_be_visible()
+    # Browsers have no Galician dates: the app writes them itself.
+    expect(page.get_by_text(re.compile(r"\d+ (xan|feb|mar|abr|maio|xuño|xul|ago|set|out|nov|dec)\.? 20\d\d")).first).to_be_visible()
+    expect(other.get_by_role("heading", level=1, name="Axustes")).to_be_visible()
+    page.reload()
+    page.get_by_role("button", name="Idioma: Galego").click()
+    page.get_by_role("menuitemradio", name="English").click()
+    expect(page.get_by_role("heading", level=1, name="Your catalogue is up to date")).to_be_visible()
+
+
+@requires_spa
+def test_texts_that_cannot_be_fetched_leave_the_language_as_it_is(page: Page):
+    page.route(re.compile(r"/assets/de-.*\.js"), lambda route: route.abort())
+    page.goto("/settings")
+    page.get_by_role("button", name="Language: English").click()
+    page.get_by_role("menuitemradio", name="Deutsch").click()
+    expect(page.get_by_text("Something went wrong. Try again.")).to_be_visible()
+    expect(page.get_by_role("heading", level=1, name="Settings")).to_be_visible()
+    assert page.evaluate("() => localStorage.getItem('language')") is None
 
 
 def _add_low_orbit(page: Page) -> None:
@@ -704,6 +785,120 @@ def test_search_and_source_narrow_a_category(page: Page):
 # ---------------------------------------------------------------------------
 # Downloads
 # ---------------------------------------------------------------------------
+
+
+@requires_spa
+def test_a_movie_tells_its_story(page: Page):
+    panel = _open_title(page, "Movies", "Orchard Line")
+    story = panel.get_by_role("region", name="Details")
+    expect(story.get_by_text("Three sisters keep an orchard alive")).to_be_visible()
+    for fact in ("Drama, Family", "1 h 45 min", "Marek Dunn", "Ilse Brandt, Pavel Orsa, June Okafor"):
+        expect(story.get_by_text(fact, exact=True)).to_be_visible()
+    trailer = panel.get_by_role("link", name="Trailer")
+    expect(trailer).to_have_attribute("href", "https://www.youtube.com/watch?v=orchardLine")
+    expect(panel.locator("header img[src*='orchard-wide']")).to_have_count(1)
+    # Nothing is said of a movie that nobody describes.
+    settled = _watch_requests(page)
+    _open_title(page, "Movies", "Winter Hives")
+    settled()
+    expect(panel.get_by_role("region", name="Details")).to_have_count(0)
+    expect(panel.get_by_role("link", name="Trailer")).to_have_count(0)
+    expect(panel.get_by_role("button", name="Add to cart")).to_be_enabled()
+
+
+@requires_spa
+def test_a_movie_can_be_added_before_its_story_comes(page: Page):
+    page.route("**/api/title-details?**", lambda route: None)
+    panel = _open_title(page, "Movies", "Winter Hives")
+    expect(panel.get_by_role("status", name="Loading the details")).to_be_visible()
+    expect(panel.get_by_role("button", name="Add to cart")).to_be_enabled()
+
+
+@requires_spa
+def test_an_episode_unfolds_its_story(page: Page):
+    panel = _open_title(page, "Series", "Iron Coast")
+    expect(panel.get_by_text("A harbour town finds a ship")).to_be_visible()
+    more = panel.get_by_role("button", name="About episode 2, Crevasse")
+    more.click()
+    expect(panel.get_by_text("The story of episode 2.")).to_be_visible()
+    expect(panel.get_by_text("7 Oct 2022, 52 min")).to_be_visible()
+    expect(panel.get_by_role("checkbox", checked=True)).to_have_count(0)
+    more.click()
+    expect(panel.get_by_text("The story of episode 2.")).to_have_count(0)
+    # The source tells nothing of the third one.
+    expect(panel.get_by_role("button", name=re.compile("^About episode"))).to_have_count(2)
+
+
+@requires_spa
+def test_tmdb_tells_more_with_a_key(page: Page):
+    page.route("https://image.tmdb.org/**", lambda route: route.abort())
+    page.goto("/settings")
+    page.get_by_role("link", name="Set up TMDB").click()
+    switch = page.get_by_role("switch", name="Use TMDB")
+    page.get_by_label("API key").fill("wrong")
+    expect(switch).to_be_checked()
+    page.get_by_role("button", name="Test connection").click()
+    expect(page.get_by_text("TMDB rejected the API key")).to_be_visible()
+    page.get_by_label("API key").fill(fake_tmdb.KEY)
+    page.get_by_role("button", name="Test connection").click()
+    expect(page.get_by_text("Connected to TMDB. Not saved yet.")).to_be_visible()
+    page.get_by_role("button", name="Save", exact=True).click()
+    try:
+        expect(page.get_by_text("Saved", exact=True)).to_be_visible()
+        expect(page.get_by_label("API key")).to_have_value("")
+        expect(switch).to_be_checked()
+        assert fake_tmdb.KEY not in page.request.get("/api/config/tmdb").text()
+
+        panel = _open_title(page, "Movies", "The Salt Road")
+        expect(panel.get_by_text("A salt trader crosses the desert")).to_be_visible()
+        expect(panel.get_by_role("list", name="Cast").get_by_text("Ines")).to_be_visible()
+        expect(panel.get_by_text("Details from TMDB")).to_be_visible()
+
+        page.evaluate("localStorage.setItem('language', 'fr')")
+        page.goto("/browse")
+        page.get_by_role("button", name="Séries", exact=True).click()
+        page.get_by_text("Station Nord", exact=True).first.click()
+        expect(panel.get_by_text("Neuf hivernants.")).to_be_visible()
+        panel.get_by_role("button", name="À propos de l’épisode 1, First Light").click()
+        expect(panel.get_by_text("La radio se tait dès la première nuit.")).to_be_visible()
+    finally:
+        page.request.post("/api/config/tmdb", data={"enabled": False})
+
+
+@requires_spa
+def test_a_long_story_is_cut_on_a_phone(page: Page):
+    page.set_viewport_size(PHONE)
+    story = " ".join(["The road goes on and nobody knows where it ends."] * 12)
+    empty = {"tagline": "", "genres": [], "directors": [], "cast": [], "minutes": None, "released": "", "trailer": "",
+             "backdrop": "", "from_tmdb": False, "tmdb_id": None}
+    cast = [{"name": f"Actor Number{n}", "role": "Someone", "photo": ""} for n in range(14)]
+    cast.append({"name": "Last One", "role": "", "photo": "https://image.tmdb.org/none.jpg"})
+    page.route("https://image.tmdb.org/**", lambda route: route.abort())
+    page.route("**/api/title-details?**", lambda route: route.fulfill(json={**empty, "plot": story, "cast": cast}))
+    panel = _open_title(page, "Movies", "Winter Hives")
+    text = panel.get_by_text(story)
+    height = text.bounding_box()["height"]
+    panel.get_by_role("button", name="Read more").click()
+    assert text.bounding_box()["height"] > height * 2
+    panel.get_by_role("button", name="Show less").click()
+    assert text.bounding_box()["height"] == height
+    # The faces scroll on their own, not the panel.
+    body = panel.get_by_role("region", name="Details")
+    assert body.evaluate("e => e.parentElement.scrollWidth <= e.parentElement.clientWidth")
+
+
+@requires_spa
+@pytest.mark.parametrize(("size", "beside"), [({"width": 2530, "height": 1300}, True), (DESKTOP, True), (PHONE, False)])
+def test_a_large_screen_gives_more_room_to_a_title(page: Page, size: dict, beside: bool):
+    page.set_viewport_size(size)
+    panel = _open_title(page, "Movies", "Orchard Line")
+    plot = panel.get_by_text("Three sisters keep an orchard alive").bounding_box()
+    facts = panel.get_by_text("1 h 45 min", exact=True).bounding_box()
+    file_name = panel.get_by_label("File name").bounding_box()
+    assert (facts["x"] > plot["x"] + plot["width"]) == beside
+    assert (file_name["x"] > plot["x"] + 100) == beside
+    assert panel.bounding_box()["width"] == pytest.approx(min(size["width"], max(600, min(size["width"] * 0.56, 880))), abs=2)
+    assert panel.evaluate("e => [e, ...e.children].every((part) => part.scrollWidth <= part.clientWidth)")
 
 
 @requires_spa
@@ -1117,6 +1312,71 @@ def test_a_rule_changed_while_saving_is_not_lost(page: Page):
 
 
 @requires_spa
+@pytest.mark.parametrize("size", [DESKTOP, PHONE], ids=["desktop", "phone"])
+def test_the_categories_are_updated_once_the_rules_are_chosen(page: Page, monkeypatch, size: dict):
+    from app.services.category_service import CategoryService
+
+    real, go = CategoryService._refresh_single_pattern_category, threading.Semaphore(0)
+
+    def held(*args):
+        assert go.acquire(timeout=30)
+        return real(*args)
+
+    page.set_viewport_size(size)
+    rule = {"match": "contains", "value": "a", "case_sensitive": False}
+    made = [
+        page.request.post("/api/categories", data={
+            "name": name, "mode": "automatic", "content_types": ["vod"], "patterns": [rule], "use_source_filters": True,
+        }).json()["category"]["id"]
+        for name in ("Follows one", "Follows two")
+    ]
+    chip = page.locator("[aria-label='Your categories'] button").filter(has_text="Follows one")
+    try:
+        page.goto("/filters?source=smarters&type=vod")
+        page.get_by_role("region", name="Groups").get_by_role("switch").first.wait_for()
+        monkeypatch.setattr(CategoryService, "_refresh_single_pattern_category", held)
+        notice = page.get_by_role("status").filter(has_text="Updating your categories")
+        waiting = page.get_by_role("status").filter(has_text="2 categories need an update")
+        update = page.get_by_role("button", name="Update the categories")
+        expect(update).to_have_count(0)
+        page.get_by_role("button", name="Hide everything, then pick groups").click()
+        # Each rule is saved at once, and the categories wait.
+        for _ in range(2):
+            expect(page.get_by_role("status").filter(has_text="Saved.")).to_be_visible()
+            expect(waiting).to_be_visible()
+            expect(notice).to_have_count(0)
+            page.get_by_role("region", name="Groups").get_by_role("switch").first.click()
+        expect(page.get_by_role("status").filter(has_text="Saved.")).to_be_visible()
+        expect(update).to_be_in_viewport()
+        assert page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") <= 0
+        update.click()
+        expect(notice).to_contain_text("0 of 2 done")
+        expect(notice).to_be_in_viewport()
+        expect(waiting).to_have_count(0)
+        assert page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") <= 0
+        go.release()
+        expect(notice).to_contain_text("1 of 2 done")
+
+        # Another page says it too, and shows the new titles by itself.
+        page.goto("/browse")
+        expect(notice).to_contain_text("1 of 2 done")
+        if size == PHONE:
+            page.get_by_role("button", name=re.compile("^Filters")).click()
+        go.release()
+        expect(page.get_by_text("Your categories follow your filters again.")).to_be_visible()
+        expect(notice).to_have_count(0)
+        summary = _get(page, "/api/categories/summary?use_source_filters=true")["categories"]
+        count = next(item["title_count"] for item in summary if item["id"] == made[0])
+        expect(chip).to_have_text(f"Follows one {count}")
+    finally:
+        go.release(100)
+        monkeypatch.undo()
+        _set_rules(page, "smarters")
+        for category in made:
+            page.request.delete(f"/api/categories/{category}")
+
+
+@requires_spa
 def test_a_rule_that_cannot_be_saved_is_sent_again(page: Page):
     page.goto("/filters?source=smarters&type=vod")
     switch = page.get_by_role("region", name="Groups").get_by_role("switch").first
@@ -1426,7 +1686,9 @@ def test_opening_time_is_the_one_of_the_server(browser: Browser, _server: httpx.
     }
     item = {"id": "x", "status": "queued", "name": "Low Orbit", "content_type": "vod", "source_id": "strong", "stream_id": "1"}
     for zone, text in (("Asia/Tokyo", "today at 23:00, server time."), ("Africa/Lagos", "today at 23:00.")):
-        context = browser.new_context(timezone_id=zone, base_url=base_url, storage_state=signed_in)
+        context = browser.new_context(
+            timezone_id=zone, base_url=base_url, storage_state=signed_in, locale="en-US"
+        )
         page = context.new_page()
         page.route("**/api/events", lambda route: route.abort())  # it would tell the real status
         page.route("**/api/cart/status", lambda route: route.fulfill(json=status))

@@ -39,7 +39,7 @@ class Page:
     """Reads the stream like a browser does."""
 
     def __init__(self, status=None, snapshots=None):
-        self.status = {"is_running": False} if status is None else status
+        self.status = {"is_running": False, "moves": []} if status is None else status
         self._stream = live_api.live_messages(lambda: self.status, snapshots or {})
         self._waiting: list[tuple[str, object]] = []
 
@@ -116,10 +116,14 @@ async def test_progress_comes_with_its_message():
 
 
 @pytest.mark.asyncio
-async def test_running_download_is_followed_without_any_announce():
-    page = await Page({"is_running": True, "bytes": 0}).open()
+@pytest.mark.parametrize("running", [True, False], ids=["download", "only a copy"])
+async def test_running_download_is_followed_without_any_announce(running):
+    def status(size: int) -> dict:
+        return {"is_running": running, "moves": [] if running else [{"bytes_done": size}], "bytes": size}
+
+    page = await Page(status(0)).open()
     for size in (10, 20):
-        page.status = {"is_running": True, "bytes": size}
+        page.status = status(size)
         assert await page.next() == ("cart-status", page.status)
     await page.close()
 

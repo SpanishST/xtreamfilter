@@ -68,7 +68,8 @@ async def live_messages(
                 last_sent = time.monotonic()
                 yield "".join(messages)
             await asyncio.sleep(PACE_SECONDS)
-            topics = await listener.changes(0 if status["is_running"] else HEARTBEAT_SECONDS)
+            busy = status["is_running"] or status["moves"]
+            topics = await listener.changes(0 if busy else HEARTBEAT_SECONDS)
 
 
 @router.get("/api/events", response_class=StreamingResponse)

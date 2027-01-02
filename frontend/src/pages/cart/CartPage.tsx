@@ -57,6 +57,9 @@ function headline(
         : t("Files download one after the other."),
     };
   }
+  if (status.moves.length > 0 && waiting === 0) {
+    return { title: t("Finishing"), sub: t("Downloaded. Now copying it into its folder.") };
+  }
   if (waiting > 0) {
     let sub = t("Downloads start in a moment. You can also start them now.");
     if (opening) sub = t("Downloads start {when}. You can also start them now.", { when: opening });
@@ -187,14 +190,17 @@ export default function CartPage() {
   }
 
   const { items } = cart.data;
-  const current = items.find((item) => item.status === "downloading");
+  // Several when a move is tried again during a download.
+  const active = items.filter((item) => item.status === "downloading");
+  const { moves } = status.data;
   const queued = items.filter((item) => item.status === "queued");
   const problems = items.filter((item) => PROBLEM_STATES.includes(item.status));
   const finished = items.filter((item) => item.status === "completed").reverse();
-  const waiting = queued.length + (current ? 1 : 0);
+  const onlyMoves = !status.data.is_running && moves.length > 0;
+  const waiting = queued.length + (active.length > 0 && !onlyMoves ? 1 : 0);
   const text = headline(status.data, waiting, problems.length, finished.length);
 
-  const busy = waiting + problems.length > 0;
+  const busy = waiting + active.length + problems.length > 0;
   const split = busy && finished.length > 0;
 
   const tryAll = () =>
@@ -223,14 +229,16 @@ export default function CartPage() {
       >
         {busy && (
           <div className="flex min-w-0 flex-col gap-6 md:gap-8">
-            {current && (
+            {active.map((item) => (
               <CurrentDownload
-                item={current}
+                key={item.id}
+                item={item}
+                copy={moves.find((move) => move.id === item.id)}
                 status={status.data}
-                source={sourceNames[current.source_id]}
-                folder={folderName(itemFolder(current, destinations.data))}
+                source={sourceNames[item.source_id]}
+                folder={folderName(itemFolder(item, destinations.data))}
               />
-            )}
+            ))}
 
             {problems.length > 0 && (
               <Section
@@ -308,7 +316,7 @@ export default function CartPage() {
             <ConfirmInline
               label={t("Empty the cart")}
               question={
-                current
+                active.length > 0
                   ? t("Remove everything except the file being downloaded?")
                   : t("Remove everything from the cart?")
               }

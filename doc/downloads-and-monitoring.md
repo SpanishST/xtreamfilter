@@ -49,7 +49,7 @@ Under **Settings → Download settings**, choose whether to send a Telegram mess
 
 ### Output Layout
 
-Files download to the temporary folder first, then move below the download folder. Choose the folders of movies and series in **Download settings**; the cart can change the folder of a single file.
+Files download to the temporary folder first, then move below the download folder. Choose the folders of movies and series in **Download settings**; the cart can change the folder of a single file. When the two folders are on different disks, the file is copied: the cart shows how far it is, and **Cancel** still works.
 
 ```text
 <download folder>/

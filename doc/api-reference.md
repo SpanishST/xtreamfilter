@@ -151,7 +151,7 @@ Areas are `cache`, `cart`, `monitor`, `settings`, `integrations`, `players`, and
 | Event | Data |
 | --- | --- |
 | `ready` | Nothing. Changes are heard from here on: read what you need now |
-| `cart-status` | Same as `/api/cart/status`. Sent first, then whenever it changes, every second during a download |
+| `cart-status` | Same as `/api/cart/status`. Sent first, then whenever it changes, every second during a download or a copy |
 | `refresh` | The `refresh_progress` of `/api/cache/status` |
 | `maintenance` | Same as `/api/database/cleanup/status` |
 | `categories` | Same as `/api/categories/progress`. Read the categories again once `in_progress` is false |
@@ -220,7 +220,7 @@ The endpoints that give a status can still be read at any time, by scripts for e
 | `/api/cart/cancel` | `POST` | Request cancellation of the active download |
 | `/api/cart/pause` | `POST` | Pause the queue without cancelling the active download |
 | `/api/cart/resume` | `POST` | Resume a paused queue |
-| `/api/cart/status` | `GET` | Queue and active-download status; `downloads` counts the files downloaded since the server started, `next_opening` is when the schedule opens next on the server's clock |
+| `/api/cart/status` | `GET` | Queue and active-download status; `moves` tells how far the copies of downloaded files into their folders are, `downloads` counts the files downloaded since the server started, `next_opening` is when the schedule opens next on the server's clock |
 | `/api/cart/active-source-downloads` | `GET` | Count active downloads by source |
 | `/api/cart/series-folder/{source_id}/{series_id}` | `GET` | Folder name the series already has, or `null` |
 | `/api/cart/series-episodes/{source_id}/{series_id}` | `GET` | Fetch season/episode structure for a series |

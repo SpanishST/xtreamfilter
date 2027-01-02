@@ -81,6 +81,7 @@ export interface SourcesResponse {
 // ---- Cart ------------------------------------------------------------------
 
 export interface CartStatusCurrent {
+  id: string;
   name: string;
   series_name?: string | null;
   season?: number | null;
@@ -94,6 +95,15 @@ export interface CartStatusCurrent {
   pause_remaining: number;
 }
 
+/** A downloaded file on its way from the temporary folder to its own, on another disk. */
+export interface CartMove {
+  /** That of the cart item. */
+  id: string;
+  bytes_done: number;
+  total_bytes: number;
+  speed: number;
+}
+
 export interface CartStatus {
   is_running: boolean;
   queued: number;
@@ -102,6 +112,7 @@ export interface CartStatus {
   failed: number;
   total: number;
   current: CartStatusCurrent | null;
+  moves: CartMove[];
   queue_paused: boolean;
   schedule_enabled: boolean;
   in_download_window: boolean;

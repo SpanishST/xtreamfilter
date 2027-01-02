@@ -1,10 +1,12 @@
 """When downloads start, and what is left on disk, against a real HTTP provider."""
 
 import asyncio
+import errno
 import functools
 import json
 import os
 import subprocess
+import threading
 from contextlib import asynccontextmanager
 from datetime import datetime
 
@@ -562,6 +564,105 @@ async def test_cancel_is_immediate_while_the_provider_is_silent(start, provider,
         await _until(lambda: _idle(cart))
         assert cart.cart[1]["status"] == "completed"
         assert os.listdir(cart.config_service.get_download_temp_path()) == []
+
+
+# ---------------------------------------------------------------------------
+# The copy into the library, when it is on another disk
+# ---------------------------------------------------------------------------
+
+MB = 1024 * 1024
+
+
+@pytest.fixture()
+def other_disk(monkeypatch):
+    """The library is on another disk, which writes one more megabyte each time the test releases this."""
+    written = threading.Semaphore(0)
+
+    def rename(*_args):
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    monkeypatch.setattr(cart_module.os, "rename", rename)
+    monkeypatch.setattr(cart_module, "_COPY_SYNC_BYTES", MB)
+    monkeypatch.setattr(cart_module, "_write_to_disk", lambda _fd: written.acquire(timeout=10))
+    yield written
+    written.release(100)
+
+
+@pytest.mark.asyncio
+async def test_a_copy_tells_how_far_it_is(start, provider, other_disk):
+    provider.file_size = 3 * MB
+    async with start() as (cart, api):
+
+        async def moves() -> list[dict]:
+            return (await api.get("/api/cart/status")).json()["moves"]
+
+        await api.post("/api/cart", json=_movie(1000))
+        item = cart.cart[0]
+        await _until(lambda: cart._moves)
+        assert await moves() == [{"id": item["id"], "bytes_done": 0, "total_bytes": 3 * MB, "speed": 0}]
+        other_disk.release()
+        await _until(lambda: cart._moves[item["id"]]["bytes_done"] == MB)
+        (move,) = await moves()
+        assert move["speed"] > 0
+        assert cart.get_status()["current"]["id"] == item["id"]
+        assert not os.path.exists(item["file_path"])
+        other_disk.release(100)
+        await _until(lambda: item["status"] == "completed")
+        await _until(lambda: not cart._moves)
+        assert os.path.getsize(item["file_path"]) == 3 * MB
+        assert os.listdir(os.path.dirname(item["file_path"])) == [os.path.basename(item["file_path"])]
+        assert os.listdir(cart.config_service.get_download_temp_path()) == []
+
+
+@pytest.mark.asyncio
+async def test_a_copy_can_be_cancelled(start, provider, other_disk):
+    provider.file_size = 3 * MB
+    async with start() as (cart, api):
+        await api.post("/api/cart/batch", json={"selections": [_movie(1000), _movie(1001, name="Spring")]})
+        first, second = cart.cart
+        await _until(lambda: cart._moves)
+        assert (await api.post("/api/cart/cancel")).status_code == 200
+        other_disk.release(100)
+        await _until(lambda: second["status"] == "completed" and not cart._moves)
+        assert first["status"] == "cancelled"
+        assert os.listdir(os.path.dirname(first["file_path"])) == []
+        assert os.listdir(cart.config_service.get_download_temp_path()) == []
+
+
+@pytest.mark.asyncio
+async def test_a_move_tried_again_tells_how_far_it_is_and_cancels_nothing(start, tmp_path, other_disk):
+    temp = tmp_path / "kept.mkv"
+    temp.write_bytes(b"x" * 3 * MB)
+    async with start() as (cart, api):
+        item = {**_movie(1000), "id": "one", "status": "move_failed", "temp_path": str(temp)}
+        cart._download_cart.append(item)
+        retry = asyncio.create_task(api.post("/api/cart/one/retry"))
+        await _until(lambda: cart._moves)
+        status = cart.get_status()
+        assert (status["is_running"], status["moves"][0]["id"]) == (False, "one")
+        assert not cart.cancel_download()
+        other_disk.release(100)
+        assert (await retry).json()["result"] == "moved"
+        assert not cart._moves
+        assert os.path.getsize(item["file_path"]) == 3 * MB
+
+
+def test_a_disk_that_cannot_flush_still_gets_its_copy_but_a_full_one_is_an_error(tmp_path, monkeypatch):
+    source, target = tmp_path / "source", tmp_path / "target"
+    source.write_bytes(b"film")
+    os.utime(source, (1_000_000_000, 1_000_000_000))
+    reason = errno.EINVAL
+
+    def flush(_fd):
+        raise OSError(reason, "no")
+
+    monkeypatch.setattr(cart_module.os, "fdatasync", flush, raising=False)
+    cart_module.copy_file(str(source), str(target), lambda _done: None)
+    assert target.read_bytes() == b"film"
+    assert target.stat().st_mtime == 1_000_000_000
+    reason = errno.ENOSPC
+    with pytest.raises(OSError, match="no"):
+        cart_module.copy_file(str(source), str(target), lambda _done: None)
 
 
 def test_missing_names_still_give_a_file_name(tmp_path, provider):

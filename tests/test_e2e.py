@@ -7,6 +7,7 @@ Playwright to exercise the UI the way a person does.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -531,6 +532,44 @@ def test_texts_that_cannot_be_fetched_leave_the_language_as_it_is(page: Page):
 def _add_low_orbit(page: Page) -> None:
     item = {"content_type": "vod", "source_id": "strong", "stream_id": "1", "name": "Low Orbit"}
     assert page.request.post("/api/cart", data=item).ok
+
+
+@requires_spa
+@pytest.mark.parametrize("size", [DESKTOP, PHONE], ids=["desktop", "phone"])
+def test_the_copy_into_the_library_has_its_own_progress(page: Page, provider: FakeXtream, monkeypatch, size: dict):
+    """The library is on another disk, which writes one more megabyte each time the test releases it."""
+    from app.services import cart_service
+
+    written = threading.Semaphore(0)
+
+    def rename(*_args):
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    monkeypatch.setattr(cart_service.os, "rename", rename)
+    monkeypatch.setattr(cart_service, "_COPY_SYNC_BYTES", 1024 * 1024)
+    monkeypatch.setattr(cart_service, "_write_to_disk", lambda _fd: written.acquire(timeout=30))
+    monkeypatch.setattr(provider, "file_size", 4 * 1024 * 1024)
+    page.set_viewport_size(size)
+    page.goto("/cart")
+    _add_low_orbit(page)
+    bar = page.get_by_role("progressbar", name="Copy of Low Orbit")
+    try:
+        expect(bar).to_have_attribute("aria-valuenow", "0", timeout=15_000)
+        expect(page.get_by_text("Downloaded. Now copying it into its folder.")).to_be_visible()
+        written.release(2)
+        expect(bar).to_have_attribute("aria-valuenow", "50")
+        expect(page.get_by_text(re.compile(r"[\d.]+ MB of [\d.]+ MB at .+/s"))).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        if shots := os.environ.get("E2E_SHOTS"):
+            page.wait_for_timeout(800)
+            page.screenshot(path=f"{shots}/copy-{size['width']}.png")
+        with page.expect_response("**/api/cart/cancel"):
+            page.get_by_role("button", name="Cancel").click()
+        written.release(1)
+        expect(page.get_by_text("You cancelled this download.")).to_be_visible()
+        expect(bar).to_have_count(0)
+    finally:
+        written.release(100)
 
 
 @requires_spa

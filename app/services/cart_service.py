@@ -15,6 +15,7 @@ import time
 import unicodedata
 import uuid
 from collections import Counter, deque
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Optional
 from xml.dom import minidom
@@ -81,6 +82,43 @@ def _partial_file_hash(path: str, sample_size: int = 1024 * 1024) -> str:
     except OSError:
         return ""
     return h.hexdigest()
+
+
+#: A copy is written to the disk every so many bytes. Otherwise the memory of the computer takes gigabytes at once:
+#: the progress would end long before the copy.
+_COPY_SYNC_BYTES = 32 * 1024 * 1024
+#: The speed of a copy is that of its last seconds.
+_COPY_SPEED_SECONDS = 10
+
+
+def _write_to_disk(fd: int) -> None:
+    try:
+        getattr(os, "fdatasync", os.fsync)(fd)
+    except OSError as exc:
+        # Some network and FUSE folders cannot. Anything else means lost data.
+        if exc.errno not in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP):
+            raise
+
+
+def copy_file(source: str, target: str, report: Callable[[int], None]) -> None:
+    """Copy a file with its dates, telling ``report`` how many bytes are on the disk. It can raise to stop the copy."""
+    done = 0
+    with open(source, "rb") as src, open(target, "wb") as dst:
+        report(0)
+        while chunk := src.read(1024 * 1024):
+            dst.write(chunk)
+            done += len(chunk)
+            if done % _COPY_SYNC_BYTES < len(chunk):
+                dst.flush()
+                _write_to_disk(dst.fileno())
+                report(done)
+        dst.flush()
+        _write_to_disk(dst.fileno())
+    report(done)
+    try:
+        shutil.copystat(source, target)
+    except OSError as exc:
+        logger.debug("Could not copy the dates and rights of %s: %s", source, exc)
 
 
 def release_file_cache(path: str) -> None:
@@ -504,6 +542,8 @@ class CartService:
             "paused": False,
             "pause_remaining": 0,
         }
+        #: Copies into the library that are running, by id of item. A file that is only renamed is never there.
+        self._moves: dict[str, dict] = {}
         #: Files downloaded since the start, and the last ones.
         self.downloads_recorded = 0
         self.last_downloads: deque[dict] = deque(maxlen=10)
@@ -1784,6 +1824,7 @@ class CartService:
         if self._download_current_item:
             item, progress = self._download_current_item, self._download_progress
             current = {
+                "id": item.get("id", ""),
                 "name": item.get("name", ""),
                 "series_name": item.get("series_name"),
                 "season": item.get("season"),
@@ -1805,6 +1846,8 @@ class CartService:
             "failed": states["failed"] + states["cancelled"] + states["move_failed"],
             "total": len(self._download_cart),
             "current": current,
+            # One at most for the queue, and those that the user asked to try again.
+            "moves": list(self._moves.values()),
             "queue_paused": self._queue_paused,
             "schedule_enabled": schedule_enabled,
             "in_download_window": self.is_in_download_window() if schedule_enabled else True,
@@ -2399,9 +2442,10 @@ class CartService:
 
                 # Flush OS page cache to disk before moving, so the move
                 # operation reads fully-written data (critical on CIFS/NFS).
+                # In a thread: gigabytes may still be waiting.
                 try:
                     with open(temp_path, "rb") as _f:
-                        os.fsync(_f.fileno())
+                        await asyncio.to_thread(os.fsync, _f.fileno())
                 except OSError as fsync_err:
                     logger.warning("[DOWNLOAD] fsync failed for '%s': %s", item.get("name"), fsync_err)
 
@@ -2512,10 +2556,43 @@ class CartService:
         The filesystem work (which may stream gigabytes across a CIFS mount
         and block for minutes) runs in a worker thread so the asyncio event
         loop — and the rest of the HTTP API — stays responsive.
+
+        Raises _DownloadCancelled when the user cancels during the copy.
         """
-        return await asyncio.to_thread(
-            self._move_temp_to_destination_sync, item, temp_path, file_path
-        )
+        try:
+            return await asyncio.to_thread(
+                self._move_temp_to_destination_sync, item, temp_path, file_path
+            )
+        except _DownloadCancelled:
+            self._remove_file(f"{file_path}.part")
+            raise
+        finally:
+            self._moves.pop(item.get("id", ""), None)
+
+    def _copy_reporter(self, item: dict, total: int) -> Callable[[int], None]:
+        """What a copy calls as it goes: it tells the pages, and stops when the user cancels."""
+        # Cancelling concerns the item of the queue, not a move that was tried again.
+        cancel_event = self._download_cancel_event if item is self._download_current_item else None
+        samples: deque[tuple[float, int]] = deque()
+
+        def report(done: int) -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise _DownloadCancelled
+            now = time.monotonic()
+            samples.append((now, done))
+            while len(samples) > 2 and now - samples[0][0] > _COPY_SPEED_SECONDS:
+                samples.popleft()
+            elapsed = now - samples[0][0]
+            self._moves[item.get("id", "")] = {
+                "id": item.get("id", ""),
+                "bytes_done": done,
+                "total_bytes": total,
+                "speed": (done - samples[0][1]) / elapsed if elapsed > 0 else 0,
+            }
+            if not done:
+                announce("cart")
+
+        return report
 
     def _move_temp_to_destination_sync(self, item: dict, temp_path: str, file_path: str) -> bool:
         item_name = item.get("name", "unknown")
@@ -2557,18 +2634,22 @@ class CartService:
         move_error: Exception | None = None
         copy_error: Exception | None = None
         try:
-            shutil.move(temp_path, part_path)
+            try:
+                os.rename(temp_path, part_path)
+            except OSError:  # another disk
+                copy_file(temp_path, part_path, self._copy_reporter(item, temp_size))
             moved = True
+        except _DownloadCancelled:
+            raise
         except Exception as exc:
             move_error = exc
             logger.warning(
-                "[MOVE] shutil.move failed for '%s' (%s -> %s): %r",
+                "[MOVE] Move failed for '%s' (%s -> %s): %r",
                 item_name, temp_path, file_path, exc,
             )
-            # shutil.move may have already copied the bytes to dest before
-            # failing on the source unlink (common on CIFS). If the
-            # destination is already there with the right size, accept it
-            # rather than copying everything a second time.
+            # All the bytes may have arrived before the error (common on CIFS).
+            # If the destination is already there with the right size, accept
+            # it rather than copying everything a second time.
             try:
                 if os.path.exists(part_path) and os.path.getsize(part_path) == temp_size:
                     logger.info(
@@ -2584,26 +2665,28 @@ class CartService:
 
             if not moved:
                 try:
-                    shutil.copy2(temp_path, part_path)
+                    copy_file(temp_path, part_path, self._copy_reporter(item, temp_size))
                     # Verify data integrity after copy — partial hash of first+last 1 MB
                     src_hash = _partial_file_hash(temp_path)
                     dst_hash = _partial_file_hash(part_path)
                     if src_hash and dst_hash and src_hash != dst_hash:
                         logger.error(
-                            "[MOVE] Data integrity check failed after copy2 for '%s': "
+                            "[MOVE] Data integrity check failed after copy for '%s': "
                             "src_hash=%s dst_hash=%s", item_name, src_hash[:16], dst_hash[:16], extra=CONSOLE_ONLY,
                         )
                         try:
                             os.remove(part_path)
                         except OSError:
                             pass
-                        copy_error = Exception("Partial hash mismatch after copy2")
+                        copy_error = Exception("Partial hash mismatch after copy")
                     else:
                         moved = True
+                except _DownloadCancelled:
+                    raise
                 except Exception as cexc:
                     copy_error = cexc
                     logger.exception(
-                        "[MOVE] shutil.copy2 fallback failed for '%s' (%s -> %s)",
+                        "[MOVE] Second copy failed for '%s' (%s -> %s)",
                         item_name, temp_path, file_path, extra=CONSOLE_ONLY,
                     )
         if not moved:
